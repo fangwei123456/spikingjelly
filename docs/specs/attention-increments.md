@@ -22,6 +22,11 @@ functions. Conversion blocks invoke them once per SNN tick, without folding tick
 into a matrix batch. Nonfinite propagation and autograd follow Torch; the
 conversion block enforces its finite-neuron and event-port invariants.
 
+Product arithmetic disables device autocast when the device has an AMP backend.
+Supplying FP32 inputs alone does not enforce FP32 GEMMs inside a model's BF16
+autocast context. The caller's autocast state is restored on return. Devices
+without AMP, including Meta shape tensors, keep ordinary Torch behavior.
+
 Validation covers simultaneous changes and the single cross term, first tick,
 signed32 and unsigned32 event trajectories, broadcast gates, noncontiguous heads,
 input immutability, dtype and pair-shape errors. GPU tests run with TF32 disabled.

@@ -1,4 +1,5 @@
 import math
+from contextlib import nullcontext
 from typing import Callable, Literal, Optional, Sequence, Tuple, Union
 
 import torch
@@ -68,6 +69,7 @@ def matmul_delta(
     只有调用者提供有限脉冲增量时，乘积才具有对应的事件输入语义。
     广播、非连续视图、非有限值传播及 autograd 遵循 :func:`torch.matmul`。
     首步输入为首步累计值及相同增量，不需要初始化状态或调用 ``reset``。
+    乘积内部关闭当前 device 的 autocast，保证外层混合精度上下文中仍以 FP32 计算。
 
     :param a: 当前累计左操作数，FP32，形状 ``[..., M, K]``。
     :type a: torch.Tensor
@@ -99,6 +101,8 @@ def matmul_delta(
     Broadcasting, noncontiguous views, nonfinite propagation, and autograd follow
     :func:`torch.matmul`. The first cumulative values equal their first increments;
     no initialization or ``reset`` is required.
+    Product arithmetic disables device autocast to remain FP32 inside an outer
+    mixed-precision context.
 
     :param a: Current cumulative left operand, FP32, shape ``[..., M, K]``.
     :type a: torch.Tensor
@@ -127,7 +131,13 @@ def matmul_delta(
         torch.testing.assert_close(matmul_delta(a, b, da, db), a @ b - old_a @ old_b)
     """
     _check_product_deltas(a, b, delta_a, delta_b)
-    return delta_a @ (b - delta_b) + a @ delta_b
+    context = (
+        torch.autocast(device_type=a.device.type, enabled=False)
+        if torch.amp.is_autocast_available(a.device.type)
+        else nullcontext()
+    )
+    with context:
+        return delta_a @ (b - delta_b) + a @ delta_b
 
 
 def mul_delta(
@@ -150,6 +160,7 @@ def mul_delta(
     每项至少一侧是增量，交叉项只出现一次。调用者拥有状态与量化；
     本函数无状态、不修改输入，输出电流增量不是脉冲编码。
     广播、非连续视图、非有限值传播与 autograd 遵循 :func:`torch.mul`。
+    乘积内部关闭当前 device 的 autocast，保证外层混合精度上下文中仍以 FP32 计算。
 
     :param a: 当前累计左操作数，FP32。
     :type a: torch.Tensor
@@ -176,6 +187,8 @@ def mul_delta(
     The caller owns state and quantization. This stateless function mutates no
     input and returns current increments, not spike codes. Broadcasting,
     noncontiguous views, nonfinite propagation, and autograd follow :func:`torch.mul`.
+    Product arithmetic disables device autocast to remain FP32 inside an outer
+    mixed-precision context.
 
     :param a: Current cumulative left operand, FP32.
     :type a: torch.Tensor
@@ -201,7 +214,13 @@ def mul_delta(
         torch.testing.assert_close(mul_delta(a, b, da, db), torch.tensor([2.0]))
     """
     _check_product_deltas(a, b, delta_a, delta_b)
-    return delta_a * (b - delta_b) + a * delta_b
+    context = (
+        torch.autocast(device_type=a.device.type, enabled=False)
+        if torch.amp.is_autocast_available(a.device.type)
+        else nullcontext()
+    )
+    with context:
+        return delta_a * (b - delta_b) + a * delta_b
 
 
 def _resolve_dim(dim: int, ndim: int) -> int:

@@ -107,3 +107,29 @@ def test_incremental_product_rejects_mixed_devices(operation):
     b = torch.zeros(3, 4, device="meta")
     with pytest.raises(ValueError, match="same device"):
         operation(a, b, a, b)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("operation", [matmul_delta, mul_delta])
+def test_incremental_products_preserve_fp32_inside_outer_autocast(operation, device):
+    device = device_or_skip(device)
+    torch.manual_seed(20261109)
+    a, b = torch.randn(2, 3, 3, device=device), torch.randn(2, 3, 3, device=device)
+    da, db = torch.randn_like(a) * 0.125, torch.randn_like(b) * 0.125
+    expected = operation(a, b, da, db)
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        actual = operation(a, b, da, db)
+        assert torch.is_autocast_enabled(device)
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("operation", [matmul_delta, mul_delta])
+def test_incremental_products_keep_meta_shape_support_without_an_amp_backend(operation):
+    a = torch.empty(2, 3, 3, device="meta")
+    result = operation(a, a, a, a)
+    assert (
+        result.device.type == "meta"
+        and result.shape == a.shape
+        and result.dtype == torch.float32
+    )
