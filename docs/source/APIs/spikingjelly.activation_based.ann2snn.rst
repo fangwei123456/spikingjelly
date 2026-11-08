@@ -118,6 +118,11 @@ This means ``single_step_forward`` is not the ordinary ANN forward path for TD
 operators. Use ``ann_forward`` when comparing a TD module with the source
 PyTorch module at one non-temporal input.
 
+The experimental ``matmul_delta`` and ``mul_delta`` functions are stateless
+incremental-product primitives. Their caller owns cumulative input values and
+output current. They interpret no time axis and require no reset; event-input
+semantics require bounded spike increments supplied by the caller.
+
 .. automodule:: spikingjelly.activation_based.ann2snn.operators
    :members:
    :undoc-members:

@@ -12,6 +12,15 @@ For older releases, see the historical fatal-bug record in
 `bugs.md <https://github.com/fangwei123456/spikingjelly/blob/master/bugs.md>`__
 and the archived documentation linked from the project README.
 
+Unreleased
+----------
+
+Features
+~~~~~~~~
+
+- ``ann2snn.operators`` adds experimental stateless ``matmul_delta`` and ``mul_delta``
+  for product-current increments; callers retain input state and spike encoding.
+
 2.0.0 - 2026-10-18
 ------------------
 

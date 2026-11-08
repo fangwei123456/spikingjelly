@@ -22,7 +22,186 @@ __all__ = [
     "SNNElementWiseProduct",
     "TDScaledDotProductAttention",
     "TDMultiheadAttention",
+    "matmul_delta",
+    "mul_delta",
 ]
+
+
+def _check_product_deltas(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    delta_a: torch.Tensor,
+    delta_b: torch.Tensor,
+) -> None:
+    if a.shape != delta_a.shape or b.shape != delta_b.shape:
+        raise ValueError("Each current operand and its delta must have the same shape.")
+    if any(value.dtype != torch.float32 for value in (a, b, delta_a, delta_b)):
+        raise ValueError("Incremental products require FP32 decoded values and deltas.")
+    if any(value.device != a.device for value in (b, delta_a, delta_b)):
+        raise ValueError("Incremental product operands must be on the same device.")
+
+
+def matmul_delta(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    delta_a: torch.Tensor,
+    delta_b: torch.Tensor,
+) -> torch.Tensor:
+    r"""
+    **API Language** - :ref:`中文 <matmul_delta-cn>` | :ref:`English <matmul_delta-en>`
+
+    ----
+
+    .. _matmul_delta-cn:
+
+    * **中文**
+
+    给定当前累计输入 ``a``、``b`` 和当步增量，计算矩阵乘积的当步电流增量：
+
+    .. math::
+
+        \Delta C_t = \Delta A_t (B_t - \Delta B_t) + A_t \Delta B_t.
+
+    两项乘积各有一个当步增量操作数，交叉项只计算一次。本函数不缓存输入或输出、
+    不修改参数张量，也不执行量化。调用者拥有累计状态；使用神经元时可从累计计数
+    和冻结幅度解码当前值。输出为 FP32 电流增量，可能为负，不是三值脉冲；
+    只有调用者提供有限脉冲增量时，乘积才具有对应的事件输入语义。
+    广播、非连续视图、非有限值传播及 autograd 遵循 :func:`torch.matmul`。
+    首步输入为首步累计值及相同增量，不需要初始化状态或调用 ``reset``。
+
+    :param a: 当前累计左操作数，FP32，形状 ``[..., M, K]``。
+    :type a: torch.Tensor
+    :param b: 当前累计右操作数，FP32，形状 ``[..., K, N]``。
+    :type b: torch.Tensor
+    :param delta_a: 当步左增量，形状和 device 与 ``a`` 相同，FP32。
+    :type delta_a: torch.Tensor
+    :param delta_b: 当步右增量，形状和 device 与 ``b`` 相同，FP32。
+    :type delta_b: torch.Tensor
+    :return: 当步矩阵乘积电流增量，FP32，形状遵循 :func:`torch.matmul`。
+    :rtype: torch.Tensor
+    :raises ValueError: 输入不是 FP32、device 不同，或累计值与其增量形状不同。
+    :raises RuntimeError: 矩阵维度或广播不满足 :func:`torch.matmul` 的约束。
+
+    ----
+
+    .. _matmul_delta-en:
+
+    * **English**
+
+    Compute the current matrix-product increment from current cumulative operands
+    and their current increments as
+    ``delta_a @ (b - delta_b) + a @ delta_b``. Each product has one
+    incremental operand, and the cross term occurs once. The function stores no
+    state, mutates no input, and performs no quantization. The caller owns the
+    cumulative values; neuron counts and fixed amplitudes can decode them.
+    The FP32 result is a signed current increment, not a ternary spike. Event-input
+    semantics require the caller to supply bounded spike increments.
+    Broadcasting, noncontiguous views, nonfinite propagation, and autograd follow
+    :func:`torch.matmul`. The first cumulative values equal their first increments;
+    no initialization or ``reset`` is required.
+
+    :param a: Current cumulative left operand, FP32, shape ``[..., M, K]``.
+    :type a: torch.Tensor
+    :param b: Current cumulative right operand, FP32, shape ``[..., K, N]``.
+    :type b: torch.Tensor
+    :param delta_a: Current left increment, FP32, same shape and device as ``a``.
+    :type delta_a: torch.Tensor
+    :param delta_b: Current right increment, FP32, same shape and device as ``b``.
+    :type delta_b: torch.Tensor
+    :return: Current matrix-product current increment, FP32, with the shape defined
+        by :func:`torch.matmul`.
+    :rtype: torch.Tensor
+    :raises ValueError: Dtypes are not FP32, devices differ, or a cumulative operand
+        and its increment have different shapes.
+    :raises RuntimeError: Matrix dimensions or broadcasting violate
+        :func:`torch.matmul` requirements.
+
+    .. code-block:: python
+
+        import torch
+        from spikingjelly.activation_based.ann2snn.operators import matmul_delta
+
+        old_a, old_b = torch.ones(2, 3), torch.ones(3, 4)
+        da, db = torch.ones_like(old_a), -torch.ones_like(old_b)
+        a, b = old_a + da, old_b + db
+        torch.testing.assert_close(matmul_delta(a, b, da, db), a @ b - old_a @ old_b)
+    """
+    _check_product_deltas(a, b, delta_a, delta_b)
+    return delta_a @ (b - delta_b) + a @ delta_b
+
+
+def mul_delta(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    delta_a: torch.Tensor,
+    delta_b: torch.Tensor,
+) -> torch.Tensor:
+    r"""
+    **API Language** - :ref:`中文 <mul_delta-cn>` | :ref:`English <mul_delta-en>`
+
+    ----
+
+    .. _mul_delta-cn:
+
+    * **中文**
+
+    对当前 FP32 累计值及其当步增量计算逐元素乘积的电流增量，
+    返回 ``delta_a * (b - delta_b) + a * delta_b``。
+    每项至少一侧是增量，交叉项只出现一次。调用者拥有状态与量化；
+    本函数无状态、不修改输入，输出电流增量不是脉冲编码。
+    广播、非连续视图、非有限值传播与 autograd 遵循 :func:`torch.mul`。
+
+    :param a: 当前累计左操作数，FP32。
+    :type a: torch.Tensor
+    :param b: 当前累计右操作数，FP32，与 ``a`` 可广播。
+    :type b: torch.Tensor
+    :param delta_a: 当步左增量，FP32，形状和 device 与 ``a`` 相同。
+    :type delta_a: torch.Tensor
+    :param delta_b: 当步右增量，FP32，形状和 device 与 ``b`` 相同。
+    :type delta_b: torch.Tensor
+    :return: 当步逐元素乘积电流增量，FP32，形状由广播确定。
+    :rtype: torch.Tensor
+    :raises ValueError: 输入不是 FP32、device 不同，或累计值与其增量形状不同。
+    :raises RuntimeError: 输入无法按 :func:`torch.mul` 广播。
+
+    ----
+
+    .. _mul_delta-en:
+
+    * **English**
+
+    Compute an elementwise-product current increment from current FP32 cumulative
+    values and increments as ``delta_a * (b - delta_b) + a * delta_b``.
+    Each term has an incremental operand, and the cross term occurs once.
+    The caller owns state and quantization. This stateless function mutates no
+    input and returns current increments, not spike codes. Broadcasting,
+    noncontiguous views, nonfinite propagation, and autograd follow :func:`torch.mul`.
+
+    :param a: Current cumulative left operand, FP32.
+    :type a: torch.Tensor
+    :param b: Current cumulative right operand, FP32, broadcastable with ``a``.
+    :type b: torch.Tensor
+    :param delta_a: Current left increment, FP32, same shape and device as ``a``.
+    :type delta_a: torch.Tensor
+    :param delta_b: Current right increment, FP32, same shape and device as ``b``.
+    :type delta_b: torch.Tensor
+    :return: Current elementwise-product current increment, FP32, broadcast shape.
+    :rtype: torch.Tensor
+    :raises ValueError: Dtypes are not FP32, devices differ, or a cumulative operand
+        and its increment have different shapes.
+    :raises RuntimeError: Inputs cannot broadcast under :func:`torch.mul`.
+
+    .. code-block:: python
+
+        import torch
+        from spikingjelly.activation_based.ann2snn.operators import mul_delta
+
+        a, b = torch.tensor([2.0]), torch.tensor([3.0])
+        da, db = torch.tensor([1.0]), torch.tensor([-1.0])
+        torch.testing.assert_close(mul_delta(a, b, da, db), torch.tensor([2.0]))
+    """
+    _check_product_deltas(a, b, delta_a, delta_b)
+    return delta_a * (b - delta_b) + a * delta_b
 
 
 def _resolve_dim(dim: int, ndim: int) -> int:
