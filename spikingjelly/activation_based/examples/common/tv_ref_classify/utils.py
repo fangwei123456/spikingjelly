@@ -399,8 +399,7 @@ class ExponentialMovingAverage(torch.optim.swa_utils.AveragedModel):
 def accuracy(output, target, topk=(1,)):
     """Computes the accuracy over the k top predictions for the specified values of k"""
     with torch.inference_mode():
-        # With fewer classes than k, the top-k predictions contain every class.
-        maxk = min(max(topk), output.size(1))
+        maxk = max(topk)
         batch_size = target.size(0)
         if target.ndim == 2:
             target = target.max(dim=1)[1]

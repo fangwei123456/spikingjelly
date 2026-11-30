@@ -34,6 +34,7 @@ spikingjelly.activation_based.neuron
 - ``FlexSN.functional_forward`` defaults to registered static inputs, enabling functional conversion and checkpointing while preserving explicit overrides.
 - Cold FlexSN CUDA tracing uses deterministic gradient probes and isolates saved-tensor hooks, preserving checkpoint recomputation.
 - ``FlexSN`` builds Triton kernels for cores that call ``Tensor.detach()`` on Torch 2.14 and later instead of silently running without them.
+- CUDA ``FlexSN`` modules can be first called under ``torch.compile`` instead of failing on fake tensors; with Torch 2.11 and later this includes ``fullgraph=True``.
 
 spikingjelly.activation_based.nir_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -122,12 +123,14 @@ spikingjelly.activation_based.lava_exchange
 spikingjelly.activation_based.examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``train_imagenet`` sizes the classifier from the dataset classes, replacing the ImageNet head after loading ``--pretrained`` weights, and top-5 accuracy handles fewer than five classes, so other ``ImageFolder`` datasets train with mixup and cutmix.
+- ``common.train_classify.Trainer`` stores ``args`` as a dict and reloads its dataset cache, so ``--resume`` and ``--cache-dataset`` work with PyTorch's ``weights_only`` default.
+- Resumed ``Trainer`` runs keep the best test accuracy and can extend ``--epochs``, following the learning-rate schedule of the new horizon instead of failing after the first epoch.
 - ``common.train_classify.Trainer`` rejects unknown ``--lr-scheduler`` and ``--lr-warmup-method`` names with a clear error instead of a later ``TypeError``.
-- ``conv_fashion_mnist``, ``classify_dvsg`` and ``rsnn_sequential_fmnist`` default ``-opt`` to ``sgd`` and accept only ``sgd`` or ``adam``.
+- ``conv_fashion_mnist``, ``classify_dvsg`` and ``rsnn_sequential_fmnist`` default ``-opt`` to ``sgd``.
 - ``train_flexsn_compile`` builds its FlexSN model instead of rejecting the captured surrogate module.
+- ``spiking_lstm_text`` saves a ``state_dict``, so its test mode loads the trained model; retrain models saved by earlier versions.
 - ``spiking_lstm_text`` normalizes each confusion-matrix row and saves figures before showing them.
-- ``cifar10_r11_enabling_spikebased_backpropagation`` samples Poisson input at every time-step, supports ``-T 1``, and loads its own best model through ``--pretrained-path``.
+- ``cifar10_r11_enabling_spikebased_backpropagation`` samples Poisson input at every time-step, supports ``-T 1``, and ``--pretrained`` loads both the authors' checkpoint and its own saved best model.
 
 Changes
 ~~~~~~~
