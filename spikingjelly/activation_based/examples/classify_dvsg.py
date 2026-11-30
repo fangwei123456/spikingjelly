@@ -47,7 +47,6 @@ def main():
     parser.add_argument(
         "-opt",
         type=str,
-        choices=["sgd", "adam"],
         default="sgd",
         help="use which optimizer. SGD or Adam",
     )

@@ -53,12 +53,6 @@ parser.add_argument(
     action="store_true",
     help="use pre-trained parameters.",
 )
-parser.add_argument(
-    "--pretrained-path",
-    default="./model_bestT1_cifar10_r11.pth.tar",
-    type=str,
-    help="parameters loaded by --pretrained, e.g. a model_bestT1 file saved in ./logs",
-)
 parser.add_argument("--gpu", default=None, type=int, help="GPU id to use.")
 
 
@@ -366,7 +360,9 @@ def main():
     if args.pretrained:
         # The pretrained parameter can either be downloaded in authors' Dropbox (https://www.dropbox.com/sh/vvq9afkq90refka/AAAIEnyBZ_wO7eM510GCyZ8ta?dl=0) or trained by yourself.
         # Should be placed together with code before training!
-        checkpoint = torch.load(args.pretrained_path, map_location="cpu")
+        checkpoint = torch.load(
+            "./model_bestT1_cifar10_r11.pth.tar", map_location="cpu"
+        )
         # This script saves a bare state_dict; other checkpoints wrap it.
         net.load_state_dict(checkpoint.get("state_dict", checkpoint))
 
