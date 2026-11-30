@@ -31,20 +31,14 @@ def _select_while_tracing(
     # runs in a fresh thread, outside the caller's compile state. Before Torch
     # 2.11, compile metrics are process-wide and a nested AOT trace corrupts the
     # caller's compilation, so it returns False and the caller selects outside
-    # the graph instead. A module created by a path that skips registration
-    # also selects outside the graph.
-    module = _SELECTION_OWNERS.get(owner_id)
-    if module is None:
-        return False
+    # the graph instead.
+    module = _SELECTION_OWNERS[owner_id]
     if module._selection_ready(device, dtype):
         return True
     if not _NESTED_BUILD_SUPPORTED:
         return False
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        try:
-            pool.submit(module._select_implementation, device, dtype).result()
-        except RuntimeError:
-            return False
+        pool.submit(module._select_implementation, device, dtype).result()
     return True
 
 
@@ -675,6 +669,7 @@ class FlexSN(base.MemoryModule):
             self._triton_handle is not None and self._triton_runtime_dtype == dtype
         )
 
+    @torch.compiler.disable
     def _select_implementation(self, device: torch.device, dtype: torch.dtype) -> None:
         key = (device, dtype)
         if key in self._triton_capability:
@@ -705,13 +700,9 @@ class FlexSN(base.MemoryModule):
                 dtype,
             )
 
-    @torch.compiler.disable
-    def _select_outside_graph(self, device: torch.device, dtype: torch.dtype) -> None:
-        self._select_implementation(device, dtype)
-
     def _prepare_implementation(self, device: torch.device, dtype: torch.dtype) -> bool:
         if not _select_while_tracing(id(self), device, dtype):
-            self._select_outside_graph(device, dtype)
+            self._select_implementation(device, dtype)
         return self._triton_capability[(device, dtype)]
 
     def _multi_step(
