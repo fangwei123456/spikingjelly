@@ -125,7 +125,12 @@ spikingjelly.activation_based.examples
 
 - ``common.train_classify.Trainer`` stores ``args`` as a dict and reloads its dataset cache, so ``--resume`` and ``--cache-dataset`` work with PyTorch's ``weights_only`` default.
 - Resumed ``Trainer`` runs keep the best test accuracy and can extend ``--epochs``, following the learning-rate schedule of the new horizon instead of failing after the first epoch.
+- ``common.train_classify.Trainer`` rejects unknown ``--lr-scheduler`` and ``--lr-warmup-method`` names with a clear error instead of a later ``TypeError``.
+- ``conv_fashion_mnist``, ``classify_dvsg`` and ``rsnn_sequential_fmnist`` default ``-opt`` to ``sgd``.
+- ``train_flexsn_compile`` builds its FlexSN model instead of rejecting the captured surrogate module.
 - ``spiking_lstm_text`` saves a ``state_dict``, so its test mode loads the trained model; retrain models saved by earlier versions.
+- ``spiking_lstm_text`` normalizes each confusion-matrix row and saves figures before showing them.
+- ``cifar10_r11_enabling_spikebased_backpropagation`` samples Poisson input at every time-step, supports ``-T 1``, and ``--pretrained`` loads both the authors' checkpoint and its own saved best model.
 
 Changes
 ~~~~~~~
