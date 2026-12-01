@@ -9,6 +9,7 @@ from .dvs_lip import *
 from .dvs128_gesture import *
 from .es_imagenet import *
 from .hardvs import *
+from .i2e import *
 from .n_caltech101 import *
 from .n_mnist import *
 from .nav_gesture import *

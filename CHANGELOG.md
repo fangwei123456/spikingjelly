@@ -114,6 +114,15 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Changes
 
+#### spikingjelly.datasets
+
+- Added `I2EDataset` for loading and decoding Hugging Face I2E datasets.
+
+#### spikingjelly.activation_based.encoding
+
+- Added the I2EEncoder image-to-event encoder with directional difference kernels and
+  separate positive and negative spike channels.
+
 - Few-spike, outlier-aware and hierarchically gated neurons add optional native CUDA alongside Triton for eligible FP32 inference, with explicit provider selection and reference fallbacks.
 
 - Neuron dispatch uses version-aware Triton architecture floors in auto mode; explicit Triton attempts retain provider errors.
