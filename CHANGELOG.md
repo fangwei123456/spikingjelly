@@ -8,6 +8,38 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.neuron
+
+- CUDA `FlexSN` modules can be first called under `torch.compile` instead of failing on fake tensors; with Torch 2.11 and later this includes `fullgraph=True`.
+
+#### spikingjelly.activation_based.examples
+
+- `common.train_classify.Trainer` stores `args` as a dict and reloads its dataset cache, so `--resume` and `--cache-dataset` work with PyTorch's `weights_only` default.
+- Resumed `Trainer` runs keep the best test accuracy and can extend `--epochs`, following the learning-rate schedule of the new horizon instead of failing after the first epoch.
+- `common.train_classify.Trainer` rejects unknown `--lr-scheduler` and `--lr-warmup-method` names with a clear error instead of a later `TypeError`.
+- `conv_fashion_mnist`, `classify_dvsg` and `rsnn_sequential_fmnist` default `-opt` to `sgd`.
+- `train_flexsn_compile` builds its FlexSN model instead of rejecting the captured surrogate module.
+- `spiking_lstm_text` saves a `state_dict`, so its test mode loads the trained model; retrain models saved by earlier versions.
+- `spiking_lstm_text` normalizes each confusion-matrix row and saves figures before showing them.
+- `cifar10_r11_enabling_spikebased_backpropagation` samples Poisson input at every time-step, supports `-T 1`, and `--pretrained` loads both the authors' checkpoint and its own saved best model.
+
+## 2.1.0 - 2026-11-26
+
+### Neuron interfaces
+
+#### spikingjelly.activation_based.neuron
+
+- Production neurons implement single-step and multi-step dynamics independently; the Simple family applies single-step overrides at every time step.
+- Voltage recording no longer changes sequence dispatch; custom production subclasses must implement their sequence transition independently.
+
+#### spikingjelly.activation_based.functional
+
+- Added explicit-state multi-step functions for LIAF, RAF, KLIF, CUBA-LIF, CLIF, and ternary IF/LIF neurons.
+
+Minor releases may require migration; see the [upgrade guide](https://spikingjelly.readthedocs.io/zh_CN/latest/tutorials/en/migrate_from_legacy.html) before upgrading from 2.0.0.
+
+### Fixes
+
 #### spikingjelly.activation_based.layer
 
 - `DropConnectLinear` preserves parameter gradients during invariant online training. Reinitialize old explicit invariant states and use `_sample_masks` to customize invariant mask sampling in subclasses.
@@ -16,16 +48,13 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.neuron
 
-- Production neurons implement single-step and sequence dynamics independently, including when recording voltage. Use the Simple family to apply single-step overrides across time.
 - LIAF returns its continuous activation in sequence mode, and OTTT/SLTT consistently reject multi-step execution.
-
 - `GatedLIFNode` preserves feature and one-dimensional sequence layouts instead of adding spatial axes or misaligning channel parameters.
 - `BaseNode` subclasses reject mismatched state shapes instead of silently reinitializing them. Call `functional.reset_net` before changing input shape, or supply matching explicit states.
 - `FlexSN` keeps independent final states when storing HOP or Triton state sequences, allowing `functional.detach_net` to work.
 - `FlexSN.functional_forward` defaults to registered static inputs, enabling functional conversion and checkpointing while preserving explicit overrides.
 - Cold FlexSN CUDA tracing uses deterministic gradient probes and isolates saved-tensor hooks, preserving checkpoint recomputation.
 - `FlexSN` builds Triton kernels for cores that call `Tensor.detach()` on Torch 2.14 and later instead of silently running without them.
-- CUDA `FlexSN` modules can be first called under `torch.compile` instead of failing on fake tensors; with Torch 2.11 and later this includes `fullgraph=True`.
 
 #### spikingjelly.activation_based.nir_exchange
 
@@ -75,6 +104,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.functional
 
+- CLIF Triton Sigmoid gradients match Torch's stable tail calculation, preserving representable low-precision gradients.
 - `reset_net` traverses the current network on every call, fixing resets after module changes; reuse `collect_reset_modules` snapshots with `reset_collected_modules` for fixed structures.
 - Removed `invalidate_reset_cache`. Delete its imports and calls; after model changes, rebuild explicit snapshots with `collect_reset_modules`.
 - CUDA IF, LIF and PLIF accelerate matching FP16/BF16 inputs and states with FP32 accumulation per call. Rounding can change spikes near threshold.
@@ -90,7 +120,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.surrogate
 
-- Torch `Sigmoid` and its fused Triton implementation in CLIF avoid premature zero gradients from positive-side saturation.
+- Torch `Sigmoid` surrogate gradients retain representable positive tails in low-precision training.
 - `PoissonPass` preserves the input dtype, allowing matching FP16/BF16/FP64 layers.
 
 #### spikingjelly.activation_based.learning
@@ -100,17 +130,6 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.lava_exchange
 
 - `CubaLIFNode` trains scalar or broadcast decay parameters without requiring input or initial-state gradients.
-
-#### spikingjelly.activation_based.examples
-
-- `common.train_classify.Trainer` stores `args` as a dict and reloads its dataset cache, so `--resume` and `--cache-dataset` work with PyTorch's `weights_only` default.
-- Resumed `Trainer` runs keep the best test accuracy and can extend `--epochs`, following the learning-rate schedule of the new horizon instead of failing after the first epoch.
-- `common.train_classify.Trainer` rejects unknown `--lr-scheduler` and `--lr-warmup-method` names with a clear error instead of a later `TypeError`.
-- `conv_fashion_mnist`, `classify_dvsg` and `rsnn_sequential_fmnist` default `-opt` to `sgd`.
-- `train_flexsn_compile` builds its FlexSN model instead of rejecting the captured surrogate module.
-- `spiking_lstm_text` saves a `state_dict`, so its test mode loads the trained model; retrain models saved by earlier versions.
-- `spiking_lstm_text` normalizes each confusion-matrix row and saves figures before showing them.
-- `cifar10_r11_enabling_spikebased_backpropagation` samples Poisson input at every time-step, supports `-T 1`, and `--pretrained` loads both the authors' checkpoint and its own saved best model.
 
 ### Changes
 
