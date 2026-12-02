@@ -12,8 +12,8 @@ Changes since ``2.0.0.dev0``. For older releases, see
 Unreleased
 ----------
 
-Features
-~~~~~~~~
+Changes
+~~~~~~~
 
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^
