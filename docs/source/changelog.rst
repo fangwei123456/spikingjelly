@@ -12,6 +12,21 @@ Changes since ``2.0.0.dev0``. For older releases, see
 Unreleased
 ----------
 
+Features
+~~~~~~~~
+
+spikingjelly.datasets
+^^^^^^^^^^^^^^^^^^^^^
+
+- Added ``I2EDataset`` for loading and decoding Hugging Face I2E datasets.
+- Hugging Face ``datasets`` (``>=5,<6``) is now a required dependency.
+
+spikingjelly.activation_based.encoding
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Added the I2EEncoder image-to-event encoder with directional difference kernels and
+  separate positive and negative spike channels.
+
 Fixes
 ~~~~~
 
@@ -159,17 +174,6 @@ spikingjelly.activation_based.lava_exchange
 
 Changes
 ~~~~~~~
-
-spikingjelly.datasets
-^^^^^^^^^^^^^^^^^^^^^
-
-- Added ``I2EDataset`` for loading and decoding Hugging Face I2E datasets.
-
-spikingjelly.activation_based.encoding
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-- Added the I2EEncoder image-to-event encoder with directional difference kernels and
-  separate positive and negative spike channels.
 
 - Few-spike, outlier-aware and hierarchically gated neurons add optional native CUDA alongside Triton for eligible FP32 inference, with explicit provider selection and reference fallbacks.
 
