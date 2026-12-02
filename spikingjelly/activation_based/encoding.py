@@ -1045,6 +1045,9 @@ class I2EEncoder(nn.Module):
         * **中文**
 
         根据当前模式生成方向差分卷积核，并按照 ``shuffle`` 重排输出方向。
+        训练模式下每次调用都用 Python ``random`` 为每个方向随机选取一个等价方向对；
+        评估模式始终使用每个方向的第一个方向对。随机选取由 ``random.seed`` 控制，
+        ``torch.manual_seed`` 不影响它。
 
         ----
 
@@ -1053,6 +1056,9 @@ class I2EEncoder(nn.Module):
         * **English**
 
         Generates directional difference kernels for the current mode and reorders them according to ``shuffle``.
+        In training mode, every call randomly picks one equivalent direction pair per direction with
+        Python's ``random`` module; evaluation mode always uses the first pair of each direction.
+        The random choice is controlled by ``random.seed`` and is not affected by ``torch.manual_seed``.
         """
         selected_directions = [
             random.choice(directions) if self.training else directions[0]
@@ -1080,11 +1086,12 @@ class I2EEncoder(nn.Module):
         * **中文**
 
         将输入图像编码为 I2E 脉冲。输入形状为 ``[B, C, H, W]``，输出形状为 ``[8, B, 2, H, W]``，
-        其中第 2 维分别表示正、负响应。
+        其中第 2 维分别表示正、负响应。阈值为 ``ratio`` 乘以输入图像（填充前）的强度范围；
+        方向响应不小于阈值且非零时才发放脉冲。
 
         :param img: 四维浮点图像张量，形状为 ``[B, C, H, W]``，通常 ``C=3``。
         :type img: torch.Tensor
-        :return: 与输入位于同一设备的浮点脉冲张量。
+        :return: 与输入位于同一设备、dtype 与输入相同的浮点脉冲张量。
         :rtype: torch.Tensor
 
         ----
@@ -1094,26 +1101,29 @@ class I2EEncoder(nn.Module):
         * **English**
 
         Encodes an image into I2E spikes. The input has shape ``[B, C, H, W]`` and the output has shape
-        ``[8, B, 2, H, W]``; dimension 2 contains positive and negative responses.
+        ``[8, B, 2, H, W]``; dimension 2 contains positive and negative responses. The threshold is
+        ``ratio`` times the intensity range of the input image before padding; a directional response
+        spikes when its magnitude reaches the threshold and is not zero.
 
         :param img: four-dimensional floating-point image tensor with shape ``[B, C, H, W]``, usually with ``C=3``.
         :type img: torch.Tensor
-        :return: floating-point spike tensor on the input device.
+        :return: floating-point spike tensor on the input device with the dtype of the input.
         :rtype: torch.Tensor
         """
         self.set_weight()
         img_v = torch.amax(img, dim=1, keepdim=True)  # [B, 1, H, W]
-        img_v = F.pad(img_v, (1, 1, 1, 1), mode=self.padding_mode)  # [B, 1, H+2, W+2]
         img_range = (
             torch.amax(img_v, dim=(2, 3), keepdim=True)
             - torch.amin(img_v, dim=(2, 3), keepdim=True)
         ).unsqueeze(0)  # [1, B, 1, 1, 1]
-        all_img_v = F.conv2d(img_v, self.weight.to(dtype=img_v.dtype)).permute(
-            1, 0, 2, 3
-        )  # [8, B, H, W]
+        img_v = F.pad(img_v, (1, 1, 1, 1), mode=self.padding_mode)  # [B, 1, H+2, W+2]
+        all_img_v = F.conv2d(
+            img_v, self.weight.to(device=img_v.device, dtype=img_v.dtype)
+        ).permute(1, 0, 2, 3)  # [8, B, H, W]
 
         pos_v = all_img_v.clamp_min(0)
         neg_v = (-all_img_v).clamp_min(0)
         out = torch.stack((pos_v, neg_v), dim=2)  # [8, B, 2, H, W]
-        out = out.ge(img_range * self.ratio).to(dtype=img.dtype)
+        out = out.ge(img_range * self.ratio) & out.gt(0)
+        out = out.to(dtype=img.dtype)
         return out.detach()
