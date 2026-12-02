@@ -66,6 +66,7 @@ Datasets
    dvs128_gesture <spikingjelly.datasets.dvs128_gesture>
    es_imagenet <spikingjelly.datasets.es_imagenet>
    hardvs <spikingjelly.datasets.hardvs>
+   i2e <spikingjelly.datasets.i2e>
    n_caltech101 <spikingjelly.datasets.n_caltech101>
    n_mnist <spikingjelly.datasets.n_mnist>
    nav_gesture <spikingjelly.datasets.nav_gesture>
