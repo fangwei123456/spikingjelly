@@ -15,9 +15,13 @@ select a builder, build, then hand the result to torchvision's `DatasetFolder`.
 ## Boundary
 
 - Within the package, depends only on `configure` and `logger`. It also uses
-  torchvision and the scientific stack.
+  torchvision, the scientific stack and Hugging Face `datasets`.
 - New datasets subclass `NeuromorphicDatasetFolder` and supply download, extraction and
-  raw-format steps. `SpeechCommands` is a plain `Dataset` outside this pipeline.
+  raw-format steps. `SpeechCommands` and `I2EDataset` are plain `Dataset` instances
+  outside this pipeline.
+- `I2EDataset` reads pre-converted I2E events from the Hugging Face Hub into the
+  Hugging Face cache, not `root/`. It imports `datasets` inside its constructor, so
+  importing the package stays fast.
 
 ## On-disk contract
 

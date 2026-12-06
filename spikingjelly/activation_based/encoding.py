@@ -1,3 +1,4 @@
+import random
 from abc import abstractmethod
 
 import torch
@@ -962,3 +963,167 @@ class PopEncoder(nn.Module):
         """
         pop_act = _population_activity(obs, self.obs_dim, self.mean, self.std)
         return pop_act.unsqueeze(0).repeat(self.spike_ts, 1, 1)
+
+
+_I2E_SELECTABLE_DIRECTIONS: tuple[tuple[tuple[int, int], ...], ...] = (
+    ((5, 6), (1, 2), (2, 3), (4, 5), (7, 8), (8, 9)),
+    ((5, 2), (4, 1), (6, 3), (7, 4), (8, 5), (9, 6)),
+    ((5, 3), (4, 2), (7, 5), (8, 6)),
+    ((5, 1), (6, 2), (8, 4), (9, 5)),
+    ((9, 4), (6, 1)),
+    ((4, 3), (7, 6)),
+    ((3, 8), (2, 7)),
+    ((8, 1), (9, 2)),
+)
+
+
+class I2EEncoder(nn.Module):
+    def __init__(
+        self,
+        padding_mode: str = "replicate",
+        ratio: float = 0.12,
+        shuffle: tuple[int, ...] = (4, 5, 6, 7, 0, 1, 2, 3),
+    ) -> None:
+        r"""
+        **API Language** - :ref:`中文 <I2EEncoder.__init__-cn>` | :ref:`English <I2EEncoder.__init__-en>`
+
+        ----
+
+        .. _I2EEncoder.__init__-cn:
+
+        * **中文**
+
+        初始化 I2EEncoder，将图像转换为八个方向的正、负脉冲响应。
+        具体方法详见论文：https://arxiv.org/abs/2511.08065。
+
+        :param padding_mode: ``torch.nn.functional.pad`` 使用的边界填充模式，默认 ``"replicate"``。
+        :type padding_mode: str
+        :param ratio: 相对于输入图像强度范围的脉冲阈值比例，必须为非负数。
+        :type ratio: float
+        :param shuffle: 八个方向输出的重排索引，必须是 ``0`` 到 ``7`` 的一个排列。
+        :type shuffle: tuple[int, ...]
+        :raises ValueError: 当 ``ratio`` 为负数或 ``shuffle`` 不是 ``0`` 到 ``7`` 的排列时。
+
+        ----
+
+        .. _I2EEncoder.__init__-en:
+
+        * **English**
+
+        Initializes I2EEncoder and converts an image into positive and negative responses for eight directions.
+        See the paper for details: https://arxiv.org/abs/2511.08065.
+
+        :param padding_mode: boundary padding mode used by ``torch.nn.functional.pad``; defaults to ``"replicate"``.
+        :type padding_mode: str
+        :param ratio: non-negative fraction of the input image's intensity range used as the spike threshold.
+        :type ratio: float
+        :param shuffle: permutation of the eight direction outputs, containing every integer from ``0`` to ``7``.
+        :type shuffle: tuple[int, ...]
+        :raises ValueError: if ``ratio`` is negative or ``shuffle`` is not a permutation of ``0`` through ``7``.
+        """
+        super().__init__()
+        if ratio < 0:
+            raise ValueError("ratio must be non-negative")
+        if len(shuffle) != 8 or sorted(shuffle) != list(range(8)):
+            raise ValueError("shuffle must be a permutation of 0 through 7")
+
+        self.padding_mode = padding_mode
+        self.ratio = ratio
+        self.register_buffer(
+            "shuffle", torch.as_tensor(shuffle, dtype=torch.long), persistent=False
+        )
+        self.register_buffer("weight", torch.zeros((8, 1, 3, 3)), persistent=False)
+
+    def set_weight(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <I2EEncoder.set_weight-cn>` | :ref:`English <I2EEncoder.set_weight-en>`
+
+        ----
+
+        .. _I2EEncoder.set_weight-cn:
+
+        * **中文**
+
+        根据当前模式生成方向差分卷积核，并按照 ``shuffle`` 重排输出方向。
+        训练模式下每次调用都用 Python ``random`` 为每个方向随机选取一个等价方向对；
+        评估模式始终使用每个方向的第一个方向对。随机选取由 ``random.seed`` 控制，
+        ``torch.manual_seed`` 不影响它。
+
+        ----
+
+        .. _I2EEncoder.set_weight-en:
+
+        * **English**
+
+        Generates directional difference kernels for the current mode and reorders them according to ``shuffle``.
+        In training mode, every call randomly picks one equivalent direction pair per direction with
+        Python's ``random`` module; evaluation mode always uses the first pair of each direction.
+        The random choice is controlled by ``random.seed`` and is not affected by ``torch.manual_seed``.
+        """
+        selected_directions = [
+            random.choice(directions) if self.training else directions[0]
+            for directions in _I2E_SELECTABLE_DIRECTIONS
+        ]
+
+        with torch.no_grad():
+            self.weight.zero_()
+            for index, directions in enumerate(selected_directions):
+                x0, y0 = divmod(directions[0] - 1, 3)
+                x1, y1 = divmod(directions[1] - 1, 3)
+                self.weight[index, 0, x0, y0] = -1
+                self.weight[index, 0, x1, y1] = 1
+            shuffled_weight = self.weight.index_select(0, self.shuffle)
+            self.weight.copy_(shuffled_weight)
+
+    def forward(self, img: torch.Tensor) -> torch.Tensor:
+        r"""
+        **API Language** - :ref:`中文 <I2EEncoder.forward-cn>` | :ref:`English <I2EEncoder.forward-en>`
+
+        ----
+
+        .. _I2EEncoder.forward-cn:
+
+        * **中文**
+
+        将输入图像编码为 I2E 脉冲。输入形状为 ``[B, C, H, W]``，输出形状为 ``[8, B, 2, H, W]``，
+        其中第 2 维分别表示正、负响应。阈值为 ``ratio`` 乘以输入图像（填充前）的强度范围；
+        方向响应不小于阈值且非零时才发放脉冲。
+
+        :param img: 四维浮点图像张量，形状为 ``[B, C, H, W]``，通常 ``C=3``。
+        :type img: torch.Tensor
+        :return: 与输入位于同一设备、dtype 与输入相同的浮点脉冲张量。
+        :rtype: torch.Tensor
+
+        ----
+
+        .. _I2EEncoder.forward-en:
+
+        * **English**
+
+        Encodes an image into I2E spikes. The input has shape ``[B, C, H, W]`` and the output has shape
+        ``[8, B, 2, H, W]``; dimension 2 contains positive and negative responses. The threshold is
+        ``ratio`` times the intensity range of the input image before padding; a directional response
+        spikes when its magnitude reaches the threshold and is not zero.
+
+        :param img: four-dimensional floating-point image tensor with shape ``[B, C, H, W]``, usually with ``C=3``.
+        :type img: torch.Tensor
+        :return: floating-point spike tensor on the input device with the dtype of the input.
+        :rtype: torch.Tensor
+        """
+        self.set_weight()
+        img_v = torch.amax(img, dim=1, keepdim=True)  # [B, 1, H, W]
+        img_range = (
+            torch.amax(img_v, dim=(2, 3), keepdim=True)
+            - torch.amin(img_v, dim=(2, 3), keepdim=True)
+        ).unsqueeze(0)  # [1, B, 1, 1, 1]
+        img_v = F.pad(img_v, (1, 1, 1, 1), mode=self.padding_mode)  # [B, 1, H+2, W+2]
+        all_img_v = F.conv2d(
+            img_v, self.weight.to(device=img_v.device, dtype=img_v.dtype)
+        ).permute(1, 0, 2, 3)  # [8, B, H, W]
+
+        pos_v = all_img_v.clamp_min(0)
+        neg_v = (-all_img_v).clamp_min(0)
+        out = torch.stack((pos_v, neg_v), dim=2)  # [8, B, 2, H, W]
+        out = out.ge(img_range * self.ratio) & out.gt(0)
+        out = out.to(dtype=img.dtype)
+        return out.detach()

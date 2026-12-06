@@ -16,7 +16,7 @@ spikingjelly = "spikingjelly"
 
 [project]
 name = "spikingjelly"
-version = "2.0.0"
+version = "2.1.0"
 description = "A deep learning framework for SNNs built on PyTorch."
 readme = {file = "README.md", content-type = "text/markdown"}
 authors = [
@@ -30,6 +30,7 @@ dependencies = [
     "torch>=2.6.0",
     "torchvision",
     "torchaudio",
+    "datasets>=5,<6",
     "h5py",
     "loguru>=0.7,<1",
     "matplotlib",

@@ -360,8 +360,11 @@ def main():
     if args.pretrained:
         # The pretrained parameter can either be downloaded in authors' Dropbox (https://www.dropbox.com/sh/vvq9afkq90refka/AAAIEnyBZ_wO7eM510GCyZ8ta?dl=0) or trained by yourself.
         # Should be placed together with code before training!
-        checkpoint = torch.load("./model_bestT1_cifar10_r11.pth.tar")
-        net.load_state_dict(checkpoint["state_dict"])
+        checkpoint = torch.load(
+            "./model_bestT1_cifar10_r11.pth.tar", map_location="cpu"
+        )
+        # This script saves a bare state_dict; other checkpoints wrap it.
+        net.load_state_dict(checkpoint.get("state_dict", checkpoint))
 
     print(net)
 
@@ -386,15 +389,13 @@ def main():
 
             optimizer.zero_grad()
 
-            for t in range(T - 1):
-                # Poisson encoding
+            for t in range(T):
+                # Poisson encoding, sampled anew at every time-step
                 rand_num = torch.rand_like(img).cuda()
                 poisson_input = (torch.abs(img) > rand_num).float()
                 poisson_input = torch.mul(poisson_input, torch.sign(img))
 
-                net(poisson_input)
-
-            output = net(poisson_input)
+                output = net(poisson_input)
 
             for m in net.modules():
                 if isinstance(m, LIFNode) and m.fire:
@@ -422,15 +423,13 @@ def main():
                 label = label.cuda()
                 img = img.cuda()
 
-                for t in range(T - 1):
-                    # Poisson encoding
+                for t in range(T):
+                    # Poisson encoding, sampled anew at every time-step
                     rand_num = torch.rand_like(img).cuda()
                     poisson_input = (torch.abs(img) > rand_num).float()
                     poisson_input = torch.mul(poisson_input, torch.sign(img))
 
-                    net(poisson_input)
-
-                output = net(poisson_input)
+                    output = net(poisson_input)
 
                 accuracy += (output.argmax(dim=1) == label).float().sum().item()
                 test_num += label.numel()
