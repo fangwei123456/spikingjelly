@@ -212,6 +212,12 @@ Spikformer 的一个变体是 SpikingResformer [#spikingresformer]_ ，如下图
 .. image:: ../../_static/tutorials/spikformer/spikingresformer.png
     :width: 100%
 
+.. note::
+
+    这张引用图中有两处标注错误：右侧的 ``Spiking Patch Spliting`` 应为
+    ``Spiking Patch Splitting``；中间 SEW ResNet-50 最下方的 ``Stage 3``
+    应为 ``Stage 4``，其四个阶段的残差块数依次为 3、4、6、3。
+
 
 
 .. [#spikformer] Zhou Zhaokun, Zhu Yuesheng, He Chao, Wang Yaowei, Yan Shuicheng, Tian Yonghong, Yuan Li. Spikformer: When Spiking Neural Network Meets Transformer [C]. Proceedings of International Conference on Learning Representations, 2023.

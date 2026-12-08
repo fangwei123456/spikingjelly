@@ -1328,51 +1328,58 @@ L 677.931135 17.90218
 " style="fill: none; stroke: #000000; stroke-width: 0.5; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_21">
-    <!-- membrane sotentials -->
-    <g transform="translate(301.507962 11.90218)scale(0.12 -0.12)">
+    <!-- output spikes -->
+    <g transform="translate(321.971182 11.90218)scale(0.12 -0.12)">
      <defs>
-      <path id="CMR17-62" d="M 960 4396 
-L 198 4326 
-L 198 4160 
-C 576 4160 634 4122 634 3817 
-L 634 -13 
-L 749 -13 
-L 934 441 
-C 1120 141 1395 -64 1766 -64 
-C 2406 -64 3053 500 3053 1370 
-C 3053 2188 2477 2790 1830 2790 
-C 1434 2790 1152 2579 960 2330 
-L 960 4396 
-z
-M 973 2004 
-C 973 2118 973 2138 1062 2272 
-C 1312 2657 1670 2688 1792 2688 
-C 1984 2688 2643 2585 2643 1376 
-C 2643 108 1888 38 1734 38 
-C 1536 38 1248 114 1043 486 
-C 973 608 973 621 973 735 
-L 973 2004 
+      <path id="CMR17-6b" d="M 1670 1673
+C 1664 1686 1632 1724 1632 1743
+C 1632 1756 2086 2171 2144 2222
+C 2509 2528 2739 2560 2906 2560
+L 2906 2733
+C 2867 2733 2854 2733 2848 2720
+L 2534 2720
+C 2355 2720 2080 2720 1907 2733
+L 1907 2566
+C 1997 2559 2061 2508 2061 2419
+C 2061 2291 1933 2170 1926 2170
+L 960 1289
+L 960 4396
+L 198 4326
+L 198 4160
+C 576 4160 634 4122 634 3817
+L 634 426
+C 634 184 608 153 198 153
+L 198 -13
+C 352 0 634 0 794 0
+C 954 0 1235 0 1389 -13
+L 1389 153
+C 979 153 954 178 954 428
+L 954 1130
+L 1395 1532
+L 2042 574
+C 2118 459 2182 369 2182 286
+C 2182 172 2067 153 1990 153
+L 1990 -13
+C 2144 0 2419 0 2579 0
+C 2694 0 2931 0 3040 0
+L 3040 153
+C 2739 153 2669 210 2477 491
+L 1670 1673
 z
 " transform="scale(0.015625)"/>
      </defs>
-     <use xlink:href="#CMR17-6d" transform="scale(0.996264)"/>
-     <use xlink:href="#CMR17-65" transform="translate(76.91959 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-6d" transform="translate(117.40525 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-62" transform="translate(191.722386 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-72" transform="translate(242.617756 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-61" transform="translate(277.898524 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-6e" transform="translate(323.589001 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-65" transform="translate(374.484371 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-73" transform="translate(445.045998 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-6f" transform="translate(480.847335 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-74" transform="translate(526.537812 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-65" transform="translate(561.81858 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-6e" transform="translate(602.304241 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-74" transform="translate(650.597156 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-69" transform="translate(685.877924 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-61" transform="translate(710.748983 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-6c" transform="translate(756.43946 0)scale(0.996264)"/>
-     <use xlink:href="#CMR17-73" transform="translate(781.310518 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-6f" transform="translate(0.000000 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-75" transform="translate(45.690477 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-74" transform="translate(96.585847 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-70" transform="translate(131.866615 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-75" transform="translate(182.761985 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-74" transform="translate(233.657355 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-73" transform="translate(299.014089 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-70" transform="translate(334.815427 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-69" transform="translate(385.710797 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-6b" transform="translate(410.581856 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-65" transform="translate(456.272318 0)scale(0.996264)"/>
+     <use xlink:href="#CMR17-73" transform="translate(496.757979 0)scale(0.996264)"/>
     </g>
    </g>
   </g>
