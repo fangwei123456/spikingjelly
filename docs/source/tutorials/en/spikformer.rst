@@ -216,6 +216,13 @@ One Spikformer variant is SpikingResformer [#spikingresformer]_, shown below:
 .. image:: ../../_static/tutorials/spikformer/spikingresformer.png
     :width: 100%
 
+.. note::
+
+    The reproduced figure has two labeling errors: ``Spiking Patch Spliting``
+    on the right should read ``Spiking Patch Splitting``, and the bottom
+    ``Stage 3`` in SEW ResNet-50 should read ``Stage 4``. Its four stages
+    contain 3, 4, 6, and 3 residual blocks, respectively.
+
 
 
 
