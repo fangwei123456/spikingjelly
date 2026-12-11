@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from spikingjelly.activation_based import neuron, surrogate
+from spikingjelly.activation_based.functional import neuron_implementation
 
 
 def _valid_forward_args(family, device):
@@ -48,13 +49,13 @@ _INVALID = (
 )
 
 
-# Native CUDA kernels, preferred over Triton when built, word these errors
-# differently; the CPU reference and Triton use the messages listed above.
-_NATIVE_MESSAGES = {
-    "alpha": "invalid surrogate parameters",
-    "surrogate_id": "invalid surrogate parameters",
-    "threshold": "threshold must be finite",
-}
+def _native_message(family, name, message):
+    """Native CUDA kernels, preferred over Triton when built, word some errors differently."""
+    if name == "threshold":
+        return "threshold must be finite"
+    if family in ("qif", "eif", "izhikevich"):
+        return "invalid surrogate parameters"
+    return message
 
 
 def _devices():
@@ -75,8 +76,11 @@ def test_registered_neuron_forward_rejects_invalid_parameters_on_every_provider(
     forward(*args.values())  # the valid arguments are accepted
 
     args[name] = value
-    if device == "cuda":
-        message = f"{message}|{_NATIVE_MESSAGES[name]}"
+    if (
+        neuron_implementation(namespace, torch.device(device))["implementation"]
+        == "cuda"
+    ):
+        message = _native_message(family, name, message)
     with pytest.raises(ValueError, match=message):
         forward(*args.values())
 
