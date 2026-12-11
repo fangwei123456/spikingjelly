@@ -4,6 +4,7 @@ import torch
 
 from ..reset import voltage
 from ..surrogate import _surrogate_spike
+from .autograd import _check_forward
 
 
 def charge(
@@ -81,6 +82,7 @@ def _forward_impl(
     store_v_seq: bool = True,
     surrogate_id: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    _check_forward(x_seq, v_init, tau, threshold, reset, alpha, surrogate_id)
     surrogate_function = lambda x: _surrogate_spike(x, alpha, surrogate_id)
     spikes = []
     voltages = []

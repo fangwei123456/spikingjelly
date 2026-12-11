@@ -1,3 +1,5 @@
+import math
+
 import torch
 
 from spikingjelly.activation_based import surrogate
@@ -113,11 +115,8 @@ def resolve_sg_triton_id_and_alpha(surrogate_function) -> tuple[int, float]:
     Resolve Sg Triton Id And Alpha function
     """
     sg_type = type(surrogate_function)
-    sg_triton_id = None
-    for supported_type, candidate_id in SG_TRITON_IDS.items():
-        if isinstance(surrogate_function, supported_type):
-            sg_triton_id = candidate_id
-            break
+    # Exact classes only: a subclass may redefine the gradient of its parent.
+    sg_triton_id = SG_TRITON_IDS.get(sg_type)
 
     if sg_triton_id is None:
         supported_names = tuple(t.__name__ for t in SG_TRITON_IDS)
@@ -148,4 +147,7 @@ def resolve_sg_triton_id_and_alpha(surrogate_function) -> tuple[int, float]:
             f"but got {type(alpha).__name__}."
         )
 
-    return sg_triton_id, float(alpha)
+    alpha = float(alpha)
+    if not math.isfinite(alpha) or alpha <= 0:
+        raise ValueError("alpha must be finite and positive")
+    return sg_triton_id, alpha

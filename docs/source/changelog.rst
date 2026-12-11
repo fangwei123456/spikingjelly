@@ -33,6 +33,7 @@ Fixes
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate ``tau``, thresholds and the surrogate ``alpha`` like CUDA, and explicit ``neuron_storage`` training rejects a non-positive ``alpha``.
 - CUDA ``FlexSN`` modules can be first called under ``torch.compile`` instead of failing on fake tensors; with Torch 2.11 and later this includes ``fullgraph=True``.
 
 spikingjelly.activation_based.examples
