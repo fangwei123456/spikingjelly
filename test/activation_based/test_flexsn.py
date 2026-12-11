@@ -336,8 +336,12 @@ def test_triton_codegen_rounds_half_to_even_like_torch():
     ],
 )
 def test_triton_codegen_emits_defined_non_finite_constants(
-    target, args, kwargs, expected
+    monkeypatch, target, args, kwargs, expected
 ):
+    from spikingjelly._ops.torch2triton import graph2triton
+
+    # The dtype table is empty without Triton; source generation only needs its text.
+    monkeypatch.setitem(graph2triton.type_str_dict, torch.float32, "tl.float32")
     code = _codegen_single_op(target, args, kwargs)
     function = next(
         node for node in ast.parse(code).body if isinstance(node, ast.FunctionDef)
