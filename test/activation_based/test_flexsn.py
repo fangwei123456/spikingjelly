@@ -1,4 +1,6 @@
+import ast
 import copy
+import math
 
 import pytest
 import torch
@@ -294,6 +296,114 @@ def test_triton_codegen_lowers_explicit_aten_alias_node():
     assert f"{alias.name} = x" in code
     assert f"{product.name} = {alias.name} * x" in code
     assert f"return {alias.name}, {product.name}" in code
+
+
+def _codegen_single_op(target, args, kwargs=None):
+    from spikingjelly._ops.torch2triton.graph2triton import generate_triton_code_str
+
+    graph = torch.fx.Graph()
+    x = graph.placeholder("x")
+    node_args = tuple(x if arg is _X else arg for arg in args)
+    graph.output(graph.call_function(target, node_args, kwargs or {}))
+    code, _ = generate_triton_code_str(graph, "codegen_probe")
+    return code
+
+
+_X = object()  # stands for the graph input in _codegen_single_op arguments
+
+
+def test_triton_codegen_rounds_half_to_even_like_torch():
+    code = _codegen_single_op(torch.ops.aten.round.default, (_X,))
+    # torch.round rounds half to even (rint); libdevice.round rounds half away from zero.
+    assert "libdevice.rint(" in code
+    assert "libdevice.round(" not in code
+
+
+@pytest.mark.parametrize(
+    "target, args, kwargs, expected",
+    [
+        (torch.ops.aten.clamp.default, (_X, None, math.inf), None, math.inf),
+        (torch.ops.aten.clamp_min.default, (_X, -math.inf), None, -math.inf),
+        (torch.ops.aten.masked_fill.Scalar, (_X, _X, math.nan), None, math.nan),
+        (
+            torch.ops.aten.scalar_tensor.default,
+            (-math.inf,),
+            {"dtype": torch.float32},
+            -math.inf,
+        ),
+        (torch.ops.aten.add.Tensor, (_X, _X), {"alpha": math.inf}, math.inf),
+        (torch.ops.aten.sub.Tensor, (_X, _X), {"alpha": -math.inf}, -math.inf),
+    ],
+)
+def test_triton_codegen_emits_defined_non_finite_constants(
+    target, args, kwargs, expected
+):
+    code = _codegen_single_op(target, args, kwargs)
+    function = next(
+        node for node in ast.parse(code).body if isinstance(node, ast.FunctionDef)
+    )
+    defined = {"tl", "triton", "float"} | {arg.arg for arg in function.args.args}
+    defined |= {
+        name.id
+        for node in ast.walk(function)
+        if isinstance(node, ast.Assign)
+        for name in node.targets
+        if isinstance(name, ast.Name)
+    }
+    loaded = {
+        node.id
+        for node in ast.walk(function)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+    # A bare inf/nan name compiles in Python but raises NameError in triton.jit.
+    assert loaded <= defined, loaded - defined
+    constants = [
+        float(ast.literal_eval(node.args[0]))
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "float"
+    ]
+    assert len(constants) == 1
+    if math.isnan(expected):
+        assert math.isnan(constants[0])
+    else:
+        assert constants[0] == expected
+
+
+def _integer_spike_core(x, v):
+    h = v + x
+    spike = torch.round(h)
+    return spike, h - spike
+
+
+def _masked_neg_inf_core(x, v):
+    h = torch.clamp(v + x, max=math.inf).masked_fill(x < -0.9, -math.inf)
+    spike = (h >= 1.0).to(h.dtype)
+    return spike, torch.clamp(h * (1.0 - spike), min=-1.0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+@pytest.mark.parametrize("core", [_integer_spike_core, _masked_neg_inf_core])
+def test_cuda_triton_core_with_round_and_non_finite_constants_matches_torch(
+    core, dtype
+):
+    pytest.importorskip("triton")
+    half_integers = torch.tensor([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, -0.95, 0.25])
+    x = torch.stack([half_integers, half_integers.flip(0)]).to("cuda", dtype)
+    module = FlexSN(core, 1).cuda()
+    initial = torch.zeros(8, device="cuda", dtype=dtype)
+    module.states = (initial,)
+
+    actual = module(x)
+    assert module._triton_capability[x.device, dtype] is True
+    spikes, final = [], initial
+    for step in x:
+        spike, final = core(step, final)
+        spikes.append(spike)
+    torch.testing.assert_close(actual, torch.stack(spikes), rtol=0, atol=0)
+    torch.testing.assert_close(module.states[0], final, rtol=0, atol=0)
 
 
 def test_constructor_rejects_invalid_or_captured_core_values():

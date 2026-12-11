@@ -1,5 +1,6 @@
 import hashlib
 import linecache
+import math
 import re
 import threading
 import types
@@ -71,6 +72,9 @@ def _uw(arg) -> str:
         return arg.name
     elif isinstance(arg, torch.dtype):
         return type_str_dict[arg]
+    elif isinstance(arg, float) and not math.isfinite(arg):
+        # str() would emit inf/nan, which are undefined names in Triton source
+        return f'float("{arg}")'
     return str(arg)
 
 
@@ -81,13 +85,13 @@ FX_TO_TRITON = {
     "add.Tensor": lambda args, kwargs: (
         f"{_uw(args[0])} + {_uw(args[1])}"
         if kwargs.get("alpha", 1.0) == 1.0
-        else f"{_uw(args[0])} + ({kwargs['alpha']} * {_uw(args[1])})"
+        else f"{_uw(args[0])} + ({_uw(kwargs['alpha'])} * {_uw(args[1])})"
     ),
     "sub": lambda args, kwargs: f"{_uw(args[0])} - {_uw(args[1])}",
     "sub.Tensor": lambda args, kwargs: (
         f"{_uw(args[0])} - {_uw(args[1])}"
         if kwargs.get("alpha", 1.0) == 1.0
-        else f"{_uw(args[0])} - ({kwargs['alpha']} * {_uw(args[1])})"
+        else f"{_uw(args[0])} - ({_uw(kwargs['alpha'])} * {_uw(args[1])})"
     ),
     "sub.Scalar": lambda args, kwargs: f"{_uw(args[0])} - {_uw(args[1])}",
     "rsub.Scalar": lambda args, kwargs: f"{_uw(args[1])} - {_uw(args[0])}",
@@ -183,8 +187,9 @@ FX_TO_TRITON = {
     # ---------- rounding ----------
     "floor.default": lambda args, kwargs: f"tl.floor({_uw(args[0])})",
     "ceil.default": lambda args, kwargs: f"tl.ceil({_uw(args[0])})",
+    # torch.round rounds half to even; libdevice.round rounds half away from zero
     "round.default": lambda args, kwargs: (
-        f"tl.extra.cuda.libdevice.round("
+        f"tl.extra.cuda.libdevice.rint("
         f"{_uw(args[0])}.to(tl.float32)).to({_uw(args[0])}.dtype)"
     ),
     # ---------- activation ----------

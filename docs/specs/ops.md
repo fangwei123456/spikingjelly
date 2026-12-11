@@ -65,6 +65,8 @@ opaque calls.
 - CUDA providers require NVIDIA CUDA; selection raises on HIP builds.
 - CLIF's low-precision Triton backward follows Torch's operation rounding,
   including Sigmoid's negative-tail derivative evaluation.
+- FlexSN's generated Triton code follows Torch for `round` (halves to even) and
+  for infinite or NaN scalar constants.
 - PyTorch 2.7.1 Inductor rejects logical negative views created inside a captured
   graph at the Triton higher-order operator. Ordinary negation and eagerly
   materialized views remain supported; the exact upstream failure is recorded as
