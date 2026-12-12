@@ -53,6 +53,9 @@ opaque calls.
 - Higher-order gradients run the reference equations.
 - Kernels accept the seven built-in surrogates when `spiking=True` and `alpha` is a
   Python scalar. In automatic mode, other surrogates use Torch reference.
+- Every provider of a registered neuron operator, the CPU Torch reference
+  included, validates the same arguments; kernels require a finite positive
+  `alpha` and match surrogate classes exactly, not their subclasses.
 - With matching FP16 or BF16 inputs and initial voltage, the default CUDA
   IF, LIF and PLIF kernels accumulate in FP32 within a call and return the final
   voltage and optional trace in the initial dtype. Rounding at call boundaries

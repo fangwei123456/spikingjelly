@@ -3,6 +3,7 @@ from typing import Optional
 import torch
 
 from ..reset import voltage
+from .autograd import _check_forward
 
 
 def step(
@@ -61,6 +62,7 @@ def _forward_impl(
     store_v_seq: bool = True,
     surrogate_id: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    _check_forward(x_seq, v_init, w, threshold, reset, alpha, surrogate_id)
     from ..surrogate import _surrogate_spike
 
     q = w.float().sigmoid()

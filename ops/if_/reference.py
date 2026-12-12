@@ -4,6 +4,7 @@ import torch
 
 from ..reset import voltage
 from ..surrogate import _surrogate_spike
+from ..validation import _check_inputs
 
 
 def step(
@@ -43,6 +44,7 @@ def _forward_impl(
     store_v_seq: bool = True,
     surrogate_id: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    _check_inputs(x_seq, v_init, threshold, reset, alpha, surrogate_id)
     surrogate_function = lambda x: _surrogate_spike(x, alpha, surrogate_id)
     return _sequence(
         x_seq, v_init, threshold, reset, detach_reset, store_v_seq, surrogate_function
