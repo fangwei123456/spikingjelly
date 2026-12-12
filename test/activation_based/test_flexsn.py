@@ -1,4 +1,3 @@
-import ast
 import copy
 import math
 
@@ -298,81 +297,69 @@ def test_triton_codegen_lowers_explicit_aten_alias_node():
     assert f"return {alias.name}, {product.name}" in code
 
 
-def _codegen_single_op(target, args, kwargs=None):
-    from spikingjelly._ops.torch2triton.graph2triton import generate_triton_code_str
-
-    graph = torch.fx.Graph()
-    x = graph.placeholder("x")
-    node_args = tuple(x if arg is _X else arg for arg in args)
-    graph.output(graph.call_function(target, node_args, kwargs or {}))
-    code, _ = generate_triton_code_str(graph, "codegen_probe")
-    return code
-
-
-_X = object()  # stands for the graph input in _codegen_single_op arguments
-
-
-def test_triton_codegen_rounds_half_to_even_like_torch():
-    code = _codegen_single_op(torch.ops.aten.round.default, (_X,))
-    # torch.round rounds half to even (rint); libdevice.round rounds half away from zero.
-    assert "libdevice.rint(" in code
-    assert "libdevice.round(" not in code
+_X = object()  # Stands for the graph input in the parameterized arguments.
 
 
 @pytest.mark.parametrize(
     "target, args, kwargs, expected",
     [
-        (torch.ops.aten.clamp.default, (_X, None, math.inf), None, math.inf),
-        (torch.ops.aten.clamp_min.default, (_X, -math.inf), None, -math.inf),
-        (torch.ops.aten.masked_fill.Scalar, (_X, _X, math.nan), None, math.nan),
+        (
+            torch.ops.aten.round.default,
+            (_X,),
+            None,
+            "tl.extra.cuda.libdevice.rint(x.to(tl.float32)).to(x.dtype)",
+        ),
+        (
+            torch.ops.aten.clamp.default,
+            (_X, None, math.inf),
+            None,
+            'tl.minimum(x, float("inf"))',
+        ),
+        (
+            torch.ops.aten.clamp_min.default,
+            (_X, -math.inf),
+            None,
+            'tl.maximum(x, float("-inf"))',
+        ),
+        (
+            torch.ops.aten.masked_fill.Scalar,
+            (_X, _X, math.nan),
+            None,
+            'tl.where(x.to(tl.int1), float("nan"), x)',
+        ),
         (
             torch.ops.aten.scalar_tensor.default,
             (-math.inf,),
             {"dtype": torch.float32},
-            -math.inf,
+            'tl.full([], float("-inf"), tl.float32)',
         ),
-        (torch.ops.aten.add.Tensor, (_X, _X), {"alpha": math.inf}, math.inf),
-        (torch.ops.aten.sub.Tensor, (_X, _X), {"alpha": -math.inf}, -math.inf),
+        (
+            torch.ops.aten.add.Tensor,
+            (_X, _X),
+            {"alpha": math.inf},
+            'x + (float("inf") * x)',
+        ),
+        (
+            torch.ops.aten.sub.Tensor,
+            (_X, _X),
+            {"alpha": -math.inf},
+            'x - (float("-inf") * x)',
+        ),
     ],
 )
-def test_triton_codegen_emits_defined_non_finite_constants(
+def test_triton_codegen_round_and_non_finite_constants(
     monkeypatch, target, args, kwargs, expected
 ):
     from spikingjelly._ops.torch2triton import graph2triton
 
     # The dtype table is empty without Triton; source generation only needs its text.
     monkeypatch.setitem(graph2triton.type_str_dict, torch.float32, "tl.float32")
-    code = _codegen_single_op(target, args, kwargs)
-    function = next(
-        node for node in ast.parse(code).body if isinstance(node, ast.FunctionDef)
-    )
-    defined = {"tl", "triton", "float"} | {arg.arg for arg in function.args.args}
-    defined |= {
-        name.id
-        for node in ast.walk(function)
-        if isinstance(node, ast.Assign)
-        for name in node.targets
-        if isinstance(name, ast.Name)
-    }
-    loaded = {
-        node.id
-        for node in ast.walk(function)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-    }
-    # A bare inf/nan name compiles in Python but raises NameError in triton.jit.
-    assert loaded <= defined, loaded - defined
-    constants = [
-        float(ast.literal_eval(node.args[0]))
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "float"
-    ]
-    assert len(constants) == 1
-    if math.isnan(expected):
-        assert math.isnan(constants[0])
-    else:
-        assert constants[0] == expected
+    graph = torch.fx.Graph()
+    x = graph.placeholder("x")
+    node_args = tuple(x if arg is _X else arg for arg in args)
+    graph.output(graph.call_function(target, node_args, kwargs or {}))
+    code, _ = graph2triton.generate_triton_code_str(graph, "codegen_probe")
+    assert f" = {expected}\n" in code
 
 
 def _integer_spike_core(x, v):
