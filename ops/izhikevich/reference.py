@@ -2,6 +2,7 @@ import torch
 
 from ..reset import voltage
 from ..surrogate import _surrogate_spike
+from .autograd import _check
 
 
 def step(
@@ -94,6 +95,24 @@ def _forward_impl(
     store_v_seq,
     surrogate_id,
 ):
+    _check(
+        x,
+        v,
+        w,
+        tau,
+        rest,
+        critical,
+        a0,
+        a,
+        b,
+        tau_w,
+        threshold,
+        reset,
+        detach_reset,
+        alpha,
+        store_v_seq,
+        surrogate_id,
+    )
     surrogate_function = lambda value: _surrogate_spike(value, alpha, surrogate_id)
     spikes, voltages, recoveries, charged, previous = [], [], [], [], []
     for current in x.float():
