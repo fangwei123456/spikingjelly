@@ -23,6 +23,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.neuron
 
 - CUDA `FlexSN` modules can be first called under `torch.compile` instead of failing on fake tensors; with Torch 2.11 and later this includes `fullgraph=True`.
+- CUDA `FlexSN` Triton kernels round halves to even like `torch.round`, and cores with infinite or NaN constants compile instead of failing with `NameError`.
 
 #### spikingjelly.activation_based.examples
 

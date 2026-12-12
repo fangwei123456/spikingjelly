@@ -1,4 +1,5 @@
 import copy
+import math
 
 import pytest
 import torch
@@ -294,6 +295,106 @@ def test_triton_codegen_lowers_explicit_aten_alias_node():
     assert f"{alias.name} = x" in code
     assert f"{product.name} = {alias.name} * x" in code
     assert f"return {alias.name}, {product.name}" in code
+
+
+_X = object()  # Stands for the graph input in the parameterized arguments.
+
+
+@pytest.mark.parametrize(
+    "target, args, kwargs, expected",
+    [
+        (
+            torch.ops.aten.round.default,
+            (_X,),
+            None,
+            "tl.extra.cuda.libdevice.rint(x.to(tl.float32)).to(x.dtype)",
+        ),
+        (
+            torch.ops.aten.clamp.default,
+            (_X, None, math.inf),
+            None,
+            'tl.minimum(x, float("inf"))',
+        ),
+        (
+            torch.ops.aten.clamp_min.default,
+            (_X, -math.inf),
+            None,
+            'tl.maximum(x, float("-inf"))',
+        ),
+        (
+            torch.ops.aten.masked_fill.Scalar,
+            (_X, _X, math.nan),
+            None,
+            'tl.where(x.to(tl.int1), float("nan"), x)',
+        ),
+        (
+            torch.ops.aten.scalar_tensor.default,
+            (-math.inf,),
+            {"dtype": torch.float32},
+            'tl.full([], float("-inf"), tl.float32)',
+        ),
+        (
+            torch.ops.aten.add.Tensor,
+            (_X, _X),
+            {"alpha": math.inf},
+            'x + (float("inf") * x)',
+        ),
+        (
+            torch.ops.aten.sub.Tensor,
+            (_X, _X),
+            {"alpha": -math.inf},
+            'x - (float("-inf") * x)',
+        ),
+    ],
+)
+def test_triton_codegen_round_and_non_finite_constants(
+    monkeypatch, target, args, kwargs, expected
+):
+    from spikingjelly._ops.torch2triton import graph2triton
+
+    # The dtype table is empty without Triton; source generation only needs its text.
+    monkeypatch.setitem(graph2triton.type_str_dict, torch.float32, "tl.float32")
+    graph = torch.fx.Graph()
+    x = graph.placeholder("x")
+    node_args = tuple(x if arg is _X else arg for arg in args)
+    graph.output(graph.call_function(target, node_args, kwargs or {}))
+    code, _ = graph2triton.generate_triton_code_str(graph, "codegen_probe")
+    assert f" = {expected}\n" in code
+
+
+def _integer_spike_core(x, v):
+    h = v + x
+    spike = torch.round(h)
+    return spike, h - spike
+
+
+def _masked_neg_inf_core(x, v):
+    h = torch.clamp(v + x, max=math.inf).masked_fill(x < -0.9, -math.inf)
+    spike = (h >= 1.0).to(h.dtype)
+    return spike, torch.clamp(h * (1.0 - spike), min=-1.0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+@pytest.mark.parametrize("core", [_integer_spike_core, _masked_neg_inf_core])
+def test_cuda_triton_core_with_round_and_non_finite_constants_matches_torch(
+    core, dtype
+):
+    pytest.importorskip("triton")
+    half_integers = torch.tensor([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, -0.95, 0.25])
+    x = torch.stack([half_integers, half_integers.flip(0)]).to("cuda", dtype)
+    module = FlexSN(core, 1).cuda()
+    initial = torch.zeros(8, device="cuda", dtype=dtype)
+    module.states = (initial,)
+
+    actual = module(x)
+    assert module._triton_capability[x.device, dtype] is True
+    spikes, final = [], initial
+    for step in x:
+        spike, final = core(step, final)
+        spikes.append(spike)
+    torch.testing.assert_close(actual, torch.stack(spikes), rtol=0, atol=0)
+    torch.testing.assert_close(module.states[0], final, rtol=0, atol=0)
 
 
 def test_constructor_rejects_invalid_or_captured_core_values():
