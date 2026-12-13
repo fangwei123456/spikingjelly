@@ -3,9 +3,18 @@
 import torch
 import torch.nn.functional as F
 from spikingjelly.activation_based.functional import stbif_step
-from spikingjelly.activation_based.ann2snn.operators import matmul_delta, mul_delta
 
 from .projections import quantize
+
+
+def _mul_delta(a, b, delta_a, delta_b):
+    with torch.autocast(device_type=a.device.type, enabled=False):
+        return delta_a * (b - delta_b) + a * delta_b
+
+
+def _matmul_delta(a, b, delta_a, delta_b):
+    with torch.autocast(device_type=a.device.type, enabled=False):
+        return delta_a @ (b - delta_b) + a @ delta_b
 
 
 def _key_sum(value):
@@ -28,7 +37,9 @@ def _signed_digit_product(count, scale, operand, reduce_keys=True, positions=16)
     for bit in range(positions):
         digit = torch.where((remaining & 1) != 0, 2 - (remaining & 3), 0)
         event = digit * sign
-        selected = torch.where((event > 0)[..., None], frozen, 0.) - torch.where((event < 0)[..., None], frozen, 0.)
+        selected = torch.where((event > 0)[..., None], frozen, 0.0) - torch.where(
+            (event < 0)[..., None], frozen, 0.0
+        )
         output += (_key_sum(selected) if reduce_keys else selected) * (1 << bit)
         remaining = (remaining - digit) >> 1
     return output
@@ -57,20 +68,35 @@ class DeltaEventMemory(torch.nn.Module):
         "output_current",
     )
 
-    def __init__(self, memory_scale, residual_scale, innovation_scale, ablation=None, encoded_roles=None, readout=None,
-                 memory_execution="incremental", qk_factorization=None, qk_word_scales=None, qk_word_positions=16):
+    def __init__(
+        self,
+        memory_scale,
+        residual_scale,
+        innovation_scale,
+        ablation=None,
+        encoded_roles=None,
+        readout=None,
+        memory_execution="incremental",
+        qk_factorization=None,
+        qk_word_scales=None,
+        qk_word_positions=16,
+    ):
         super().__init__()
         if memory_execution not in ("incremental", "current-target"):
             raise ValueError("Expected incremental or current-target memory execution")
         self.memory_execution = memory_execution
         if qk_factorization not in (None, "dense", "signed-digits"):
             raise ValueError("Expected dense or signed-digits Q/K factorization")
-        if qk_factorization is not None and (memory_execution != "current-target" or readout is not None):
-            raise ValueError("Factored Q/K requires current-target memory without another query encoder")
+        if qk_factorization is not None and (
+            memory_execution != "current-target" or readout is not None
+        ):
+            raise ValueError(
+                "Factored Q/K requires current-target memory without another query encoder"
+            )
         self.qk_factorization = qk_factorization
-        if type(qk_word_positions) is not int or qk_word_positions not in (5,16):
+        if type(qk_word_positions) is not int or qk_word_positions not in (5, 16):
             raise ValueError("Expected five or16 signed Q/K word positions")
-        if qk_word_positions==5 and qk_factorization!="signed-digits":
+        if qk_word_positions == 5 and qk_factorization != "signed-digits":
             raise ValueError("Five positions require signed-digit Q/K products")
         self.qk_word_positions = qk_word_positions
         self.readout = readout
@@ -80,13 +106,22 @@ class DeltaEventMemory(torch.nn.Module):
         self.write_key_residual_bits = None
         if ablation not in (None, "memory", "innovation", "arithmetic"):
             raise ValueError("Expected a registered Delta memory withdrawal")
-        if encoded_roles is not None and (ablation is not None or len(set(encoded_roles)) != len(encoded_roles)
-                                          or set(encoded_roles) - set(self.port_roles)):
+        if encoded_roles is not None and (
+            ablation is not None
+            or len(set(encoded_roles)) != len(encoded_roles)
+            or set(encoded_roles) - set(self.port_roles)
+        ):
             raise ValueError("Invalid selected Delta memory event roles")
         self.ablation = ablation
-        self.selected_roles = None if encoded_roles is None else tuple(role for role in self.port_roles if role in encoded_roles)
+        self.selected_roles = (
+            None
+            if encoded_roles is None
+            else tuple(role for role in self.port_roles if role in encoded_roles)
+        )
         if memory_execution == "current-target" and self.encoded_roles:
-            raise ValueError("Current-target execution requires continuous internal memory roles")
+            raise ValueError(
+                "Current-target execution requires continuous internal memory roles"
+            )
         if ablation is not None or encoded_roles is not None:
             self.state_names = tuple(
                 name
@@ -121,10 +156,22 @@ class DeltaEventMemory(torch.nn.Module):
         if qk_word_scales is not None and len(qk_word_scales) != 2:
             raise ValueError("Query and key word scales required")
         for i, name in enumerate(("query_word_scale", "key_word_scale")):
-            scale = None if qk_word_scales is None else torch.as_tensor(qk_word_scales[i], device=memory.device, dtype=torch.float32)
-            if scale is not None and (scale.shape != memory.shape[:2] or not torch.isfinite(scale).all()
-                                      or not (scale > 0).all() or not torch.equal(scale.log2(), scale.log2().round())):
-                raise ValueError("Fixed power-of-two Q/K word scales must match memory heads and keys")
+            scale = (
+                None
+                if qk_word_scales is None
+                else torch.as_tensor(
+                    qk_word_scales[i], device=memory.device, dtype=torch.float32
+                )
+            )
+            if scale is not None and (
+                scale.shape != memory.shape[:2]
+                or not torch.isfinite(scale).all()
+                or not (scale > 0).all()
+                or not torch.equal(scale.log2(), scale.log2().round())
+            ):
+                raise ValueError(
+                    "Fixed power-of-two Q/K word scales must match memory heads and keys"
+                )
             self.register_buffer(name, None if scale is None else scale.clone())
         for name, value in (
             ("unit_threshold", 1.0),
@@ -143,42 +190,67 @@ class DeltaEventMemory(torch.nn.Module):
 
     def set_key_ports(self, scale, ports):
         if self.write_key_residual_bits is not None:
-            raise ValueError("Reset and disable the residual writer before changing K ports")
+            raise ValueError(
+                "Reset and disable the residual writer before changing K ports"
+            )
         if self.qk_factorization is not None:
             raise ValueError("Factored Q/K cannot consume another key encoder")
         if tuple(ports) not in (("predict",), ("write",), ("predict", "write")):
             raise ValueError("Expected prediction, write, or both K ports")
-        scale = torch.as_tensor(scale, device=self.memory_scale.device, dtype=torch.float32)
-        if (scale.shape != self.memory_scale.shape[:2] or not torch.isfinite(scale).all()
-                or not (scale > 0).all() or not torch.equal(scale.log2(), scale.log2().round())):
+        scale = torch.as_tensor(
+            scale, device=self.memory_scale.device, dtype=torch.float32
+        )
+        if (
+            scale.shape != self.memory_scale.shape[:2]
+            or not torch.isfinite(scale).all()
+            or not (scale > 0).all()
+            or not torch.equal(scale.log2(), scale.log2().round())
+        ):
             raise ValueError("Expected positive power-of-two K scales matching memory")
         self.key_scale = scale
         self.key_ports = tuple(ports)
         self.previous_key_code = None
 
     def decoded_key(self, key):
-        return (key / self.key_scale + .5).floor().clamp(-32768, 32767) * self.key_scale
+        return (key / self.key_scale + 0.5).floor().clamp(
+            -32768, 32767
+        ) * self.key_scale
 
     def decoded_write_key(self, key, coarse):
         if self.write_key_residual_bits is None:
             return coarse
-        bound = 2**(self.write_key_residual_bits - 1)
+        bound = 2 ** (self.write_key_residual_bits - 1)
         theta = self.key_scale / bound
-        fine = ((key - coarse) / theta + .5).floor().clamp(-bound, bound - 1)
+        fine = ((key - coarse) / theta + 0.5).floor().clamp(-bound, bound - 1)
         return coarse + fine * theta
 
     def set_write_key_residual(self, bits):
-        if self.port_storage("memory") is not None or self.previous_key_code is not None:
+        if (
+            self.port_storage("memory") is not None
+            or self.previous_key_code is not None
+        ):
             raise ValueError("Reset memory before configuring residual K writes")
         if bits is not None:
             if type(bits) is not int or bits not in (4, 8):
                 raise ValueError("Expected four or eight residual K bits")
-            if (self.memory_execution != "incremental" or self.key_ports != ("predict", "write")
-                    or self.encoded_roles or self.write_innovation_scale is not None):
-                raise ValueError("Residual K writes require continuous incremental memory and both coded K ports")
-            if (not (self.key_scale / 2**(bits - 1) >= torch.finfo(torch.float32).tiny).all()
-                    or not torch.isfinite(self.key_scale * 32769).all()):
-                raise ValueError("Residual K scale must remain normal and finite in FP32")
+            if (
+                self.memory_execution != "incremental"
+                or self.key_ports != ("predict", "write")
+                or self.encoded_roles
+                or self.write_innovation_scale is not None
+            ):
+                raise ValueError(
+                    "Residual K writes require continuous incremental memory and both coded K ports"
+                )
+            if (
+                not (
+                    self.key_scale / 2 ** (bits - 1) >= torch.finfo(torch.float32).tiny
+                ).all()
+                or not torch.isfinite(self.key_scale * 32769).all()
+            ):
+                raise ValueError(
+                    "Residual K scale must remain normal and finite in FP32"
+                )
         self.write_key_residual_bits = bits
         self.previous_write_key_code = None
 
@@ -186,26 +258,46 @@ class DeltaEventMemory(torch.nn.Module):
         if self.write_key_residual_bits is not None:
             raise ValueError("Residual K writes retain continuous innovations")
         if self.memory_execution == "current-target":
-            raise ValueError("Current-target execution does not support write-innovation coding")
+            raise ValueError(
+                "Current-target execution does not support write-innovation coding"
+            )
         if self.encoded_roles or self.port_storage("memory") is not None:
-            raise ValueError("Configure write operands on reset continuous internal memory")
-        scale = torch.as_tensor(scale, device=self.memory_scale.device, dtype=torch.float32)
-        if (scale.shape != self.innovation_scale.shape or not torch.isfinite(scale).all()
-                or not (scale > 0).all() or not torch.equal(scale.log2(), scale.log2().round())):
-            raise ValueError("Expected positive power-of-two write scales matching heads and values")
+            raise ValueError(
+                "Configure write operands on reset continuous internal memory"
+            )
+        scale = torch.as_tensor(
+            scale, device=self.memory_scale.device, dtype=torch.float32
+        )
+        if (
+            scale.shape != self.innovation_scale.shape
+            or not torch.isfinite(scale).all()
+            or not (scale > 0).all()
+            or not torch.equal(scale.log2(), scale.log2().round())
+        ):
+            raise ValueError(
+                "Expected positive power-of-two write scales matching heads and values"
+            )
         self.write_innovation_scale = scale.clone()
 
     def step_keys(self, key, delta):
         if self.key_scale is None:
             return key, delta, key, delta
         decoded = self.decoded_key(key)
-        change = decoded if self.previous_key_code is None else decoded - self.previous_key_code
+        change = (
+            decoded
+            if self.previous_key_code is None
+            else decoded - self.previous_key_code
+        )
         self.previous_key_code = decoded
         prediction = (decoded, change) if "predict" in self.key_ports else (key, delta)
         write = (decoded, change) if "write" in self.key_ports else (key, delta)
         if self.write_key_residual_bits is not None:
             written = self.decoded_write_key(key, decoded)
-            difference = written if self.previous_write_key_code is None else written - self.previous_write_key_code
+            difference = (
+                written
+                if self.previous_write_key_code is None
+                else written - self.previous_write_key_code
+            )
             self.previous_write_key_code = written
             write = written, difference
         return *prediction, *write
@@ -258,13 +350,28 @@ class DeltaEventMemory(torch.nn.Module):
             2 if role in self.encoded_roles else 1
             for role in ("residual", "innovation")
         )
-        return (4 * batch * tokens * heads * keys * (1 + int(self.write_key_residual_bits is not None)) if self.key_ports else 0) + (
-            4 * batch * tokens * heads * values if self.write_innovation_scale is not None else 0
-        ) + (
-            4
-            * batch
-            * tokens
-            * (matrices * heads * keys * values + vectors * heads * values)
+        return (
+            (
+                4
+                * batch
+                * tokens
+                * heads
+                * keys
+                * (1 + int(self.write_key_residual_bits is not None))
+                if self.key_ports
+                else 0
+            )
+            + (
+                4 * batch * tokens * heads * values
+                if self.write_innovation_scale is not None
+                else 0
+            )
+            + (
+                4
+                * batch
+                * tokens
+                * (matrices * heads * keys * values + vectors * heads * values)
+            )
         )
 
     def _geometry(self, currents, events=None):
@@ -274,10 +381,17 @@ class DeltaEventMemory(torch.nn.Module):
         batch, length, heads, keys = query.shape
         values = self.memory_scale.shape[-1]
         if self.readout is not None:
-            if self.readout.scale.shape != (heads, keys) or self.readout.scale.device != query.device:
-                raise ValueError("Query readout scales must match memory heads, keys and device")
+            if (
+                self.readout.scale.shape != (heads, keys)
+                or self.readout.scale.device != query.device
+            ):
+                raise ValueError(
+                    "Query readout scales must match memory heads, keys and device"
+                )
             if self.product_observer is not None:
-                raise ValueError("Incremental product observers do not describe local readout phases")
+                raise ValueError(
+                    "Incremental product observers do not describe local readout phases"
+                )
         if (
             self.memory_scale.shape != (heads, keys, values)
             or key.shape != query.shape
@@ -352,12 +466,30 @@ class DeltaEventMemory(torch.nn.Module):
         if self.write_key_residual_bits is not None:
             raise ValueError("Residual K writes require incremental memory")
         if self.encoded_roles or self.write_innovation_scale is not None:
-            raise ValueError("Current-target execution requires continuous internal memory roles")
-        if self.readout is not None and getattr(self.readout, "stateful", None) is not False:
-            raise ValueError("Current-target execution requires a declared stateless query readout")
-        if any(observer is not None for observer in (self.event_observer, self.current_observer, self.product_observer)):
-            raise ValueError("Incremental observers do not describe current-target execution")
-        if self.qk_factorization is not None and (self.key_ports or self.readout is not None):
+            raise ValueError(
+                "Current-target execution requires continuous internal memory roles"
+            )
+        if (
+            self.readout is not None
+            and getattr(self.readout, "stateful", None) is not False
+        ):
+            raise ValueError(
+                "Current-target execution requires a declared stateless query readout"
+            )
+        if any(
+            observer is not None
+            for observer in (
+                self.event_observer,
+                self.current_observer,
+                self.product_observer,
+            )
+        ):
+            raise ValueError(
+                "Incremental observers do not describe current-target execution"
+            )
+        if self.qk_factorization is not None and (
+            self.key_ports or self.readout is not None
+        ):
             raise ValueError("Factored Q/K cannot consume another key/query encoder")
 
     def _validate_qk_gains(self, currents, gains):
@@ -366,20 +498,32 @@ class DeltaEventMemory(torch.nn.Module):
                 raise ValueError("Normalization gains require factored Q/K")
             return
         if gains is None or len(gains) != 2:
-            raise ValueError("Explicit current query and key normalization gains required")
+            raise ValueError(
+                "Explicit current query and key normalization gains required"
+            )
         query = currents[0]
         checks = []
         for gain in gains:
-            if gain.shape != (*query.shape[:-1], 1) or gain.dtype != torch.float32 or gain.device != query.device:
+            if (
+                gain.shape != (*query.shape[:-1], 1)
+                or gain.dtype != torch.float32
+                or gain.device != query.device
+            ):
                 raise ValueError("Q/K gains must match current FP32 head geometry")
             checks.append((torch.isfinite(gain) & (gain > 0)).all())
         if self.qk_factorization == "signed-digits":
-            low, high = (-16,15) if self.qk_word_positions==5 else (-4080,3824)
-            for physical, scale in zip(currents[:2], (self.query_word_scale, self.key_word_scale), strict=True):
+            low, high = (-16, 15) if self.qk_word_positions == 5 else (-4080, 3824)
+            for physical, scale in zip(
+                currents[:2], (self.query_word_scale, self.key_word_scale), strict=True
+            ):
                 word = physical / scale
-                checks.append(((word == word.floor()) & (word >= low) & (word <= high)).all())
+                checks.append(
+                    ((word == word.floor()) & (word >= low) & (word <= high)).all()
+                )
         if not torch.stack(checks).all():
-            raise ValueError("Positive finite gains and exact in-domain physical Q/K words required")
+            raise ValueError(
+                "Positive finite gains and exact in-domain physical Q/K words required"
+            )
 
     def _encode(self, role, position, current):
         if role not in self.encoded_roles:
@@ -434,40 +578,77 @@ class DeltaEventMemory(torch.nn.Module):
         if len(currents) != 5 or len(events) != 5 or currents[0].ndim != 5:
             raise ValueError("Five time-major Delta memory inputs/events required")
         ticks = currents[0].shape[0]
-        if ticks == 0 or any(value.ndim != 5 or value.shape[0] != ticks for value in (*currents, *events)):
+        if ticks == 0 or any(
+            value.ndim != 5 or value.shape[0] != ticks for value in (*currents, *events)
+        ):
             raise ValueError("Matching nonempty Delta memory tick axes required")
-        geometry = self._geometry(tuple(value[0] for value in currents), tuple(value[0] for value in events))
+        geometry = self._geometry(
+            tuple(value[0] for value in currents), tuple(value[0] for value in events)
+        )
         finite = []
         for current, event in zip(currents, events, strict=True):
-            if (event.shape != current.shape or event.dtype != torch.float32
-                    or current.dtype != torch.float32 or event.device != current.device
-                    or current.device != self.memory_scale.device):
+            if (
+                event.shape != current.shape
+                or event.dtype != torch.float32
+                or current.dtype != torch.float32
+                or event.device != current.device
+                or current.device != self.memory_scale.device
+            ):
                 raise ValueError("Matching finite FP32 Delta memory sequences required")
-            finite.extend((torch.isfinite(current).all(),torch.isfinite(event).all()))
+            finite.extend((torch.isfinite(current).all(), torch.isfinite(event).all()))
         if not torch.stack(finite).all():
             raise ValueError("Matching finite FP32 Delta memory sequences required")
         self._validate_qk_gains(currents, qk_gains)
-        if any(observer is not None for observer in (self.event_observer, self.current_observer, self.product_observer)):
-            raise ValueError("Use the step reference for detailed Delta memory observers")
+        if any(
+            observer is not None
+            for observer in (
+                self.event_observer,
+                self.current_observer,
+                self.product_observer,
+            )
+        ):
+            raise ValueError(
+                "Use the step reference for detailed Delta memory observers"
+            )
         if self.memory_execution == "current-target":
             self._validate_current_target()
             if currents[0].is_cuda and geometry[3] <= 128:
                 from .memory_cuda import current
 
                 return current(self, currents, qk_gains=qk_gains)
-            return torch.stack([self(tuple(v[t] for v in currents), tuple(v[t] for v in events),
-                                    qk_gains=None if qk_gains is None else tuple(g[t] for g in qk_gains)) for t in range(ticks)])
+            return torch.stack(
+                [
+                    self(
+                        tuple(v[t] for v in currents),
+                        tuple(v[t] for v in events),
+                        qk_gains=None
+                        if qk_gains is None
+                        else tuple(g[t] for g in qk_gains),
+                    )
+                    for t in range(ticks)
+                ]
+            )
         self._materialize(geometry)
         if self.key_ports or self.write_innovation_scale is not None:
-            return torch.stack([self(tuple(v[t] for v in currents), tuple(v[t] for v in events)) for t in range(ticks)])
+            return torch.stack(
+                [
+                    self(tuple(v[t] for v in currents), tuple(v[t] for v in events))
+                    for t in range(ticks)
+                ]
+            )
         if currents[0].is_cuda:
             from .memory_cuda import sequence
 
             return sequence(self, currents, events)
-        return torch.stack([
-            self.forward_reference(tuple(value[tick] for value in currents), tuple(value[tick] for value in events)).clone()
-            for tick in range(ticks)
-        ])
+        return torch.stack(
+            [
+                self.forward_reference(
+                    tuple(value[tick] for value in currents),
+                    tuple(value[tick] for value in events),
+                ).clone()
+                for tick in range(ticks)
+            ]
+        )
 
     @torch.no_grad()
     def forward_reference(self, currents, events, *, qk_gains=None):
@@ -495,7 +676,7 @@ class DeltaEventMemory(torch.nn.Module):
             decay, decay_event = self._encode(
                 "decay",
                 position,
-                mul_delta(previous_memory, a, previous_event, delta_a),
+                _mul_delta(previous_memory, a, previous_event, delta_a),
             )
             k, delta_k = key[:, position, :, None, :], dk[:, position, :, None, :]
             if self.product_observer is not None:
@@ -512,21 +693,26 @@ class DeltaEventMemory(torch.nn.Module):
                     "innovation", position, residual, b, residual_event, delta_b
                 )
             innovation, innovation_event = self._encode(
-                "innovation", position, mul_delta(residual, b, residual_event, delta_b)
+                "innovation", position, _mul_delta(residual, b, residual_event, delta_b)
             )
             if self.write_innovation_scale is not None:
                 theta = self.write_innovation_scale
-                count = (innovation / theta + .5).floor().clamp(-32768, 32767)
+                count = (innovation / theta + 0.5).floor().clamp(-32768, 32767)
                 decoded = count * theta
-                innovation_event = decoded - self.write_innovation_count[position] * theta
+                innovation_event = (
+                    decoded - self.write_innovation_count[position] * theta
+                )
                 innovation = decoded
                 self.write_innovation_count[position].copy_(count)
-            k, delta_k = write_key[:, position, :, :, None], write_dk[:, position, :, :, None]
+            k, delta_k = (
+                write_key[:, position, :, :, None],
+                write_dk[:, position, :, :, None],
+            )
             u, delta_u = innovation[..., None, :], innovation_event[..., None, :]
             if self.product_observer is not None:
                 self.product_observer("write", position, k, u, delta_k, delta_u)
             memory, memory_event = self._encode(
-                "memory", position, decay_event + matmul_delta(k, u, delta_k, delta_u)
+                "memory", position, decay_event + _matmul_delta(k, u, delta_k, delta_u)
             )
             q, delta_q = query[:, position, :, None, :], dq[:, position, :, None, :]
             if self.product_observer is not None:
@@ -567,16 +753,40 @@ class DeltaEventMemory(torch.nn.Module):
                     q, k = query[:, position], key[:, position]
                     gq, gk = (g[:, position] for g in qk_gains)
                     if self.qk_factorization == "signed-digits":
-                        prediction = _signed_digit_product(k / self.key_word_scale, self.key_word_scale, decay, positions=self.qk_word_positions)
+                        prediction = _signed_digit_product(
+                            k / self.key_word_scale,
+                            self.key_word_scale,
+                            decay,
+                            positions=self.qk_word_positions,
+                        )
                     else:
                         prediction = _key_sum(k[..., None] * decay)
-                    innovation = (value[:, position] - gk * prediction) * beta[:, position]
+                    innovation = (value[:, position] - gk * prediction) * beta[
+                        :, position
+                    ]
                     scaled = gk * innovation
-                    write = (_signed_digit_product(k / self.key_word_scale, self.key_word_scale, scaled[..., None, :], False, self.qk_word_positions)
-                             if self.qk_factorization == "signed-digits" else k[..., None] * scaled[..., None, :])
+                    write = (
+                        _signed_digit_product(
+                            k / self.key_word_scale,
+                            self.key_word_scale,
+                            scaled[..., None, :],
+                            False,
+                            self.qk_word_positions,
+                        )
+                        if self.qk_factorization == "signed-digits"
+                        else k[..., None] * scaled[..., None, :]
+                    )
                     state = decay + write
-                    output = (_signed_digit_product(q / self.query_word_scale, self.query_word_scale, state, positions=self.qk_word_positions)
-                              if self.qk_factorization == "signed-digits" else _key_sum(q[..., None] * state))
+                    output = (
+                        _signed_digit_product(
+                            q / self.query_word_scale,
+                            self.query_word_scale,
+                            state,
+                            positions=self.qk_word_positions,
+                        )
+                        if self.qk_factorization == "signed-digits"
+                        else _key_sum(q[..., None] * state)
+                    )
                     outputs.append(gq * output)
                     continue
                 residual = self.static_port(
@@ -588,13 +798,21 @@ class DeltaEventMemory(torch.nn.Module):
                 )
                 if self.write_innovation_scale is not None:
                     theta = self.write_innovation_scale
-                    innovation = (innovation / theta + .5).floor().clamp(-32768, 32767) * theta
+                    innovation = (innovation / theta + 0.5).floor().clamp(
+                        -32768, 32767
+                    ) * theta
                 state = self.static_port(
                     "memory",
-                    decay + write_key[:, position, :, :, None] * innovation[..., None, :],
+                    decay
+                    + write_key[:, position, :, :, None] * innovation[..., None, :],
                 )
-                outputs.append(_key_sum(query[:, position, ..., None] * state) if self.readout is None
-                               else self.readout.quantized(query[:, position], state, position=position))
+                outputs.append(
+                    _key_sum(query[:, position, ..., None] * state)
+                    if self.readout is None
+                    else self.readout.quantized(
+                        query[:, position], state, position=position
+                    )
+                )
         return torch.stack(outputs, 1)
 
     def static_port(self, role, value):

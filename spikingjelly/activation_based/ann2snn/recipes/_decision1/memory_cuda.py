@@ -33,19 +33,28 @@ def _key_sum(x, BK: tl.constexpr, BV: tl.constexpr):
 
 
 @triton.jit
-def _signed_digit_product(count, memory, theta, BK: tl.constexpr, BV: tl.constexpr, REDUCE_KEYS: tl.constexpr,
-                          POSITIONS: tl.constexpr = 16):
+def _signed_digit_product(
+    count,
+    memory,
+    theta,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+    REDUCE_KEYS: tl.constexpr,
+    POSITIONS: tl.constexpr = 16,
+):
     remaining = tl.abs(count).to(tl.int32)
-    sign = tl.where(count < 0., -1, 1)
+    sign = tl.where(count < 0.0, -1, 1)
     frozen = memory * theta[:, None]
     if REDUCE_KEYS:
-        output = tl.full((BV,), 0., tl.float32)
+        output = tl.full((BV,), 0.0, tl.float32)
     else:
-        output = tl.full((BK, BV), 0., tl.float32)
+        output = tl.full((BK, BV), 0.0, tl.float32)
     for bit in tl.static_range(POSITIONS):
         digit = tl.where((remaining & 1) != 0, 2 - (remaining & 3), 0)
         event = digit * sign
-        selected = tl.where(event[:, None] > 0, frozen, 0.) - tl.where(event[:, None] < 0, frozen, 0.)
+        selected = tl.where(event[:, None] > 0, frozen, 0.0) - tl.where(
+            event[:, None] < 0, frozen, 0.0
+        )
         if REDUCE_KEYS:
             output += _key_sum(selected, BK, BV) * (1 << bit)
         else:
@@ -55,51 +64,83 @@ def _signed_digit_product(count, memory, theta, BK: tl.constexpr, BV: tl.constex
 
 
 @triton.jit
-def _query_readout(q, memory, theta, BITS: tl.constexpr, EXPANDED: tl.constexpr, SIGNED_DIGITS: tl.constexpr,
-                   BK: tl.constexpr, BV: tl.constexpr):
+def _query_readout(
+    q,
+    memory,
+    theta,
+    BITS: tl.constexpr,
+    EXPANDED: tl.constexpr,
+    SIGNED_DIGITS: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+):
     if BITS == 0:
         return _key_sum(q[:, None] * memory, BK, BV)
     else:
         bound: tl.constexpr = 1 << (BITS - 1)
-        count = tl.minimum(tl.maximum(tl.floor(tl.div_rn(q, theta) + .5), -bound), bound - 1)
+        count = tl.minimum(
+            tl.maximum(tl.floor(tl.div_rn(q, theta) + 0.5), -bound), bound - 1
+        )
         if SIGNED_DIGITS:
             return _signed_digit_product(count, memory, theta, BK, BV, True)
         if EXPANDED:
             magnitude = tl.abs(count).to(tl.int32)
             frozen = memory * theta[:, None]
-            signed = tl.where(count[:, None] < 0., -frozen, frozen)
-            output = tl.full((BV,), 0., tl.float32)
+            signed = tl.where(count[:, None] < 0.0, -frozen, frozen)
+            output = tl.full((BV,), 0.0, tl.float32)
             for bit in tl.static_range(BITS):
                 event = ((magnitude >> bit) & 1) != 0
-                output += _key_sum(tl.where(event[:, None], signed, 0.), BK, BV) * (1 << bit)
+                output += _key_sum(tl.where(event[:, None], signed, 0.0), BK, BV) * (
+                    1 << bit
+                )
             return output
         return _key_sum((count * theta)[:, None] * memory, BK, BV)
 
 
 @triton.jit
-def _current_kernel(Q, K, V, A, B, QS, KS, GQ, GK, OUT,
-                    LENGTH: tl.constexpr, HEADS: tl.constexpr,
-                    KEYS: tl.constexpr, VALUES: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr,
-                    READOUT_BITS: tl.constexpr, EXPANDED: tl.constexpr, SIGNED_DIGITS: tl.constexpr,
-                    KEY_PREDICT: tl.constexpr, KEY_WRITE: tl.constexpr,
-                    FACTORED: tl.constexpr, FACTORED_SIGNED: tl.constexpr, FACTORED_POSITIONS: tl.constexpr):
+def _current_kernel(
+    Q,
+    K,
+    V,
+    A,
+    B,
+    QS,
+    KS,
+    GQ,
+    GK,
+    OUT,
+    LENGTH: tl.constexpr,
+    HEADS: tl.constexpr,
+    KEYS: tl.constexpr,
+    VALUES: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+    READOUT_BITS: tl.constexpr,
+    EXPANDED: tl.constexpr,
+    SIGNED_DIGITS: tl.constexpr,
+    KEY_PREDICT: tl.constexpr,
+    KEY_WRITE: tl.constexpr,
+    FACTORED: tl.constexpr,
+    FACTORED_SIGNED: tl.constexpr,
+    FACTORED_POSITIONS: tl.constexpr,
+):
     program = tl.program_id(0)
     head = program % HEADS
     sample = program // HEADS
     kk = tl.arange(0, BK)
     vv = tl.program_id(1) * BV + tl.arange(0, BV)
-    state = tl.full((BK, BV), 0., tl.float32)
+    state = tl.full((BK, BV), 0.0, tl.float32)
     if READOUT_BITS > 0 or FACTORED_SIGNED:
-        qscale = tl.load(QS + head * KEYS + kk, kk < KEYS, 1.)
+        qscale = tl.load(QS + head * KEYS + kk, kk < KEYS, 1.0)
     else:
-        qscale = tl.full((BK,), 1., tl.float32)
+        qscale = tl.full((BK,), 1.0, tl.float32)
     if (KEY_PREDICT or KEY_WRITE) or FACTORED_SIGNED:
-        kscale = tl.load(KS + head * KEYS + kk, kk < KEYS, 1.)
+        kscale = tl.load(KS + head * KEYS + kk, kk < KEYS, 1.0)
     for position in range(LENGTH):
         base = (sample * LENGTH + position) * HEADS + head
-        q = tl.load(Q + base * KEYS + kk, kk < KEYS, 0.)
-        key = tl.load(K + base * KEYS + kk, kk < KEYS, 0.)
-        value = tl.load(V + base * VALUES + vv, vv < VALUES, 0.)
+        q = tl.load(Q + base * KEYS + kk, kk < KEYS, 0.0)
+        key = tl.load(K + base * KEYS + kk, kk < KEYS, 0.0)
+        value = tl.load(V + base * VALUES + vv, vv < VALUES, 0.0)
         alpha = tl.load(A + base)
         beta = tl.load(B + base)
         if FACTORED:
@@ -108,24 +149,48 @@ def _current_kernel(Q, K, V, A, B, QS, KS, GQ, GK, OUT,
             decay = state * alpha
             if FACTORED_SIGNED:
                 kcount = tl.div_rn(key, kscale)
-                prediction = _signed_digit_product(kcount, decay, kscale, BK, BV, True, FACTORED_POSITIONS)
+                prediction = _signed_digit_product(
+                    kcount, decay, kscale, BK, BV, True, FACTORED_POSITIONS
+                )
             else:
                 prediction = _key_sum(key[:, None] * decay, BK, BV)
             innovation = (value - gk * prediction) * beta
             scaled = gk * innovation
             if FACTORED_SIGNED:
-                write = _signed_digit_product(kcount, tl.broadcast_to(scaled[None, :], (BK, BV)), kscale, BK, BV, False, FACTORED_POSITIONS)
+                write = _signed_digit_product(
+                    kcount,
+                    tl.broadcast_to(scaled[None, :], (BK, BV)),
+                    kscale,
+                    BK,
+                    BV,
+                    False,
+                    FACTORED_POSITIONS,
+                )
             else:
                 write = key[:, None] * scaled[None, :]
             state = decay + write
             if FACTORED_SIGNED:
-                output = _signed_digit_product(tl.div_rn(q, qscale), state, qscale, BK, BV, True, FACTORED_POSITIONS)
+                output = _signed_digit_product(
+                    tl.div_rn(q, qscale),
+                    state,
+                    qscale,
+                    BK,
+                    BV,
+                    True,
+                    FACTORED_POSITIONS,
+                )
             else:
                 output = _key_sum(q[:, None] * state, BK, BV)
             tl.store(OUT + base * VALUES + vv, gq * output, vv < VALUES)
         else:
             if KEY_PREDICT or KEY_WRITE:
-                coded = tl.minimum(tl.maximum(tl.floor(tl.div_rn(key, kscale) + .5), -32768.), 32767.) * kscale
+                coded = (
+                    tl.minimum(
+                        tl.maximum(tl.floor(tl.div_rn(key, kscale) + 0.5), -32768.0),
+                        32767.0,
+                    )
+                    * kscale
+                )
             if KEY_PREDICT:
                 predict_key = coded
             else:
@@ -138,7 +203,9 @@ def _current_kernel(Q, K, V, A, B, QS, KS, GQ, GK, OUT,
             residual = value - _key_sum(predict_key[:, None] * decay, BK, BV)
             innovation = residual * beta
             state = decay + write_key[:, None] * innovation[None, :]
-            output = _query_readout(q, state, qscale, READOUT_BITS, EXPANDED, SIGNED_DIGITS, BK, BV)
+            output = _query_readout(
+                q, state, qscale, READOUT_BITS, EXPANDED, SIGNED_DIGITS, BK, BV
+            )
             tl.store(OUT + base * VALUES + vv, output, vv < VALUES)
 
 
@@ -149,32 +216,70 @@ def current(core, currents, *, qk_gains=None):
     bits = 0
     if core.readout is not None:
         encoded, bits = core.readout.kernel_query(query, time_major=temporal)
-        if (encoded.shape != query.shape or encoded.dtype != torch.float32 or encoded.device != query.device
-                or type(bits) is not int or bits not in (0, *range(2, 17))):
-            raise ValueError("Current CUDA readout encoding must preserve Float32 geometry and declared bits")
+        if (
+            encoded.shape != query.shape
+            or encoded.dtype != torch.float32
+            or encoded.device != query.device
+            or type(bits) is not int
+            or bits not in (0, *range(2, 17))
+        ):
+            raise ValueError(
+                "Current CUDA readout encoding must preserve Float32 geometry and declared bits"
+            )
         query = encoded.contiguous()
     if not temporal:
-        query, key, value, alpha, beta = (x.unsqueeze(0) for x in (query, key, value, alpha, beta))
+        query, key, value, alpha, beta = (
+            x.unsqueeze(0) for x in (query, key, value, alpha, beta)
+        )
     ticks, batch, length, heads, keys = query.shape
     values = value.shape[-1]
-    output = torch.empty(ticks, batch, length, heads, values, device=query.device, dtype=torch.float32)
+    output = torch.empty(
+        ticks, batch, length, heads, values, device=query.device, dtype=torch.float32
+    )
     bv = min(16, triton.next_power_of_2(values))
     signed = core.qk_factorization == "signed-digits"
     compiled = _current_kernel[(ticks * batch * heads, triton.cdiv(values, bv))](
-        query, key, value, alpha, beta,
-        core.query_word_scale.contiguous() if signed else core.readout.scale.contiguous() if core.readout is not None else core.memory_scale,
-        core.key_word_scale.contiguous() if signed else core.key_scale.contiguous() if core.key_ports else core.memory_scale,
+        query,
+        key,
+        value,
+        alpha,
+        beta,
+        core.query_word_scale.contiguous()
+        if signed
+        else core.readout.scale.contiguous()
+        if core.readout is not None
+        else core.memory_scale,
+        core.key_word_scale.contiguous()
+        if signed
+        else core.key_scale.contiguous()
+        if core.key_ports
+        else core.memory_scale,
         qk_gains[0].contiguous() if qk_gains is not None else core.memory_scale,
         qk_gains[1].contiguous() if qk_gains is not None else core.memory_scale,
-        output, length, heads, keys, values, triton.next_power_of_2(keys), bv,
-        bits, core.readout.temporal if core.readout is not None else False,
+        output,
+        length,
+        heads,
+        keys,
+        values,
+        triton.next_power_of_2(keys),
+        bv,
+        bits,
+        core.readout.temporal if core.readout is not None else False,
         core.readout.signed_digits if core.readout is not None else False,
-        "predict" in core.key_ports, "write" in core.key_ports,
-        core.qk_factorization is not None, signed, core.qk_word_positions,
-        num_warps=4, num_stages=1, enable_fp_fusion=False,
+        "predict" in core.key_ports,
+        "write" in core.key_ports,
+        core.qk_factorization is not None,
+        signed,
+        core.qk_word_positions,
+        num_warps=4,
+        num_stages=1,
+        enable_fp_fusion=False,
     )
-    core.kernel_info = {"name": compiled.name, "registers_per_thread": compiled.n_regs,
-                        "factored_digit_positions": core.qk_word_positions if signed else 0}
+    core.kernel_info = {
+        "name": compiled.name,
+        "registers_per_thread": compiled.n_regs,
+        "factored_digit_positions": core.qk_word_positions if signed else 0,
+    }
     return output if temporal else output[0]
 
 
@@ -420,9 +525,11 @@ def _kernel(
         wk = tl.load(KW + source_k, kk < K, 0.0)
         dwk = tl.load(DKW + source_k, kk < K, 0.0)
         if WRITE_INNOVATION:
-            theta_write = tl.load(SW + h * V + vv, valid_v, 1.)
-            count_write = tl.minimum(tl.maximum(tl.floor(innovation / theta_write + .5), -32768.), 32767.)
-            previous_write = tl.load(WC + vector, valid_v, 0.)
+            theta_write = tl.load(SW + h * V + vv, valid_v, 1.0)
+            count_write = tl.minimum(
+                tl.maximum(tl.floor(innovation / theta_write + 0.5), -32768.0), 32767.0
+            )
+            previous_write = tl.load(WC + vector, valid_v, 0.0)
             innovation = count_write * theta_write
             innovation_event = innovation - previous_write * theta_write
         write = (
@@ -464,8 +571,17 @@ def _kernel(
             )
         q = tl.load(Q + source_k, kk < K, 0.0)
         if READOUT_BITS >= 0:
-            theta = tl.load(SQ + h * K + kk, kk < K, 1.)
-            y = _query_readout(q, memory, theta, READOUT_BITS, READOUT_EXPANDED, READOUT_SIGNED_DIGITS, BK, BV)
+            theta = tl.load(SQ + h * K + kk, kk < K, 1.0)
+            y = _query_readout(
+                q,
+                memory,
+                theta,
+                READOUT_BITS,
+                READOUT_EXPANDED,
+                READOUT_SIGNED_DIGITS,
+                BK,
+                BV,
+            )
         else:
             dq = tl.load(DQ + source_k, kk < K, 0.0)
             dy = _key_sum(dq[:, None] * (memory - memory_event), BK, BV) + _key_sum(
@@ -481,12 +597,46 @@ def _kernel(
 
 @triton.jit
 def _sequence_kernel(
-    Q, KP, VALUE, A, BETA, DQ, DK, DV, DA, DB,
-    SM, SR, SU, SQ, DQSTATE, DC, MQ, MC, RQ, RC, UQ, UC, Y, PREFIX_COUNT, PREFIX_EVENT, OUT,
-    T: tl.constexpr, L: tl.constexpr, B: tl.constexpr, H: tl.constexpr,
-    K: tl.constexpr, V: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr,
-    ENCODE_MEMORY: tl.constexpr, ENCODE_RESIDUAL: tl.constexpr, ENCODE_INNOVATION: tl.constexpr,
-    READOUT_BITS: tl.constexpr, READOUT_EXPANDED: tl.constexpr, READOUT_SIGNED_DIGITS: tl.constexpr,
+    Q,
+    KP,
+    VALUE,
+    A,
+    BETA,
+    DQ,
+    DK,
+    DV,
+    DA,
+    DB,
+    SM,
+    SR,
+    SU,
+    SQ,
+    DQSTATE,
+    DC,
+    MQ,
+    MC,
+    RQ,
+    RC,
+    UQ,
+    UC,
+    Y,
+    PREFIX_COUNT,
+    PREFIX_EVENT,
+    OUT,
+    T: tl.constexpr,
+    L: tl.constexpr,
+    B: tl.constexpr,
+    H: tl.constexpr,
+    K: tl.constexpr,
+    V: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
+    ENCODE_MEMORY: tl.constexpr,
+    ENCODE_RESIDUAL: tl.constexpr,
+    ENCODE_INNOVATION: tl.constexpr,
+    READOUT_BITS: tl.constexpr,
+    READOUT_EXPANDED: tl.constexpr,
+    READOUT_SIGNED_DIGITS: tl.constexpr,
 ):
     program = tl.program_id(0)
     tiles = triton.cdiv(V, BV)
@@ -498,34 +648,36 @@ def _sequence_kernel(
     kv = kk[:, None] * V + vv[None, :]
     valid = (kk[:, None] < K) & (vv[None, :] < V)
     valid_v = vv < V
-    scale = tl.load(SM + h * K * V + kv, valid, 1.)
-    sr = tl.load(SR + h * V + vv, valid_v, 1.)
-    su = tl.load(SU + h * V + vv, valid_v, 1.)
+    scale = tl.load(SM + h * K * V + kv, valid, 1.0)
+    sr = tl.load(SR + h * V + vv, valid_v, 1.0)
+    su = tl.load(SU + h * V + vv, valid_v, 1.0)
     for position in range(L):
         matrix = ((position * B + b) * H + h) * K * V + kv
         vector = ((position * B + b) * H + h) * V + vv
-        dc = tl.load(DC + matrix, valid, 0.)
-        mc = tl.load(MC + matrix, valid, 0.)
-        rc = tl.load(RC + vector, valid_v, 0.)
-        uc = tl.load(UC + vector, valid_v, 0.)
-        y = tl.load(Y + vector, valid_v, 0.)
+        dc = tl.load(DC + matrix, valid, 0.0)
+        mc = tl.load(MC + matrix, valid, 0.0)
+        rc = tl.load(RC + vector, valid_v, 0.0)
+        uc = tl.load(UC + vector, valid_v, 0.0)
+        y = tl.load(Y + vector, valid_v, 0.0)
         if ENCODE_MEMORY:
-            dqstate = tl.load(DQSTATE + matrix, valid, .5)
-            mq = tl.load(MQ + matrix, valid, .5)
+            dqstate = tl.load(DQSTATE + matrix, valid, 0.5)
+            mq = tl.load(MQ + matrix, valid, 0.5)
         if ENCODE_RESIDUAL:
-            rq = tl.load(RQ + vector, valid_v, .5)
+            rq = tl.load(RQ + vector, valid_v, 0.5)
         if ENCODE_INNOVATION:
-            uq = tl.load(UQ + vector, valid_v, .5)
+            uq = tl.load(UQ + vector, valid_v, 0.5)
         for tick in range(T):
             prefix = ((tick * B + b) * H + h) * K * V + kv
-            previous_count = tl.load(PREFIX_COUNT + prefix, valid & (position > 0), 0.)
-            previous_code = tl.load(PREFIX_EVENT + prefix, valid & (position > 0), 0).to(tl.float32)
+            previous_count = tl.load(PREFIX_COUNT + prefix, valid & (position > 0), 0.0)
+            previous_code = tl.load(
+                PREFIX_EVENT + prefix, valid & (position > 0), 0
+            ).to(tl.float32)
             previous = previous_count * scale if ENCODE_MEMORY else previous_count
             previous_event = previous_code * scale if ENCODE_MEMORY else previous_code
             gate = ((tick * B + b) * L + position) * H + h
             a = tl.load(A + gate)
             da = tl.load(DA + gate)
-            ddecay = previous_event * (a-da) + previous * da
+            ddecay = previous_event * (a - da) + previous * da
             if ENCODE_MEMORY:
                 dqstate, dc, dcode = _bif(ddecay, dqstate, dc, scale)
                 decay = dc * scale
@@ -534,13 +686,15 @@ def _sequence_kernel(
                 dc = dc + ddecay
                 decay = dc
                 decay_event = ddecay
-            source_k = ((tick * B + b) * L + position) * H * K + h*K + kk
-            k = tl.load(KP + source_k, kk < K, 0.)
-            dk = tl.load(DK + source_k, kk < K, 0.)
-            read = _key_sum(dk[:, None] * (decay-decay_event), BK, BV) + _key_sum(k[:, None] * decay_event, BK, BV)
-            source_v = ((tick * B + b) * L + position) * H * V + h*V + vv
-            dv = tl.load(DV + source_v, valid_v, 0.)
-            dr = dv-read
+            source_k = ((tick * B + b) * L + position) * H * K + h * K + kk
+            k = tl.load(KP + source_k, kk < K, 0.0)
+            dk = tl.load(DK + source_k, kk < K, 0.0)
+            read = _key_sum(dk[:, None] * (decay - decay_event), BK, BV) + _key_sum(
+                k[:, None] * decay_event, BK, BV
+            )
+            source_v = ((tick * B + b) * L + position) * H * V + h * V + vv
+            dv = tl.load(DV + source_v, valid_v, 0.0)
+            dr = dv - read
             if ENCODE_RESIDUAL:
                 rq, rc, rcode = _bif(dr, rq, rc, sr)
                 residual = rc * sr
@@ -551,7 +705,7 @@ def _sequence_kernel(
                 residual_event = dr
             beta = tl.load(BETA + gate)
             db = tl.load(DB + gate)
-            du = residual_event * (beta-db) + residual * db
+            du = residual_event * (beta - db) + residual * db
             if ENCODE_INNOVATION:
                 uq, uc, ucode = _bif(du, uq, uc, su)
                 innovation = uc * su
@@ -560,7 +714,10 @@ def _sequence_kernel(
                 uc = uc + du
                 innovation = uc
                 innovation_event = du
-            write = dk[:, None] * (innovation-innovation_event)[None, :] + k[:, None] * innovation_event[None, :]
+            write = (
+                dk[:, None] * (innovation - innovation_event)[None, :]
+                + k[:, None] * innovation_event[None, :]
+            )
             dmemory = decay_event + write
             if ENCODE_MEMORY:
                 mq, mc, mcode = _bif(dmemory, mq, mc, scale)
@@ -573,13 +730,24 @@ def _sequence_kernel(
                 memory_event = dmemory
                 tl.store(PREFIX_EVENT + prefix, dmemory, valid)
             tl.store(PREFIX_COUNT + prefix, mc, valid)
-            q = tl.load(Q + source_k, kk < K, 0.)
+            q = tl.load(Q + source_k, kk < K, 0.0)
             if READOUT_BITS >= 0:
-                theta = tl.load(SQ + h * K + kk, kk < K, 1.)
-                y = _query_readout(q, memory, theta, READOUT_BITS, READOUT_EXPANDED, READOUT_SIGNED_DIGITS, BK, BV)
+                theta = tl.load(SQ + h * K + kk, kk < K, 1.0)
+                y = _query_readout(
+                    q,
+                    memory,
+                    theta,
+                    READOUT_BITS,
+                    READOUT_EXPANDED,
+                    READOUT_SIGNED_DIGITS,
+                    BK,
+                    BV,
+                )
             else:
-                dq = tl.load(DQ + source_k, kk < K, 0.)
-                dy = _key_sum(dq[:, None] * (memory-memory_event), BK, BV) + _key_sum(q[:, None] * memory_event, BK, BV)
+                dq = tl.load(DQ + source_k, kk < K, 0.0)
+                dy = _key_sum(dq[:, None] * (memory - memory_event), BK, BV) + _key_sum(
+                    q[:, None] * memory_event, BK, BV
+                )
                 y = y + dy
             tl.store(OUT + source_v, y, valid_v)
         tl.store(DC + matrix, dc, valid)
@@ -598,20 +766,27 @@ def _sequence_kernel(
 
 
 @triton.jit
-def _projection_prefix_kernel(X, INITIAL, OUT, T: tl.constexpr, N: tl.constexpr,
-                              HAS_INITIAL: tl.constexpr, BLOCK: tl.constexpr):
+def _projection_prefix_kernel(
+    X,
+    INITIAL,
+    OUT,
+    T: tl.constexpr,
+    N: tl.constexpr,
+    HAS_INITIAL: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
     index = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     valid = index < N
     if HAS_INITIAL:
-        total = tl.load(INITIAL + index, valid, 0.)
+        total = tl.load(INITIAL + index, valid, 0.0)
         start = 0
     else:
-        total = tl.load(X + index, valid, 0.)
+        total = tl.load(X + index, valid, 0.0)
         tl.store(OUT + index, total, valid)
         start = 1
     for tick in range(start, T):
-        total = total + tl.load(X + tick*N + index, valid, 0.)
-        tl.store(OUT + tick*N + index, total, valid)
+        total = total + tl.load(X + tick * N + index, valid, 0.0)
+        tl.store(OUT + tick * N + index, total, valid)
 
 
 def projection_prefix(increments, initial):
@@ -619,9 +794,15 @@ def projection_prefix(increments, initial):
     output = torch.empty_like(increments)
     elements = increments[0].numel()
     _projection_prefix_kernel[(triton.cdiv(elements, 256),)](
-        increments, increments if initial is None else initial.contiguous(), output,
-        increments.shape[0], elements, initial is not None, 256,
-        num_warps=4, enable_fp_fusion=False,
+        increments,
+        increments if initial is None else initial.contiguous(),
+        output,
+        increments.shape[0],
+        elements,
+        initial is not None,
+        256,
+        num_warps=4,
+        enable_fp_fusion=False,
     )
     return output
 
@@ -636,29 +817,70 @@ def sequence(core, currents, events):
     values = value.shape[-1]
     if keys > 128 or values > 128:
         raise ValueError("Experimental fused Delta memory supports dimensions up to128")
-    prefix_count = torch.empty(ticks, batch, heads, keys, values, device=query.device, dtype=torch.float32)
-    prefix_event = torch.empty_like(prefix_count, dtype=torch.int8 if "memory" in core.encoded_roles else torch.float32)
-    output = torch.empty(ticks, batch, length, heads, values, device=query.device, dtype=torch.float32)
+    prefix_count = torch.empty(
+        ticks, batch, heads, keys, values, device=query.device, dtype=torch.float32
+    )
+    prefix_event = torch.empty_like(
+        prefix_count,
+        dtype=torch.int8 if "memory" in core.encoded_roles else torch.float32,
+    )
+    output = torch.empty(
+        ticks, batch, length, heads, values, device=query.device, dtype=torch.float32
+    )
     bv = min(16, triton.next_power_of_2(values))
     bk = triton.next_power_of_2(keys)
     compiled = _sequence_kernel[(batch * heads * triton.cdiv(values, bv),)](
-        query, key, value, alpha, beta, dq, dk, dv, da, db,
-        core.memory_scale, core.residual_scale, core.innovation_scale,
+        query,
+        key,
+        value,
+        alpha,
+        beta,
+        dq,
+        dk,
+        dv,
+        da,
+        db,
+        core.memory_scale,
+        core.residual_scale,
+        core.innovation_scale,
         core.readout.scale if core.readout is not None else core.memory_scale,
-        core.decay_voltage if "decay" in core.encoded_roles else core.port_storage("decay"),
+        core.decay_voltage
+        if "decay" in core.encoded_roles
+        else core.port_storage("decay"),
         core.port_storage("decay"),
-        core.memory_voltage if "memory" in core.encoded_roles else core.port_storage("memory"),
+        core.memory_voltage
+        if "memory" in core.encoded_roles
+        else core.port_storage("memory"),
         core.port_storage("memory"),
-        core.residual_voltage if "residual" in core.encoded_roles else core.port_storage("residual"),
+        core.residual_voltage
+        if "residual" in core.encoded_roles
+        else core.port_storage("residual"),
         core.port_storage("residual"),
-        core.innovation_voltage if "innovation" in core.encoded_roles else core.port_storage("innovation"),
-        core.port_storage("innovation"), core.output_current, prefix_count, prefix_event, output,
-        ticks, length, batch, heads, keys, values, bk, bv,
-        "memory" in core.encoded_roles, "residual" in core.encoded_roles, "innovation" in core.encoded_roles,
+        core.innovation_voltage
+        if "innovation" in core.encoded_roles
+        else core.port_storage("innovation"),
+        core.port_storage("innovation"),
+        core.output_current,
+        prefix_count,
+        prefix_event,
+        output,
+        ticks,
+        length,
+        batch,
+        heads,
+        keys,
+        values,
+        bk,
+        bv,
+        "memory" in core.encoded_roles,
+        "residual" in core.encoded_roles,
+        "innovation" in core.encoded_roles,
         readout_bits,
         core.readout.temporal if core.readout is not None else False,
         core.readout.signed_digits if core.readout is not None else False,
-        num_warps=4, enable_fp_fusion=False, num_stages=1,
+        num_warps=4,
+        enable_fp_fusion=False,
+        num_stages=1,
     )
     core.kernel_info = {"name": compiled.name, "registers_per_thread": compiled.n_regs}
     return output
@@ -701,8 +923,11 @@ def step(core, currents, events):
         )
     )
     trace = bool(positions)
-    previous_write_code = (core.write_innovation_count.clone()
-                           if core.write_innovation_scale is not None and core.product_observer is not None else None)
+    previous_write_code = (
+        core.write_innovation_count.clone()
+        if core.write_innovation_scale is not None and core.product_observer is not None
+        else None
+    )
     if trace:
         elements = 6 * len(positions) * batch * heads * (keys * values + values)
         if elements * 4 > 64 * 2**20:
@@ -763,8 +988,12 @@ def step(core, currents, events):
         core.memory_scale,
         core.residual_scale,
         core.innovation_scale,
-        core.write_innovation_scale if core.write_innovation_scale is not None else core.innovation_scale,
-        core.write_innovation_count if core.write_innovation_scale is not None else core.output_current,
+        core.write_innovation_scale
+        if core.write_innovation_scale is not None
+        else core.innovation_scale,
+        core.write_innovation_count
+        if core.write_innovation_scale is not None
+        else core.output_current,
         core.readout.scale if core.readout is not None else core.memory_scale,
         core.decay_voltage
         if "decay" in core.encoded_roles
@@ -827,8 +1056,13 @@ def step(core, currents, events):
                     core.current_observer(role, position, current, decoded)
         if core.product_observer is not None:
             if core.write_innovation_scale is not None:
-                innovation = core.write_innovation_count[position] * core.write_innovation_scale
-                uevent = innovation - previous_write_code[position] * core.write_innovation_scale
+                innovation = (
+                    core.write_innovation_count[position] * core.write_innovation_scale
+                )
+                uevent = (
+                    innovation
+                    - previous_write_code[position] * core.write_innovation_scale
+                )
             previous = (
                 core.decoded("memory", position - 1)
                 if position

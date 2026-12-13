@@ -1,6 +1,7 @@
 import copy
 import io
 
+import pytest
 import torch
 from torch import nn
 
@@ -9,23 +10,33 @@ from spikingjelly.activation_based.ann2snn.recipes.gated_mlp import GatedMLPReci
 
 
 class GatedMLP(nn.Module):
-    def __init__(self):
+    def __init__(self, hidden=4, intermediate=8):
         super().__init__()
-        self.gate_proj = nn.Linear(4, 8, bias=False)
-        self.up_proj = nn.Linear(4, 8, bias=False)
-        self.down_proj = nn.Linear(8, 4, bias=False)
+        self.gate_proj = nn.Linear(hidden, intermediate, bias=False)
+        self.up_proj = nn.Linear(hidden, intermediate, bias=False)
+        self.down_proj = nn.Linear(intermediate, hidden, bias=False)
         self.act_fn = nn.SiLU()
 
     def forward(self, x):
         return self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))
 
 
-def test_native_gated_mlp_prefix_segment_reset_and_weight_only_reload():
+@pytest.mark.parametrize(
+    "hidden,intermediate,device,dtype",
+    [(4, 8, "cpu", torch.float32), (4096, 12288, "cuda", torch.bfloat16)],
+)
+def test_native_gated_mlp_prefix_segment_reset_and_weight_only_reload(
+    hidden, intermediate, device, dtype
+):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
     torch.manual_seed(41)
-    source = GatedMLP().eval()
-    recipe = GatedMLPRecipe(torch.full((4,), 0.125), torch.full((8,), 0.0625))
-    converted = ModuleConverter(recipe, device="cpu").convert(source)
-    sequence = torch.randn(32, 1, 3, 4) * 0.25
+    source = GatedMLP(hidden, intermediate).to(device=device, dtype=dtype).eval()
+    recipe = GatedMLPRecipe(
+        torch.full((hidden,), 0.125), torch.full((intermediate,), 0.0625)
+    )
+    converted = ModuleConverter(recipe, device=device).convert(source)
+    sequence = torch.randn(32, 1, 3, hidden, device=device, dtype=dtype) * 0.25
     expected = torch.stack([converted(x) for x in sequence])
     converted.reset()
     converted.step_mode = "m"
@@ -34,7 +45,7 @@ def test_native_gated_mlp_prefix_segment_reset_and_weight_only_reload():
     checkpoint = io.BytesIO()
     torch.save(converted.state_dict(), checkpoint)
     checkpoint.seek(0)
-    restored = ModuleConverter(recipe).convert(copy.deepcopy(source))
+    restored = ModuleConverter(recipe, device=device).convert(copy.deepcopy(source))
     restored.load_state_dict(torch.load(checkpoint, weights_only=True))
     restored.step_mode = "m"
     torch.testing.assert_close(restored(sequence), expected, rtol=0, atol=0)

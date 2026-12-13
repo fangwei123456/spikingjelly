@@ -2,7 +2,6 @@
 
 import torch
 import torch.nn.functional as F
-from spikingjelly.activation_based.ann2snn.operators import mul_delta
 from transformers.models.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5GatedDeltaNet,
     apply_mask_to_padding_states,
@@ -13,7 +12,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import (
 from .projections import LINEAR_PROJECTIONS
 from ..._rotation import hadamard4096, head_hadamard
 from .projections import SmoothQuantLinear, SmoothQuantPulseLinear
-from .memory import DeltaEventMemory
+from .memory import DeltaEventMemory, _mul_delta
 from .projections import ScaledSTBIFNode, event_values_equal, quantize
 
 
@@ -62,7 +61,16 @@ class DeltaAttentionEvents(torch.nn.Module):
         "valid",
     )
 
-    def __init__(self, attention, projections, scales, kind, ablation=None, qk_basis="native", event_groups=None):
+    def __init__(
+        self,
+        attention,
+        projections,
+        scales,
+        kind,
+        ablation=None,
+        qk_basis="native",
+        event_groups=None,
+    ):
         super().__init__()
         if (
             not isinstance(attention, Qwen3_5GatedDeltaNet)
@@ -77,11 +85,20 @@ class DeltaAttentionEvents(torch.nn.Module):
         signs = None
         if qk_basis == "hadamard":
             width = attention.head_k_dim
-            if width == 0 or width & (width-1):
+            if width == 0 or width & (width - 1):
                 raise ValueError("Hadamard Delta keys require a power-of-two width")
-            signs = torch.as_tensor(scales["qk_signs"], device=attention.conv1d.weight.device, dtype=torch.float32)
-            if signs.shape != (attention.num_k_heads, width) or not ((signs == -1) | (signs == 1)).all():
-                raise ValueError("Frozen Delta Q/K signs must match native heads/features")
+            signs = torch.as_tensor(
+                scales["qk_signs"],
+                device=attention.conv1d.weight.device,
+                dtype=torch.float32,
+            )
+            if (
+                signs.shape != (attention.num_k_heads, width)
+                or not ((signs == -1) | (signs == 1)).all()
+            ):
+                raise ValueError(
+                    "Frozen Delta Q/K signs must match native heads/features"
+                )
             signs = signs.clone()
         elif "qk_signs" in scales:
             raise ValueError("Native Delta basis cannot consume rotated scales")
@@ -90,17 +107,33 @@ class DeltaAttentionEvents(torch.nn.Module):
             ablation is not None and kind in ("snn-ann-control", "ann-control")
         ):
             raise ValueError("Expected a registered Delta attribution condition")
-        selected = {'conv', 'silu', 'qk', 'alpha', 'beta', 'memory', 'innovation', 'residual_only', 'innovation_only', 'norm_z', 'value_event'}
+        selected = {
+            "conv",
+            "silu",
+            "qk",
+            "alpha",
+            "beta",
+            "memory",
+            "innovation",
+            "residual_only",
+            "innovation_only",
+            "norm_z",
+            "value_event",
+        }
         if event_groups is not None and (
-            ablation is not None or kind not in ('snn', 'static')
+            ablation is not None
+            or kind not in ("snn", "static")
             or not isinstance(event_groups, (list, tuple))
             or any(not isinstance(group, str) for group in event_groups)
             or len(set(event_groups)) != len(event_groups)
             or set(event_groups) - selected
-            or ('value_event' in event_groups and 'silu' not in event_groups)
-            or ('innovation' in event_groups and any(g in event_groups for g in ('residual_only', 'innovation_only')))
+            or ("value_event" in event_groups and "silu" not in event_groups)
+            or (
+                "innovation" in event_groups
+                and any(g in event_groups for g in ("residual_only", "innovation_only"))
+            )
         ):
-            raise ValueError('Invalid selected Delta internal event groups')
+            raise ValueError("Invalid selected Delta internal event groups")
         cls = SmoothQuantPulseLinear if kind.startswith("snn") else SmoothQuantLinear
         if set(projections) != set(LINEAR_PROJECTIONS) or not all(
             isinstance(projection, cls) for projection in projections.values()
@@ -187,15 +220,28 @@ class DeltaAttentionEvents(torch.nn.Module):
             )
         self.nodes = torch.nn.ModuleList(nodes).to(conv.weight.device)
         memory_ablation = "arithmetic" if ablation == "gates_only" else ablation
-        memory_roles = None if self.event_groups is None else tuple(role for group, roles in (
-            ('memory', ('decay', 'memory')), ('innovation', ('residual', 'innovation')),
-            ('residual_only', ('residual',)), ('innovation_only', ('innovation',))
-        ) if group in self.event_groups for role in roles)
+        memory_roles = (
+            None
+            if self.event_groups is None
+            else tuple(
+                role
+                for group, roles in (
+                    ("memory", ("decay", "memory")),
+                    ("innovation", ("residual", "innovation")),
+                    ("residual_only", ("residual",)),
+                    ("innovation_only", ("innovation",)),
+                )
+                if group in self.event_groups
+                for role in roles
+            )
+        )
         self.memory = DeltaEventMemory(
             torch.as_tensor(scales["memory"], device=conv.weight.device),
             scales["residual"],
             scales["innovation"],
-            memory_ablation if memory_ablation in ("memory", "innovation", "arithmetic") else None,
+            memory_ablation
+            if memory_ablation in ("memory", "innovation", "arithmetic")
+            else None,
             encoded_roles=memory_roles,
         ).eval()
         if self.memory.memory_scale.shape != (
@@ -216,9 +262,21 @@ class DeltaAttentionEvents(torch.nn.Module):
     @property
     def active_node_roles(self):
         if self.event_groups is not None:
-            groups = {'conv_input': 'conv', 'silu_output': 'silu', 'query': 'qk', 'key': 'qk',
-                      'alpha': 'alpha', 'beta': 'beta', 'norm': 'norm_z', 'z': 'norm_z'}
-            return tuple(role for role in self.node_roles if role in ('input', 'output') or groups[role] in self.event_groups)
+            groups = {
+                "conv_input": "conv",
+                "silu_output": "silu",
+                "query": "qk",
+                "key": "qk",
+                "alpha": "alpha",
+                "beta": "beta",
+                "norm": "norm_z",
+                "z": "norm_z",
+            }
+            return tuple(
+                role
+                for role in self.node_roles
+                if role in ("input", "output") or groups[role] in self.event_groups
+            )
         if self.kind in ("snn-ann-control", "ann-control"):
             return ("input", "conv_input", "silu_output", "output")
         removed = {
@@ -234,8 +292,11 @@ class DeltaAttentionEvents(torch.nn.Module):
 
     @property
     def value_is_event(self):
-        return ('value_event' in self.event_groups if self.event_groups is not None
-                else self.ablation not in ('value_decode', 'arithmetic', 'gates_only'))
+        return (
+            "value_event" in self.event_groups
+            if self.event_groups is not None
+            else self.ablation not in ("value_decode", "arithmetic", "gates_only")
+        )
 
     @property
     def memory_event_sides(self):
@@ -260,8 +321,11 @@ class DeltaAttentionEvents(torch.nn.Module):
         return self.kind not in (
             "snn-ann-control",
             "ann-control",
-        ) and (('norm_z' in self.event_groups) if self.event_groups is not None
-               else self.ablation not in ("gated_norm", "arithmetic", "gates_only"))
+        ) and (
+            ("norm_z" in self.event_groups)
+            if self.event_groups is not None
+            else self.ablation not in ("gated_norm", "arithmetic", "gates_only")
+        )
 
     def check_product(self, name, left, right, dleft, dright):
         if name != "gated_norm" or not self.gated_norm_is_event_product:
@@ -271,8 +335,10 @@ class DeltaAttentionEvents(torch.nn.Module):
             error = "Delta gated-norm operand differs from its physical port"
             if value.dtype != torch.float32 or event.dtype != torch.float32:
                 raise ValueError(error)
-            if not (event_values_equal(value, node.acc_q * node.q_threshold)
-                    & event_values_equal(event, node.cur_output * node.q_threshold)):
+            if not (
+                event_values_equal(value, node.acc_q * node.q_threshold)
+                & event_values_equal(event, node.cur_output * node.q_threshold)
+            ):
                 raise ValueError(error)
 
     def check_memory_inputs(self, currents, events):
@@ -283,15 +349,17 @@ class DeltaAttentionEvents(torch.nn.Module):
             node = self.nodes[
                 self.node_roles.index("silu_output" if role == "value" else role)
             ]
-            if (
-                role == "value" and not self.value_is_event
-            ) or (role != "value" and role not in self.active_node_roles):
+            if (role == "value" and not self.value_is_event) or (
+                role != "value" and role not in self.active_node_roles
+            ):
                 expected = getattr(self, "previous_" + role)
                 if role in ("query", "key"):
                     expected = expected.repeat_interleave(groups, 2)
                 if value.dtype != torch.float32 or event.dtype != torch.float32:
                     raise ValueError("Invalid declared continuous Delta parent input")
-                if not (torch.isfinite(event).all() & event_values_equal(value, expected)):
+                if not (
+                    torch.isfinite(event).all() & event_values_equal(value, expected)
+                ):
                     raise ValueError("Invalid declared continuous Delta parent input")
                 continue
             if role == "value":
@@ -317,7 +385,9 @@ class DeltaAttentionEvents(torch.nn.Module):
             error = "Delta memory input differs from its physical parent port"
             if value.dtype != torch.float32 or event.dtype != torch.float32:
                 raise ValueError(error)
-            if not (event_values_equal(value, decoded) & event_values_equal(event, emitted)):
+            if not (
+                event_values_equal(value, decoded) & event_values_equal(event, emitted)
+            ):
                 raise ValueError(error)
 
     def check_memory_product(self, name, position, left, right, dleft, dright):
@@ -365,9 +435,19 @@ class DeltaAttentionEvents(torch.nn.Module):
             error = "Delta memory product operand is not its physical event/state"
             if value.dtype != torch.float32 or event.dtype != torch.float32:
                 raise ValueError(error)
-            valid = torch.isfinite(value).all() & torch.isfinite(event).all() & event_values_equal(value, expected)
-            if (role in self.active_node_roles or ("memory" if role == "previous_memory" else role) in self.memory.encoded_roles):
-                valid = valid & ((event == 0) | (event == scale) | (event == -scale)).all()
+            valid = (
+                torch.isfinite(value).all()
+                & torch.isfinite(event).all()
+                & event_values_equal(value, expected)
+            )
+            if (
+                role in self.active_node_roles
+                or ("memory" if role == "previous_memory" else role)
+                in self.memory.encoded_roles
+            ):
+                valid = (
+                    valid & ((event == 0) | (event == scale) | (event == -scale)).all()
+                )
             if not valid:
                 raise ValueError(error)
 
@@ -422,17 +502,23 @@ class DeltaAttentionEvents(torch.nn.Module):
     def _convolution_target(self, mixed):
         dtype = self.conv1d.weight.dtype
         if self.kind.startswith("snn"):
-            if self.event_groups is None or 'conv' in self.event_groups:
+            if self.event_groups is None or "conv" in self.event_groups:
                 _, event = self._encode_target(mixed.float(), "conv_input")
                 current = self.conv1d(event.to(dtype).transpose(1, 2))[
                     ..., : mixed.shape[1]
                 ].float()
-                self.conv_current = current if self.conv_current is None else self.conv_current + current
+                self.conv_current = (
+                    current
+                    if self.conv_current is None
+                    else self.conv_current + current
+                )
                 current = self.conv_current
             else:
-                current = self.conv1d(mixed.transpose(1, 2))[..., : mixed.shape[1]].float()
+                current = self.conv1d(mixed.transpose(1, 2))[
+                    ..., : mixed.shape[1]
+                ].float()
             target = F.silu(current.to(dtype)).transpose(1, 2).float()
-            if self.event_groups is None or 'silu' in self.event_groups:
+            if self.event_groups is None or "silu" in self.event_groups:
                 self._encode_target(target, "silu_output")
                 node = self.nodes[self.node_roles.index("silu_output")]
                 # Reuse P1's physical V events; no second V encoder or rounded-state differences.
@@ -446,8 +532,13 @@ class DeltaAttentionEvents(torch.nn.Module):
             target = F.silu(current.to(dtype)).transpose(1, 2).float()
             decoded = self._static_target(target, "silu_output")
             if self.event_groups is not None and not self.value_is_event:
-                return decoded.to(dtype), decoded.to(dtype).float()[..., 2 * self.key_dim :].reshape(
-                    *mixed.shape[:2], self.num_v_heads, self.head_v_dim), None
+                return (
+                    decoded.to(dtype),
+                    decoded.to(dtype)
+                    .float()[..., 2 * self.key_dim :]
+                    .reshape(*mixed.shape[:2], self.num_v_heads, self.head_v_dim),
+                    None,
+                )
             count = (decoded / self.nodes[2].q_threshold).round()
             physical = count * self.nodes[2].q_threshold.to(dtype).float()
             return (
@@ -460,7 +551,11 @@ class DeltaAttentionEvents(torch.nn.Module):
         value = decoded[..., 2 * self.key_dim :].reshape(
             *mixed.shape[:2], self.num_v_heads, self.head_v_dim
         )
-        event = None if emitted is None else emitted[..., 2 * self.key_dim :].reshape_as(value)
+        event = (
+            None
+            if emitted is None
+            else emitted[..., 2 * self.key_dim :].reshape_as(value)
+        )
         return decoded.to(dtype), value, event
 
     def _raw_targets(self, mixed, b, a):
@@ -479,36 +574,69 @@ class DeltaAttentionEvents(torch.nn.Module):
         # Normalize shared native heads, then encode before read-only GQA expansion.
         query, key = l2norm(query.float()) / self.head_k_dim**0.5, l2norm(key.float())
         if self.qk_basis == "hadamard":
-            query, key = head_hadamard(query, self.qk_signs), head_hadamard(key, self.qk_signs)
+            query, key = (
+                head_hadamard(query, self.qk_signs),
+                head_hadamard(key, self.qk_signs),
+            )
         return query, key
 
     def set_factored_qk(self, coding, *, qk_thresholds=None):
-        if (coding not in ("dense", "signed-digits") or self.kind != "snn" or self.qk_basis != "native"
-                or self.in_proj_qkv.weight.dtype != torch.bfloat16 or "silu_output" not in self.active_node_roles
-                or any(role in self.active_node_roles for role in ("query", "key", "alpha", "beta"))
-                or not self.value_is_event or self.memory.encoded_roles or self.memory.key_ports):
-            raise ValueError("Factored Q/K requires native BF16 SiLU events, physical V and continuous internal roles")
-        if (any(getattr(self, name) is not None for name in self.state_names)
-                or any(getattr(self.memory, name) is not None for name in self.memory.state_names)
-                or any(getattr(node, name) is not None for node in self.nodes for name in ("q", "acc_q", "cur_output"))):
+        if (
+            coding not in ("dense", "signed-digits")
+            or self.kind != "snn"
+            or self.qk_basis != "native"
+            or self.in_proj_qkv.weight.dtype != torch.bfloat16
+            or "silu_output" not in self.active_node_roles
+            or any(
+                role in self.active_node_roles
+                for role in ("query", "key", "alpha", "beta")
+            )
+            or not self.value_is_event
+            or self.memory.encoded_roles
+            or self.memory.key_ports
+        ):
+            raise ValueError(
+                "Factored Q/K requires native BF16 SiLU events, physical V and continuous internal roles"
+            )
+        if (
+            any(getattr(self, name) is not None for name in self.state_names)
+            or any(
+                getattr(self.memory, name) is not None
+                for name in self.memory.state_names
+            )
+            or any(
+                getattr(node, name) is not None
+                for node in self.nodes
+                for name in ("q", "acc_q", "cur_output")
+            )
+        ):
             raise ValueError("Reset Delta state before configuring factored Q/K")
         node = self.nodes[self.node_roles.index("silu_output")]
         next_threshold = node.q_threshold
         if qk_thresholds is not None:
-            proposed = torch.as_tensor(qk_thresholds, device=node.q_threshold.device, dtype=torch.float32)
-            if (proposed.shape != (2*self.key_dim,) or not torch.isfinite(proposed).all()
-                    or not ((proposed >= 2.**-110) & (proposed <= 2.**110)).all()
-                    or not torch.equal(proposed.log2(), proposed.log2().round())):
+            proposed = torch.as_tensor(
+                qk_thresholds, device=node.q_threshold.device, dtype=torch.float32
+            )
+            if (
+                proposed.shape != (2 * self.key_dim,)
+                or not torch.isfinite(proposed).all()
+                or not ((proposed >= 2.0**-110) & (proposed <= 2.0**110)).all()
+                or not torch.equal(proposed.log2(), proposed.log2().round())
+            ):
                 raise ValueError("Expected normal power-of-two Q/K SiLU thresholds")
             next_threshold = node.q_threshold.clone()
-            next_threshold[:2*self.key_dim] = proposed
+            next_threshold[: 2 * self.key_dim] = proposed
         positions = 5 if qk_thresholds is not None and coding == "signed-digits" else 16
         scales = None
         if coding == "signed-digits":
             theta = next_threshold.to(torch.bfloat16).float()
-            theta = theta[:2*self.key_dim].reshape(2, self.num_k_heads, self.head_k_dim)
-            if not ((theta >= 2.**-110) & (theta <= 2.**110)).all():
-                raise ValueError("SiLU thresholds exceed the proven normal BF16 word domain")
+            theta = theta[: 2 * self.key_dim].reshape(
+                2, self.num_k_heads, self.head_k_dim
+            )
+            if not ((theta >= 2.0**-110) & (theta <= 2.0**110)).all():
+                raise ValueError(
+                    "SiLU thresholds exceed the proven normal BF16 word domain"
+                )
             if positions == 5:
                 quantum = theta
             else:
@@ -517,9 +645,16 @@ class DeltaAttentionEvents(torch.nn.Module):
             groups = self.num_v_heads // self.num_k_heads
             scales = tuple(v.repeat_interleave(groups, 0) for v in quantum)
         old = self.memory
-        memory = DeltaEventMemory(old.memory_scale, old.residual_scale, old.innovation_scale,
-                                  encoded_roles=(), memory_execution="current-target", qk_factorization=coding,
-                                  qk_word_scales=scales, qk_word_positions=positions).eval()
+        memory = DeltaEventMemory(
+            old.memory_scale,
+            old.residual_scale,
+            old.innovation_scale,
+            encoded_roles=(),
+            memory_execution="current-target",
+            qk_factorization=coding,
+            qk_word_scales=scales,
+            qk_word_positions=positions,
+        ).eval()
         if qk_thresholds is not None:
             node.q_threshold = next_threshold
         self.memory = memory
@@ -530,7 +665,10 @@ class DeltaAttentionEvents(torch.nn.Module):
             return query, key, None
         query, key = query.float(), key.float()
         # Match pinned Qwen l2norm; moving these gains is a separate numerical treatment.
-        gq = torch.rsqrt((query * query).sum(-1, keepdim=True) + 1e-6) / self.head_k_dim**0.5
+        gq = (
+            torch.rsqrt((query * query).sum(-1, keepdim=True) + 1e-6)
+            / self.head_k_dim**0.5
+        )
         gk = torch.rsqrt((key * key).sum(-1, keepdim=True) + 1e-6)
         return query, key, (gq, gk)
 
@@ -603,8 +741,14 @@ class DeltaAttentionEvents(torch.nn.Module):
         alpha, da = self._encode_target(g.exp()[..., None], "alpha")
         beta, db = self._encode_target(beta, "beta")
         groups = self.num_v_heads // self.num_k_heads
-        query, key, dq, dk = [tensor.repeat_interleave(groups, 2) for tensor in (query, key, dq, dk)]
-        gains = None if gains is None else tuple(gain.repeat_interleave(groups, 2) for gain in gains)
+        query, key, dq, dk = [
+            tensor.repeat_interleave(groups, 2) for tensor in (query, key, dq, dk)
+        ]
+        gains = (
+            None
+            if gains is None
+            else tuple(gain.repeat_interleave(groups, 2) for gain in gains)
+        )
         return (query, key, value, alpha, beta), (dq, dk, dv, da, db), gains
 
     def _update_gated_current(self, output, z):
@@ -614,14 +758,22 @@ class DeltaAttentionEvents(torch.nn.Module):
             zn, dz = self._encode_target(zn, "z")
             if self.product_observer is not None:
                 self.product_observer("gated_norm", norm, zn, dn, dz)
-            increment = mul_delta(norm, zn, dn, dz)
-            self.gated_current = increment if self.gated_current is None else self.gated_current + increment
+            increment = _mul_delta(norm, zn, dn, dz)
+            self.gated_current = (
+                increment
+                if self.gated_current is None
+                else self.gated_current + increment
+            )
         else:
             self.gated_current = norm * zn
 
     def _project_output_event(self, event):
         increment = self.out_proj(event.to(self.out_proj.weight.dtype)).float()
-        self.output_current = increment if self.output_current is None else self.output_current + increment
+        self.output_current = (
+            increment
+            if self.output_current is None
+            else self.output_current + increment
+        )
         return self.output_current.to(self.out_proj.weight.dtype)
 
     def _encode_sequence(self, target, role):
@@ -639,7 +791,11 @@ class DeltaAttentionEvents(torch.nn.Module):
         counts = codes.cumsum(0)
         if initial_count is not None:
             counts = counts + initial_count
-        scale = node.q_threshold.to(self.in_proj_qkv.weight.dtype).float() if role == "silu_output" else node.q_threshold
+        scale = (
+            node.q_threshold.to(self.in_proj_qkv.weight.dtype).float()
+            if role == "silu_output"
+            else node.q_threshold
+        )
         return counts * scale, codes * scale
 
     def _projection_sequence(self, increments, state):
@@ -660,13 +816,22 @@ class DeltaAttentionEvents(torch.nn.Module):
     def step(self, input_spikes, attention_mask=None):
         """Consume only current input events and return current out-projection input events."""
         dtype = self.in_proj_qkv.weight.dtype
-        if (not self.kind.startswith("snn") or self.training or input_spikes.ndim != 3
-                or input_spikes.shape[-1] != self.hidden_size or input_spikes.dtype != dtype
-                or input_spikes.device != self.in_proj_qkv.weight.device):
+        if (
+            not self.kind.startswith("snn")
+            or self.training
+            or input_spikes.ndim != 3
+            or input_spikes.shape[-1] != self.hidden_size
+            or input_spikes.dtype != dtype
+            or input_spikes.device != self.in_proj_qkv.weight.device
+        ):
             raise ValueError("Expected one eval Delta input event tick")
         theta = self.nodes[0].q_threshold.to(dtype)
-        if not ((input_spikes == 0) | (input_spikes == theta) | (input_spikes == -theta)).all():
-            raise ValueError("Delta step requires frozen-amplitude ternary input events")
+        if not (
+            (input_spikes == 0) | (input_spikes == theta) | (input_spikes == -theta)
+        ).all():
+            raise ValueError(
+                "Delta step requires frozen-amplitude ternary input events"
+            )
         self._metadata(input_spikes, attention_mask)
         query, key, raw_value, beta, g, z, value, dv = self._parent_tick(input_spikes)
         if self.kind == "snn-ann-control":
@@ -674,8 +839,14 @@ class DeltaAttentionEvents(torch.nn.Module):
                 query, key, raw_value, beta, g, z
             )
         else:
-            currents, events, gains = self._memory_inputs(query, key, value, beta, g, dv)
-            output = self.memory(currents, events) if gains is None else self.memory(currents, events, qk_gains=gains)
+            currents, events, gains = self._memory_inputs(
+                query, key, value, beta, g, dv
+            )
+            output = (
+                self.memory(currents, events)
+                if gains is None
+                else self.memory(currents, events, qk_gains=gains)
+            )
             self._update_gated_current(output, z)
         _, event = self._encode_target(
             self._output_target(self.gated_current), "output"
@@ -686,69 +857,151 @@ class DeltaAttentionEvents(torch.nn.Module):
     def forward_sequence(self, hidden_states, attention_mask=None):
         """Offline time-major simulation, retaining the exact per-tick projection geometry."""
         dtype = self.in_proj_qkv.weight.dtype
-        if (self.kind != "snn" or self.training or hidden_states.ndim != 4
-                or hidden_states.shape[0] == 0 or hidden_states.shape[-1] != self.hidden_size
-                or hidden_states.dtype != dtype or hidden_states.device != self.in_proj_qkv.weight.device
-                or not torch.isfinite(hidden_states).all()):
-            raise ValueError("Expected finite eval [ticks,batch,tokens,hidden] SNN inputs")
-        if any(observer is not None for observer in (self.product_observer, self.memory.event_observer, self.memory.current_observer, self.memory.product_observer)):
-            raise ValueError("Use the step reference for detailed Delta memory observers")
+        if (
+            self.kind != "snn"
+            or self.training
+            or hidden_states.ndim != 4
+            or hidden_states.shape[0] == 0
+            or hidden_states.shape[-1] != self.hidden_size
+            or hidden_states.dtype != dtype
+            or hidden_states.device != self.in_proj_qkv.weight.device
+            or not torch.isfinite(hidden_states).all()
+        ):
+            raise ValueError(
+                "Expected finite eval [ticks,batch,tokens,hidden] SNN inputs"
+            )
+        if any(
+            observer is not None
+            for observer in (
+                self.product_observer,
+                self.memory.event_observer,
+                self.memory.current_observer,
+                self.memory.product_observer,
+            )
+        ):
+            raise ValueError(
+                "Use the step reference for detailed Delta memory observers"
+            )
         self._metadata(hidden_states[0], attention_mask)
         targets = []
         for hidden in hidden_states:
             hidden = apply_mask_to_padding_states(hidden, attention_mask)
-            targets.append((hadamard4096(hidden) if self.input_hadamard else hidden.float()) / self.input_diagonal)
+            targets.append(
+                (hadamard4096(hidden) if self.input_hadamard else hidden.float())
+                / self.input_diagonal
+            )
         _, input_events = self._encode_sequence(torch.stack(targets), "input")
         projected = []
-        for projection, state in ((self.in_proj_qkv, "qkv_current"), (self.in_proj_z, "z_current"),
-                                  (self.in_proj_b, "b_current"), (self.in_proj_a, "a_current")):
-            increments = torch.stack([projection(event.to(dtype)).float() for event in input_events])
+        for projection, state in (
+            (self.in_proj_qkv, "qkv_current"),
+            (self.in_proj_z, "z_current"),
+            (self.in_proj_b, "b_current"),
+            (self.in_proj_a, "a_current"),
+        ):
+            increments = torch.stack(
+                [projection(event.to(dtype)).float() for event in input_events]
+            )
             projected.append(self._projection_sequence(increments, state).to(dtype))
         qkv, z, b, a = projected
-        if self.event_groups is None or 'conv' in self.event_groups:
+        if self.event_groups is None or "conv" in self.event_groups:
             _, conv_events = self._encode_sequence(qkv.float(), "conv_input")
-            increments = torch.stack([self.conv1d(event.to(dtype).transpose(1, 2))[..., :hidden_states.shape[2]].float()
-                                      for event in conv_events])
+            increments = torch.stack(
+                [
+                    self.conv1d(event.to(dtype).transpose(1, 2))[
+                        ..., : hidden_states.shape[2]
+                    ].float()
+                    for event in conv_events
+                ]
+            )
             conv = self._projection_sequence(increments, "conv_current")
         else:
-            conv = torch.stack([self.conv1d(value.transpose(1, 2))[..., :hidden_states.shape[2]].float() for value in qkv])
+            conv = torch.stack(
+                [
+                    self.conv1d(value.transpose(1, 2))[
+                        ..., : hidden_states.shape[2]
+                    ].float()
+                    for value in qkv
+                ]
+            )
         target = torch.nn.functional.silu(conv.to(dtype)).transpose(-1, -2).float()
-        if self.event_groups is None or 'silu' in self.event_groups:
+        if self.event_groups is None or "silu" in self.event_groups:
             physical, silu_events = self._encode_sequence(target, "silu_output")
         else:
             physical, silu_events = target.to(dtype).float(), None
         mixed = physical.to(dtype)
         zs = z.reshape(*mixed.shape[:3], self.num_v_heads, self.head_v_dim)
-        raw = [self._raw_targets(m, bt, at) for m, bt, at in zip(mixed, b, a, strict=True)]
+        raw = [
+            self._raw_targets(m, bt, at) for m, bt, at in zip(mixed, b, a, strict=True)
+        ]
         qk = [self._qk_inputs(values[0], values[1]) for values in raw]
-        query, dq = self._encode_sequence(torch.stack([values[0] for values in qk]), "query")
-        key, dk = self._encode_sequence(torch.stack([values[1] for values in qk]), "key")
-        alpha, da = self._encode_sequence(torch.stack([values[4].exp()[..., None] for values in raw]), "alpha")
-        beta, db = self._encode_sequence(torch.stack([values[3] for values in raw]), "beta")
-        value = physical[..., 2*self.key_dim:].reshape(*mixed.shape[:3], self.num_v_heads, self.head_v_dim)
-        dv = silu_events[..., 2*self.key_dim:].reshape_as(value) if silu_events is not None else None
+        query, dq = self._encode_sequence(
+            torch.stack([values[0] for values in qk]), "query"
+        )
+        key, dk = self._encode_sequence(
+            torch.stack([values[1] for values in qk]), "key"
+        )
+        alpha, da = self._encode_sequence(
+            torch.stack([values[4].exp()[..., None] for values in raw]), "alpha"
+        )
+        beta, db = self._encode_sequence(
+            torch.stack([values[3] for values in raw]), "beta"
+        )
+        value = physical[..., 2 * self.key_dim :].reshape(
+            *mixed.shape[:3], self.num_v_heads, self.head_v_dim
+        )
+        dv = (
+            silu_events[..., 2 * self.key_dim :].reshape_as(value)
+            if silu_events is not None
+            else None
+        )
         if not self.value_is_event:
             value = torch.stack([values[2].float() for values in raw])
-            first = value[:1] if self.previous_value is None else value[:1]-self.previous_value
-            dv = torch.cat((first, value[1:]-value[:-1]))
+            first = (
+                value[:1]
+                if self.previous_value is None
+                else value[:1] - self.previous_value
+            )
+            dv = torch.cat((first, value[1:] - value[:-1]))
             self.previous_value = value[-1].clone()
         groups = self.num_v_heads // self.num_k_heads
-        query, key, dq, dk = [value.repeat_interleave(groups, 3) for value in (query, key, dq, dk)]
+        query, key, dq, dk = [
+            value.repeat_interleave(groups, 3) for value in (query, key, dq, dk)
+        ]
         currents, events = (query, key, value, alpha, beta), (dq, dk, dv, da, db)
-        gains = None if qk[0][2] is None else tuple(torch.stack([values[2][i] for values in qk]).repeat_interleave(groups, 3) for i in range(2))
-        memory = (self.memory.forward_sequence(currents, events) if gains is None
-                  else self.memory.forward_sequence(currents, events, qk_gains=gains))
-        normalized = [self._norm_targets(output, z) for output, z in zip(memory, zs, strict=True)]
+        gains = (
+            None
+            if qk[0][2] is None
+            else tuple(
+                torch.stack([values[2][i] for values in qk]).repeat_interleave(
+                    groups, 3
+                )
+                for i in range(2)
+            )
+        )
+        memory = (
+            self.memory.forward_sequence(currents, events)
+            if gains is None
+            else self.memory.forward_sequence(currents, events, qk_gains=gains)
+        )
+        normalized = [
+            self._norm_targets(output, z) for output, z in zip(memory, zs, strict=True)
+        ]
         norm, zn = (torch.stack([values[i] for values in normalized]) for i in range(2))
         if self.gated_norm_is_event_product:
             norm, dn = self._encode_sequence(norm, "norm")
             zn, dz = self._encode_sequence(zn, "z")
-            gated = self._projection_sequence(mul_delta(norm, zn, dn, dz), "gated_current")
+            gated = self._projection_sequence(
+                _mul_delta(norm, zn, dn, dz), "gated_current"
+            )
         else:
             gated = norm * zn
             self.gated_current = gated[-1].clone()
-        _, output_events = self._encode_sequence(torch.stack([self._output_target(value) for value in gated]), "output")
-        increments = torch.stack([self.out_proj(event.to(dtype)).float() for event in output_events])
+        _, output_events = self._encode_sequence(
+            torch.stack([self._output_target(value) for value in gated]), "output"
+        )
+        increments = torch.stack(
+            [self.out_proj(event.to(dtype)).float() for event in output_events]
+        )
         return self._projection_sequence(increments, "output_current").to(dtype)
 
     @torch.no_grad()
@@ -782,7 +1035,9 @@ class DeltaAttentionEvents(torch.nn.Module):
         ) / self.input_diagonal
         if self.kind.startswith("snn"):
             _, event = self._encode_target(target, "input")
-            return self._project_output_event(self.step(event.to(dtype), attention_mask))
+            return self._project_output_event(
+                self.step(event.to(dtype), attention_mask)
+            )
         encoded = self._static_target(target, "input").to(dtype)
         mixed, value, _ = self._convolution_target(self.in_proj_qkv(encoded))
         z = self.in_proj_z(encoded).reshape(
