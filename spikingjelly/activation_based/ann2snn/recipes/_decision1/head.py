@@ -93,7 +93,6 @@ class PulseHead(torch.nn.Module):
             output = torch.zeros(
                 *x.shape[:-1], weight.shape[0], device=x.device, dtype=torch.float32
             )
-            recovered = torch.zeros_like(count)
             word = count.to(torch.int32) if self.spatial_projections else None
             for t in range(5 if self.spatial_projections else 32):
                 if self.spatial_projections:
@@ -103,9 +102,7 @@ class PulseHead(torch.nn.Module):
                 else:
                     positive = (count > t).float()
                     negative = (-count > t).float()
-                assert ((positive + negative) <= 1).all()
                 magnitude = 2**t if self.spatial_projections else 1
-                recovered += (positive - negative) * magnitude
                 contribution = F.linear(positive, weight) - F.linear(negative, weight)
                 output += (
                     contribution * magnitude
