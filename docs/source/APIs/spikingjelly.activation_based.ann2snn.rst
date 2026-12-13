@@ -198,3 +198,31 @@ before loading with ``weights_only=True``.
    restored.load_state_dict(torch.load(checkpoint, weights_only=True))
    restored.step_mode = 'm'
    torch.testing.assert_close(restored(trajectory), output, atol=0, rtol=0)
+
+Native Decision models
+++++++++++++++++++++++
+
+``Decision1SNNRecipe`` uses the existing ``ModuleConverter`` for a locally
+verified Qwen3.5 Decision backbone and Choice head. The application supplies a
+format-1 calibration mapping and retains the original typed request interface.
+The source child tree is consumed in-place. The resulting model owns pulse and
+request state, with no per-instance forward patches or global attention registry.
+Single steps and T segments retain cumulative-current state. Complete requests
+process causal trajectories layerwise, release completed-layer state, and return
+the final head scores. FA and head local phases remain explicit and exceed the
+macro-pulse count. They are not physical hardware cycles.
+
+The standalone example consumes trusted local model code and a label-free or
+previously frozen calibration packet, without downloading or training implicitly.
+Provide a System One JSON request containing ``state`` and ``questions``.
+
+.. code-block:: bash
+
+   python -m spikingjelly.activation_based.ann2snn.examples.decision1_native \
+       --model MODEL_DIRECTORY --calibration calibration.pt \
+       --request request.json --device cuda:0
+
+Reset before changing token/candidate tensors during a pulse sequence. Deployment
+applications must save the architecture, immutable calibration buffers, conversion
+mapping, source identity and execution contract alongside safe weight state.
+Transient pulse state is not a deployment checkpoint or a token-generation cache.

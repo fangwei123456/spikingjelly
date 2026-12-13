@@ -18,9 +18,15 @@ __all__ = ["Decision1SNNModel", "Decision1SNNRecipe"]
 class Decision1SNNModel(nn.Module):
     def __init__(self, backbone: nn.Module, head: nn.Module, steps: int) -> None:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNModel.__init__-cn>` | :ref:`English <Decision1SNNModel.__init__-en>`
 
-        **中文：** 逐宏脉冲执行 Qwen3.5 Decision 的原生混合 SNN。
+        ----
+
+        .. _Decision1SNNModel.__init__-cn:
+
+        * **中文**
+
+        逐宏脉冲执行 Qwen3.5 Decision 的原生混合 SNN。
         本网络拥有独立的全网调度，模块边界传递累计电流。完整请求按层执行
         因果脉冲轨迹并释放已完成层状态，单步为全局宏脉冲参考。FA 和头部每次调用
         执行各自的两个 32-phase 局部阶段。forward 返回终态，单步和多步
@@ -34,7 +40,13 @@ class Decision1SNNModel(nn.Module):
         :type steps: int
         :raises ValueError: steps 不是正整数。
 
-        **English:** Native hybrid Qwen3.5 Decision SNN with global macro-pulse
+        ----
+
+        .. _Decision1SNNModel.__init__-en:
+
+        * **English**
+
+        Native hybrid Qwen3.5 Decision SNN with global macro-pulse
         scheduling and cumulative-current boundaries. Complete requests execute
         causal trajectories layer by layer and release completed-layer state;
         single steps define the global-macro-pulse reference. Each FA/head invocation
@@ -60,11 +72,23 @@ class Decision1SNNModel(nn.Module):
 
     def reset(self) -> None:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNModel.reset-cn>` | :ref:`English <Decision1SNNModel.reset-en>`
 
-        **中文：** 清空请求绑定及各层的脉冲/逐 token 状态，保留参数和校准。
+        ----
 
-        **English:** Clear request binding and all pulse/token state, retaining
+        .. _Decision1SNNModel.reset-cn:
+
+        * **中文**
+
+        清空请求绑定及各层的脉冲/逐 token 状态，保留参数和校准。
+
+        ----
+
+        .. _Decision1SNNModel.reset-en:
+
+        * **English**
+
+        Clear request binding and all pulse/token state, retaining
         parameters and calibration.
         """
         self._request_inputs = None
@@ -78,14 +102,26 @@ class Decision1SNNModel(nn.Module):
 
     def event_counts(self) -> Dict[str, int]:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNModel.event_counts-cn>` | :ref:`English <Decision1SNNModel.event_counts-en>`
 
-        **中文：** 返回当前序列实际执行的 FA 端口调用及头部调用次数。
+        ----
+
+        .. _Decision1SNNModel.event_counts-cn:
+
+        * **中文**
+
+        返回当前序列实际执行的 FA 端口调用及头部调用次数。
 
         :return: 层/端口名称到调用次数的映射。
         :rtype: Dict[str, int]
 
-        **English:** Return actual FA-port and head invocation counts for the
+        ----
+
+        .. _Decision1SNNModel.event_counts-en:
+
+        * **English**
+
+        Return actual FA-port and head invocation counts for the
         current pulse sequence.
 
         :return: Mapping from layer/port names to invocation counts.
@@ -109,9 +145,15 @@ class Decision1SNNModel(nn.Module):
         query_positions: torch.Tensor,
     ) -> torch.Tensor:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNModel.single_step_forward-cn>` | :ref:`English <Decision1SNNModel.single_step_forward-en>`
 
-        **中文：** 推进一个宏脉冲，保留递推状态并返回本步候选 logits。
+        ----
+
+        .. _Decision1SNNModel.single_step_forward-cn:
+
+        * **中文**
+
+        推进一个宏脉冲，保留递推状态并返回本步候选 logits。
         变更请求前须 reset，不支持 KV cache 或 token 位置分段。
 
         :param input_ids: Long [B,L] 固定请求 token。
@@ -128,7 +170,13 @@ class Decision1SNNModel(nn.Module):
         :rtype: torch.Tensor
         :raises ValueError: 训练模式、请求在脉冲间改变或输入几何不合法。
 
-        **English:** Advance one macro-pulse, retain recurrent state and return
+        ----
+
+        .. _Decision1SNNModel.single_step_forward-en:
+
+        * **English**
+
+        Advance one macro-pulse, retain recurrent state and return
         current candidate logits. Reset before changing requests; KV caches and
         token-position segmentation are unsupported.
 
@@ -185,9 +233,15 @@ class Decision1SNNModel(nn.Module):
         query_positions: torch.Tensor,
     ) -> torch.Tensor:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNModel.multi_step_forward-cn>` | :ref:`English <Decision1SNNModel.multi_step_forward-en>`
 
-        **中文：** 对五个输入的 leading T 轴按序单步执行，保留跨 T 分段状态。
+        ----
+
+        .. _Decision1SNNModel.multi_step_forward-cn:
+
+        * **中文**
+
+        对五个输入的 leading T 轴按序单步执行，保留跨 T 分段状态。
         其余轴和 dtype 见 single_step_forward。
 
         :param input_ids: Long [T,B,L] token。
@@ -204,7 +258,13 @@ class Decision1SNNModel(nn.Module):
         :rtype: torch.Tensor
         :raises ValueError: T 为空、各输入的 T 不一致或请求改变。
 
-        **English:** Execute leading-T slices of the five inputs in order,
+        ----
+
+        .. _Decision1SNNModel.multi_step_forward-en:
+
+        * **English**
+
+        Execute leading-T slices of the five inputs in order,
         retaining state across T segments. Other axes/dtypes follow single-step.
 
         :param input_ids: Long [T,B,L] tokens.
@@ -247,9 +307,15 @@ class Decision1SNNModel(nn.Module):
         query_positions: torch.Tensor,
     ) -> torch.Tensor:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNModel.forward-cn>` | :ref:`English <Decision1SNNModel.forward-en>`
 
-        **中文：** 独立请求执行 steps 个宏脉冲，返回终态，正常或异常退出均 reset。
+        ----
+
+        .. _Decision1SNNModel.forward-cn:
+
+        * **中文**
+
+        独立请求执行 steps 个宏脉冲，返回终态，正常或异常退出均 reset。
         参数形状及 dtype 与 single_step_forward 相同。
 
         :param input_ids: Long [B,L] token。
@@ -265,7 +331,13 @@ class Decision1SNNModel(nn.Module):
         :return: FP32 [B,C] 终态 logits。
         :rtype: torch.Tensor
 
-        **English:** Run an independent request for steps macro-pulses, return
+        ----
+
+        .. _Decision1SNNModel.forward-en:
+
+        * **English**
+
+        Run an independent request for steps macro-pulses, return
         terminal scores and reset on both normal and exceptional exits.
 
         :param input_ids: Long [B,L] tokens.
@@ -375,9 +447,15 @@ class Decision1SNNModel(nn.Module):
 class Decision1SNNRecipe(ModuleConversionRecipe):
     def __init__(self, calibration: Mapping[str, object], steps: int = 32) -> None:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNRecipe.__init__-cn>` | :ref:`English <Decision1SNNRecipe.__init__-en>`
 
-        **中文：** 将已校准的 Qwen3.5 Decision 主干与候选头转换为原生事件模块。
+        ----
+
+        .. _Decision1SNNRecipe.__init__-cn:
+
+        * **中文**
+
+        将已校准的 Qwen3.5 Decision 主干与候选头转换为原生事件模块。
         校准格式 1 含 mlp_scales、mlp_weights、attention_scales、diagonal、
         attention_weights、delta_scales、fa_scales、head_scales 和 product_basis。
         delta_scales 必须已经包含最终 Conv 阈值。数据和出处核验归调用方。
@@ -388,7 +466,13 @@ class Decision1SNNRecipe(ModuleConversionRecipe):
         :type steps: int
         :raises ValueError: 校准格式或 steps 无效。
 
-        **English:** Convert a calibrated Qwen3.5 Decision backbone and candidate
+        ----
+
+        .. _Decision1SNNRecipe.__init__-en:
+
+        * **English**
+
+        Convert a calibrated Qwen3.5 Decision backbone and candidate
         head into native event modules. Format 1 calibration contains mlp_scales,
         mlp_weights, attention_scales, diagonal, attention_weights, delta_scales,
         fa_scales, head_scales and product_basis. Delta scales already include
@@ -427,9 +511,15 @@ class Decision1SNNRecipe(ModuleConversionRecipe):
         self, converter: "ModuleConverter", ann: nn.Module
     ) -> Decision1SNNModel:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <Decision1SNNRecipe.convert_module-cn>` | :ref:`English <Decision1SNNRecipe.convert_module-en>`
 
-        **中文：** 替换原生子模块并返回全网逐宏脉冲模型，无 forward 补丁或全局注册。
+        ----
+
+        .. _Decision1SNNRecipe.convert_module-cn:
+
+        * **中文**
+
+        替换原生子模块并返回全网逐宏脉冲模型，无 forward 补丁或全局注册。
 
         :param converter: 框架 module-tree 转换器。
         :type converter: ModuleConverter
@@ -441,7 +531,13 @@ class Decision1SNNRecipe(ModuleConversionRecipe):
         :raises ImportError: 缺少兼容的 Transformers。
         :raises ValueError: 模型与校准几何不匹配。
 
-        **English:** Replace native children and return a global-macro-pulse
+        ----
+
+        .. _Decision1SNNRecipe.convert_module-en:
+
+        * **English**
+
+        Replace native children and return a global-macro-pulse
         model without forward patches or global registrations.
 
         :param converter: Framework module-tree converter.
