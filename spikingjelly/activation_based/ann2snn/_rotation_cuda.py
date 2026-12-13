@@ -64,21 +64,27 @@ def head_hadamard_cuda(value, signs):
     return output
 
 
+@triton.jit
+def _hadamard4096_kernel(X, Y):
+    offsets = tl.program_id(0) * 4096 + tl.arange(0, 4096)
+    value = tl.load(X + offsets).to(tl.float32)
+    for stage in tl.static_range(0, 12):
+        stride = 1 << stage
+        pairs = tl.reshape(value, (4096 // (2 * stride), 2, stride))
+        left, right = tl.split(tl.permute(pairs, (0, 2, 1)))
+        pairs = tl.join(left + right, left - right)
+        value = tl.reshape(tl.permute(pairs, (0, 2, 1)), (4096,))
+    tl.store(Y + offsets, value * (1.0 / 64))
+
+
 def hadamard4096_cuda(value):
     value = value.contiguous()
     output = torch.empty(value.shape, device=value.device, dtype=torch.float32)
     rows = value.numel() // 4096
-    _head_kernel[(triton.cdiv(rows, 4),)](
+    _hadamard4096_kernel[(rows,)](
         value,
-        None,
         output,
-        rows,
-        1,
-        4096,
-        12,
-        4,
-        False,
-        num_warps=4,
+        num_warps=8,
         enable_fp_fusion=False,
     )
     return output
