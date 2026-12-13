@@ -96,3 +96,19 @@ def test_invalid_calibration_is_rejected_without_modifying_source():
             ModuleConverter(GatedMLPRecipe(values, torch.ones(8))).convert(source)
     for k, v in source.state_dict().items():
         torch.testing.assert_close(v, before[k], atol=0, rtol=0)
+
+
+def test_weight_checkpoint_rejects_changed_basis_and_source_precision():
+    import pytest
+
+    source = GatedMLP().eval()
+    snn = ModuleConverter(GatedMLPRecipe(torch.ones(4), torch.ones(8))).convert(source)
+    for field, value in (
+        ("format_version", 2),
+        ("product_basis", "hadamard4096"),
+        ("source_dtype", "torch.bfloat16"),
+    ):
+        state = copy.deepcopy(snn.state_dict())
+        state["_extra_state"][field] = value
+        with pytest.raises(ValueError, match="metadata"):
+            snn.load_state_dict(state)
