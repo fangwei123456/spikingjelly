@@ -1,12 +1,13 @@
 """Cumulative-current conversion of bias-free SiLU gated MLPs."""
 
-from typing import TYPE_CHECKING, Iterable, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, Tuple
 
 import torch
 from torch import nn
 
 from ... import base
 from ...neuron import STBIFNode
+from .._rotation import hadamard4096
 from .base import ModuleConversionRecipe
 
 __all__ = ["GatedMLPRecipe", "GatedMLPSNN", "calibrate_gated_mlp"]
@@ -55,6 +56,7 @@ class GatedMLPSNN(base.MemoryModule):
         input_scale: torch.Tensor,
         product_scale: torch.Tensor,
         step_mode: str = "s",
+        product_basis: str = "native",
     ) -> None:
         r"""
         **API Language** - :ref:`中文 <GatedMLPSNN-cn>` | :ref:`English <GatedMLPSNN-en>`
@@ -77,6 +79,8 @@ class GatedMLPSNN(base.MemoryModule):
         :type product_scale: torch.Tensor
         :param step_mode: s 输入 [B,L,H]，m 输入 [T,B,L,H]，默认 s。
         :type step_mode: str
+        :param product_basis: native 或 hadamard4096；后者要求三块 4096 通道及已补偿 down 权重。
+        :type product_basis: str
         :raises ValueError: 几何、激活、阈值或步模式无效。
 
         ----
@@ -98,11 +102,19 @@ class GatedMLPSNN(base.MemoryModule):
         :type product_scale: torch.Tensor
         :param step_mode: s accepts [B,L,H], m accepts [T,B,L,H]; default s.
         :type step_mode: str
+        :param product_basis: native or hadamard4096; the latter requires three
+            4096-channel blocks and compensated down weights.
+        :type product_basis: str
         :raises ValueError: Invalid geometry, activation, thresholds, or step mode.
         """
         super().__init__()
         _validate_source(source)
         self.step_mode = step_mode
+        if product_basis not in ("native", "hadamard4096"):
+            raise ValueError("Unknown product basis")
+        if product_basis == "hadamard4096" and source.up_proj.out_features != 12288:
+            raise ValueError("Hadamard products require three 4096-channel blocks")
+        self.product_basis = product_basis
         self.gate_proj = source.gate_proj
         self.up_proj = source.up_proj
         self.down_proj = source.down_proj
@@ -207,6 +219,9 @@ class GatedMLPSNN(base.MemoryModule):
             .contiguous()
         )
         target = (active * gate).float()
+        if self.product_basis == "hadamard4096":
+            shape = target.shape
+            target = hadamard4096(target.reshape(*shape[:-1], 3, 4096)).reshape(shape)
         previous = self.previous_product_target
         self.previous_product_target = target
         change = target if previous is None else target - previous
@@ -251,9 +266,55 @@ class GatedMLPSNN(base.MemoryModule):
             raise ValueError("Expected nonempty cumulative [T,B,L,H] input")
         return torch.stack([self.single_step_forward(value) for value in current])
 
+    def get_extra_state(self) -> Dict[str, object]:
+        r"""
+        **API Language** - 中文 | English
+
+        **中文：** 返回 state_dict 的不可变编码契约，不含脉冲状态。
+
+        :return: 格式版本、乘积基和源权重 dtype。
+        :rtype: Dict[str, object]
+
+        **English:** Return the immutable encoding contract for state_dict,
+        excluding pulse state.
+
+        :return: Format version, product basis and source weight dtype.
+        :rtype: Dict[str, object]
+        """
+        return dict(
+            format_version=1,
+            product_basis=self.product_basis,
+            source_dtype=str(self.gate_proj.weight.dtype),
+        )
+
+    def set_extra_state(self, state: Dict[str, object]) -> None:
+        r"""
+        **API Language** - 中文 | English
+
+        **中文：** 拒绝与此结构、数值精度或格式不一致的编码元数据。
+
+        :param state: get_extra_state 生成的权重契约。
+        :type state: Dict[str, object]
+        :raises ValueError: 元数据缺失或不一致。
+
+        **English:** Reject encoding metadata inconsistent with the constructed
+        architecture, precision or format.
+
+        :param state: Weight contract produced by get_extra_state.
+        :type state: Dict[str, object]
+        :raises ValueError: Missing or inconsistent metadata.
+        """
+        if state != self.get_extra_state():
+            raise ValueError("Incompatible gated MLP encoding metadata")
+
 
 class GatedMLPRecipe(ModuleConversionRecipe):
-    def __init__(self, input_scale: torch.Tensor, product_scale: torch.Tensor) -> None:
+    def __init__(
+        self,
+        input_scale: torch.Tensor,
+        product_scale: torch.Tensor,
+        product_basis: str = "native",
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <GatedMLPRecipe-cn>` | :ref:`English <GatedMLPRecipe-en>`
 
@@ -265,6 +326,8 @@ class GatedMLPRecipe(ModuleConversionRecipe):
         :type input_scale: torch.Tensor
         :param product_scale: 正标量或中间通道阈值，转换时按源几何验证。
         :type product_scale: torch.Tensor
+        :param product_basis: native 或 hadamard4096，默认 native。
+        :type product_basis: str
 
         .. _GatedMLPRecipe-en:
 
@@ -276,9 +339,12 @@ class GatedMLPRecipe(ModuleConversionRecipe):
         :param product_scale: Positive scalar or intermediate thresholds, validated
             against source geometry during conversion.
         :type product_scale: torch.Tensor
+        :param product_basis: native or hadamard4096, default native.
+        :type product_basis: str
         """
         self.input_scale = torch.as_tensor(input_scale).detach().clone()
         self.product_scale = torch.as_tensor(product_scale).detach().clone()
+        self.product_basis = product_basis
 
     def convert_module(
         self, converter: "ModuleConverter", ann: nn.Module
@@ -308,7 +374,9 @@ class GatedMLPRecipe(ModuleConversionRecipe):
         :return: Event MLP with cumulative inputs and outputs.
         :rtype: GatedMLPSNN
         """
-        return GatedMLPSNN(ann, self.input_scale, self.product_scale)
+        return GatedMLPSNN(
+            ann, self.input_scale, self.product_scale, product_basis=self.product_basis
+        )
 
 
 @torch.no_grad()

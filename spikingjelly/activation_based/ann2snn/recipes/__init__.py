@@ -1,3 +1,4 @@
+from .decision1 import Decision1SNNModel, Decision1SNNRecipe
 from .base import ConversionRecipe, FXConversionRecipe, ModuleConversionRecipe
 from .gated_mlp import GatedMLPRecipe, GatedMLPSNN, calibrate_gated_mlp
 from .local_threshold_balancing import LocalThresholdBalancingRecipe
@@ -17,6 +18,8 @@ __all__ = [
     "ConversionRecipe",
     "FXConversionRecipe",
     "ModuleConversionRecipe",
+    "Decision1SNNModel",
+    "Decision1SNNRecipe",
     "GatedMLPRecipe",
     "GatedMLPSNN",
     "calibrate_gated_mlp",

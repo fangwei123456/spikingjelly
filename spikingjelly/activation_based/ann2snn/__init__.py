@@ -34,6 +34,8 @@ from .modules import ChannelVoltageScaler
 from .qcfs import SignedQCFSSequenceEncoder
 from .recipes import (
     ConversionRecipe,
+    Decision1SNNModel,
+    Decision1SNNRecipe,
     FXConversionRecipe,
     GatedMLPRecipe,
     GatedMLPSNN,
@@ -59,6 +61,8 @@ __all__ = [
     "ConversionRecipe",
     "FXConversionRecipe",
     "ModuleConversionRecipe",
+    "Decision1SNNModel",
+    "Decision1SNNRecipe",
     "GatedMLPRecipe",
     "GatedMLPSNN",
     "calibrate_gated_mlp",
