@@ -164,6 +164,8 @@ Minor releases may require migration; see the [upgrade guide](https://spikingjel
 
 ### Features
 
+- `ann2snn` adds experimental calibrated SiLU gated-MLP conversion with cumulative pulse outputs, segmented execution, reset, and weight-only persistence.
+
 #### spikingjelly.activation_based.neuron
 
 - Added `TernaryIFNode` and `TernaryLIFNode` with signed spikes, configurable reset,

@@ -149,3 +149,55 @@ Examples
    :maxdepth: 2
 
    examples <spikingjelly.activation_based.ann2snn.examples>
+
+Calibrated gated MLP
+++++++++++++++++++++
+
+``GatedMLPRecipe`` converts a bias-free SiLU gate/up/down block through
+``ModuleConverter``. Its boundaries are cumulative currents, whereas the TD
+operators above consume increments. Both input and product projections receive
+signed events. The source projection parameters are shared and should be frozen
+for inference. ``reset()`` clears all pulse state, and ``step_mode='m'`` repeats
+the same single-step computation. Saving a state_dict stores weights and calibrated
+thresholds, excluding the transient pulse state. Reconstruct the same architecture
+before loading with ``weights_only=True``.
+
+.. code-block:: python
+
+   import io
+   import torch
+   from torch import nn
+   from spikingjelly.activation_based import ann2snn
+
+   class Block(nn.Module):
+       def __init__(self):
+           super().__init__()
+           self.gate_proj = nn.Linear(4, 8, bias=False)
+           self.up_proj = nn.Linear(4, 8, bias=False)
+           self.down_proj = nn.Linear(8, 4, bias=False)
+           self.act_fn = nn.SiLU()
+
+   torch.manual_seed(41)
+   block = Block().eval()
+   data = [torch.randn(1, 3, 4)]
+   scales = ann2snn.calibrate_gated_mlp(block, data)
+   recipe = ann2snn.GatedMLPRecipe(*scales)
+   snn = ann2snn.ModuleConverter(recipe).convert(block)
+   snn.step_mode = 'm'
+   trajectory = data[0].unsqueeze(0).expand(32, -1, -1, -1)
+   output = snn(trajectory)
+   checkpoint = io.BytesIO()
+   torch.save(snn.state_dict(), checkpoint)
+   checkpoint.seek(0)
+   restored = ann2snn.ModuleConverter(recipe).convert(Block().eval())
+   restored.load_state_dict(torch.load(checkpoint, weights_only=True))
+   restored.step_mode = 'm'
+   torch.testing.assert_close(restored(trajectory), output, atol=0, rtol=0)
+
+.. autoclass:: spikingjelly.activation_based.ann2snn.GatedMLPSNN
+   :members: single_step_forward, multi_step_forward, reset
+
+.. autoclass:: spikingjelly.activation_based.ann2snn.GatedMLPRecipe
+   :members: convert_module
+
+.. autofunction:: spikingjelly.activation_based.ann2snn.calibrate_gated_mlp
