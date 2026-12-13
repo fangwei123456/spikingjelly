@@ -1,8 +1,15 @@
 """One-launch signed transform on independent native head feature vectors."""
 
+import logging
+
 import torch
-import triton
-import triton.language as tl
+
+try:
+    import triton
+    import triton.language as tl
+except ImportError as error:
+    logging.info("CUDA rotation dependency unavailable: %s", error)
+    raise ImportError("CUDA Hadamard rotation requires Triton") from error
 
 
 @triton.jit
