@@ -415,7 +415,7 @@ class Decision1SNNRecipe(ModuleConversionRecipe):
             original.down_proj = down
             scales = cal["mlp_scales"][index]
             layer.mlp = GatedMLPRecipe(
-                scales[0], scales[3], cal["product_basis"]
+                scales["input"], scales["product"], cal["product_basis"]
             ).convert_module(converter, original)
             full = hasattr(layer, "self_attn")
             attention = layer.self_attn if full else layer.linear_attn
