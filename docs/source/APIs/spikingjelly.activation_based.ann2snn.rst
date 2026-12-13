@@ -198,11 +198,3 @@ before loading with ``weights_only=True``.
    restored.load_state_dict(torch.load(checkpoint, weights_only=True))
    restored.step_mode = 'm'
    torch.testing.assert_close(restored(trajectory), output, atol=0, rtol=0)
-
-.. autoclass:: spikingjelly.activation_based.ann2snn.GatedMLPSNN
-   :members: single_step_forward, multi_step_forward, reset
-
-.. autoclass:: spikingjelly.activation_based.ann2snn.GatedMLPRecipe
-   :members: convert_module
-
-.. autofunction:: spikingjelly.activation_based.ann2snn.calibrate_gated_mlp
