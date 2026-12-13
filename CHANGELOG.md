@@ -164,6 +164,8 @@ Minor releases may require migration; see the [upgrade guide](https://spikingjel
 
 ### Features
 
+- `ann2snn` adds experimental native Qwen3.5 Decision conversion with owned pulse state and explicit FA/head event phases.
+
 - `ann2snn` adds experimental calibrated SiLU gated-MLP conversion with cumulative pulse outputs, segmented execution, reset, and weight-only persistence.
 
 #### spikingjelly.activation_based.neuron

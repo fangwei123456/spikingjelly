@@ -268,14 +268,26 @@ class GatedMLPSNN(base.MemoryModule):
 
     def get_extra_state(self) -> Dict[str, object]:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <GatedMLPSNN.get_extra_state-cn>` | :ref:`English <GatedMLPSNN.get_extra_state-en>`
 
-        **中文：** 返回 state_dict 的不可变编码契约，不含脉冲状态。
+        ----
+
+        .. _GatedMLPSNN.get_extra_state-cn:
+
+        * **中文**
+
+        返回 state_dict 的不可变编码契约，不含脉冲状态。
 
         :return: 格式版本、乘积基和源权重 dtype。
         :rtype: Dict[str, object]
 
-        **English:** Return the immutable encoding contract for state_dict,
+        ----
+
+        .. _GatedMLPSNN.get_extra_state-en:
+
+        * **English**
+
+        Return the immutable encoding contract for state_dict,
         excluding pulse state.
 
         :return: Format version, product basis and source weight dtype.
@@ -289,15 +301,27 @@ class GatedMLPSNN(base.MemoryModule):
 
     def set_extra_state(self, state: Dict[str, object]) -> None:
         r"""
-        **API Language** - 中文 | English
+        **API Language** - :ref:`中文 <GatedMLPSNN.set_extra_state-cn>` | :ref:`English <GatedMLPSNN.set_extra_state-en>`
 
-        **中文：** 拒绝与此结构、数值精度或格式不一致的编码元数据。
+        ----
+
+        .. _GatedMLPSNN.set_extra_state-cn:
+
+        * **中文**
+
+        拒绝与此结构、数值精度或格式不一致的编码元数据。
 
         :param state: get_extra_state 生成的权重契约。
         :type state: Dict[str, object]
         :raises ValueError: 元数据缺失或不一致。
 
-        **English:** Reject encoding metadata inconsistent with the constructed
+        ----
+
+        .. _GatedMLPSNN.set_extra_state-en:
+
+        * **English**
+
+        Reject encoding metadata inconsistent with the constructed
         architecture, precision or format.
 
         :param state: Weight contract produced by get_extra_state.
