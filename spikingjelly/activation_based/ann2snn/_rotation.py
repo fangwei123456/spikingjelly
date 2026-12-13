@@ -6,10 +6,6 @@ import torch
 def hadamard4096(value):
     if value.shape[-1] != 4096:
         raise ValueError("Expected4096 projection input coordinates")
-    if value.is_cuda:
-        from ._rotation_cuda import hadamard4096_cuda
-
-        return hadamard4096_cuda(value)
     shape = value.shape
     result = value.float()
     stride = 1
