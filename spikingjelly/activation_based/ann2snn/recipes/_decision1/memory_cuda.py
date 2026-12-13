@@ -1,15 +1,15 @@
 """CUDA implementation of the experiment's signed32 prefix-memory protocol."""
 
-import logging
-
 import torch
+
+from spikingjelly.logger import logger
 
 try:
     import triton
     import triton.language as tl
     from triton.language.extra import libdevice
 except ImportError as error:
-    logging.info("P3 prefix-memory Triton unavailable: %s", error)
+    logger.info("P3 prefix-memory Triton unavailable: {}", error)
     raise ImportError("CUDA Delta event memory requires Triton") from error
 
 

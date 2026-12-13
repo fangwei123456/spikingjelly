@@ -5,6 +5,8 @@ import pytest
 import torch
 from torch import nn
 
+pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
+
 from spikingjelly.activation_based.ann2snn.recipes._decision1.attention import (
     EventAttention,
 )

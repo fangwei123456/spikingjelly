@@ -1,10 +1,11 @@
 """Module-tree conversion of the Qwen3.5 Decision 1.0 hybrid graph."""
 
-import logging
 from typing import TYPE_CHECKING, Dict, Mapping
 
 import torch
 from torch import nn
+
+from spikingjelly.logger import logger
 
 from .base import ModuleConversionRecipe
 from .gated_mlp import GatedMLPRecipe
@@ -560,7 +561,7 @@ class Decision1SNNRecipe(ModuleConversionRecipe):
                 SmoothQuantPulseLinear,
             )
         except ImportError as error:
-            logging.info("Decision conversion dependency unavailable: %s", error)
+            logger.info("Decision conversion dependency unavailable: {}", error)
             raise ImportError(
                 "Decision conversion requires compatible Qwen3.5 Transformers"
             ) from error

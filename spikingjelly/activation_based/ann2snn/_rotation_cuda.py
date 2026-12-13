@@ -1,14 +1,14 @@
 """One-launch signed transform on independent native head feature vectors."""
 
-import logging
-
 import torch
+
+from spikingjelly.logger import logger
 
 try:
     import triton
     import triton.language as tl
 except ImportError as error:
-    logging.info("CUDA rotation dependency unavailable: %s", error)
+    logger.info("CUDA rotation dependency unavailable: {}", error)
     raise ImportError("CUDA Hadamard rotation requires Triton") from error
 
 
