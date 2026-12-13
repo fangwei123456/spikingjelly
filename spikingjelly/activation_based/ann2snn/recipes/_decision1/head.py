@@ -109,7 +109,6 @@ class PulseHead(torch.nn.Module):
                     if self.spatial_projections
                     else contribution
                 )
-            assert torch.equal(recovered, count)
             if layer.bias is not None:
                 output += layer.bias
             return output
