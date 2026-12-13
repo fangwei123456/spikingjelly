@@ -1,4 +1,5 @@
 from .base import ConversionRecipe, FXConversionRecipe, ModuleConversionRecipe
+from .gated_mlp import GatedMLPRecipe, GatedMLPSNN, calibrate_gated_mlp
 from .local_threshold_balancing import LocalThresholdBalancingRecipe
 from .qwen2 import (
     Qwen2SNNCalibration,
@@ -16,6 +17,9 @@ __all__ = [
     "ConversionRecipe",
     "FXConversionRecipe",
     "ModuleConversionRecipe",
+    "GatedMLPRecipe",
+    "GatedMLPSNN",
+    "calibrate_gated_mlp",
     "LocalThresholdBalancingRecipe",
     "RateCodingRecipe",
     "Qwen2SNNCalibration",
