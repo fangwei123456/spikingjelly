@@ -21,7 +21,8 @@ class Decision1SNNModel(nn.Module):
         **API Language** - 中文 | English
 
         **中文：** 逐宏脉冲执行 Qwen3.5 Decision 的原生混合 SNN。
-        本网络拥有独立的全网调度，模块边界传递累计电流。FA 和头部每次调用
+        本网络拥有独立的全网调度，模块边界传递累计电流。完整请求按层执行
+        因果脉冲轨迹并释放已完成层状态，单步为全局宏脉冲参考。FA 和头部每次调用
         执行各自的两个 32-phase 局部阶段。forward 返回终态，单步和多步
         方法保留跨调用状态；reset 清空状态。输入 token 序列和候选在 T 内固定。
 
@@ -34,7 +35,9 @@ class Decision1SNNModel(nn.Module):
         :raises ValueError: steps 不是正整数。
 
         **English:** Native hybrid Qwen3.5 Decision SNN with global macro-pulse
-        scheduling and cumulative-current boundaries. Each FA/head invocation
+        scheduling and cumulative-current boundaries. Complete requests execute
+        causal trajectories layer by layer and release completed-layer state;
+        single steps define the global-macro-pulse reference. Each FA/head invocation
         runs its two 32-phase local stages. forward returns the terminal scores;
         single/multi methods retain state across calls until reset. Token and
         candidate inputs stay fixed within T.
@@ -281,18 +284,92 @@ class Decision1SNNModel(nn.Module):
         self.reset()
         self.last_event_counts = None
         try:
-            for _ in range(self.steps):
-                scores = self.single_step_forward(
-                    input_ids,
-                    attention_mask,
-                    candidate_positions,
-                    candidate_mask,
-                    query_positions,
-                )
-            self.last_event_counts = self.event_counts()
-            return scores
+            return self._request_forward(
+                input_ids,
+                attention_mask,
+                candidate_positions,
+                candidate_mask,
+                query_positions,
+            )
         finally:
             self.reset()
+
+    def _request_forward(
+        self,
+        input_ids,
+        attention_mask,
+        candidate_positions,
+        candidate_mask,
+        query_positions,
+    ):
+        from transformers.masking_utils import (
+            create_causal_mask,
+            create_recurrent_attention_mask,
+        )
+
+        if (
+            self.training
+            or input_ids.ndim != 2
+            or input_ids.shape != attention_mask.shape
+        ):
+            raise ValueError("Expected eval [B,L] token inputs")
+        hidden = self.backbone.embed_tokens(input_ids)
+        batch, tokens = input_ids.shape
+        positions = (
+            torch.arange(tokens, device=hidden.device)
+            .view(1, 1, -1)
+            .expand(4, batch, -1)
+        )
+        text_positions = positions[0]
+        position_embeddings = self.backbone.rotary_emb(hidden, positions[1:])
+        arguments = dict(
+            config=self.backbone.config,
+            inputs_embeds=hidden,
+            attention_mask=attention_mask,
+            past_key_values=None,
+            position_ids=text_positions,
+        )
+        masks = dict(
+            full_attention=create_causal_mask(**arguments),
+            linear_attention=create_recurrent_attention_mask(**arguments),
+        )
+        trajectory = hidden.unsqueeze(0).expand(self.steps, *hidden.shape)
+        counts = {}
+        for i, layer in enumerate(self.backbone.layers):
+            outputs = []
+            for value in trajectory:
+                outputs.append(
+                    layer(
+                        value,
+                        position_embeddings=position_embeddings,
+                        attention_mask=masks[self.backbone.config.layer_types[i]],
+                        position_ids=text_positions,
+                        past_key_values=None,
+                        use_cache=False,
+                    )
+                )
+            trajectory = torch.stack(outputs)
+            layer.mlp.reset()
+            if hasattr(layer, "self_attn"):
+                counts.update(
+                    {
+                        f"{i}/{role}": layer.self_attn.calls
+                        for role in ("query", "value")
+                    }
+                )
+                layer.self_attn.reset()
+            else:
+                layer.linear_attn.reset()
+        batches = torch.arange(batch, device=hidden.device)
+        scores = None
+        for value in trajectory:
+            normalized = self.backbone.norm(value)
+            scores = self.head(
+                normalized[batches[:, None], candidate_positions],
+                normalized[batches, query_positions],
+            )
+        self.last_event_counts = dict(counts, head=self.head.calls)
+        return scores.float().masked_fill(~candidate_mask, -float("inf"))
 
 
 class Decision1SNNRecipe(ModuleConversionRecipe):

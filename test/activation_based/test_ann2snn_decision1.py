@@ -21,18 +21,43 @@ class PulseAccumulator(nn.Module):
         return self.current
 
 
+class Layer(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.mlp = PulseAccumulator()
+        self.linear_attn = PulseAccumulator()
+
+    def forward(self, hidden, **kwargs):
+        return self.mlp(self.linear_attn(hidden))
+
+
 class Backbone(nn.Module):
     def __init__(self):
         super().__init__()
-        layer = nn.Module()
-        layer.mlp = PulseAccumulator()
-        layer.linear_attn = PulseAccumulator()
-        self.layers = nn.ModuleList([layer])
+        from transformers import Qwen3_5TextConfig
+
+        self.config = Qwen3_5TextConfig(
+            hidden_size=1,
+            num_hidden_layers=1,
+            num_attention_heads=1,
+            num_key_value_heads=1,
+            head_dim=1,
+            layer_types=["linear_attention"],
+        )
+        self.config._attn_implementation = "sdpa"
+        self.embed_tokens = nn.Embedding(10, 1)
+        with torch.no_grad():
+            self.embed_tokens.weight.copy_(torch.arange(10).float()[:, None])
+        self.layers = nn.ModuleList([Layer()])
+        self.norm = nn.Identity()
+
+    def rotary_emb(self, hidden, positions):
+        return ()
 
     def forward(self, input_ids, attention_mask, use_cache):
-        x = input_ids.float()[..., None]
-        (layer,) = self.layers
-        return SimpleNamespace(last_hidden_state=layer.mlp(layer.linear_attn(x)))
+        return SimpleNamespace(
+            last_hidden_state=self.layers[0](self.embed_tokens(input_ids))
+        )
 
 
 class Head(nn.Module):
