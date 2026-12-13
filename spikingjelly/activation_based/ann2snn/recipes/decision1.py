@@ -298,6 +298,7 @@ class Decision1SNNModel(nn.Module):
             [self.single_step_forward(*values) for values in zip(*inputs, strict=True)]
         )
 
+    @torch.no_grad()
     def forward(
         self,
         input_ids: torch.Tensor,

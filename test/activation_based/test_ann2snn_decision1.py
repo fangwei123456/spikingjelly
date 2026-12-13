@@ -111,3 +111,9 @@ def test_exceptional_request_resets_state_before_another_request():
     torch.testing.assert_close(
         model(*inputs()), torch.tensor([[2.0, 3.0]]), atol=0, rtol=0
     )
+
+
+def test_complete_request_is_inference_only_even_for_unfrozen_source_parameters():
+    model = Decision1SNNModel(Backbone(), Head(), steps=3)
+    assert model.backbone.embed_tokens.weight.requires_grad
+    assert not model(*inputs()).requires_grad
