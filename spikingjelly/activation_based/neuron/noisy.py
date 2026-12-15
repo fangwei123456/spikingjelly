@@ -269,7 +269,8 @@ class NoisyBaseNode(nn.Module, base.MultiStepModule):
             self.v = (1.0 - spike) * self.v + spike * self.v_reset
 
     def init_tensor(self, data: torch.Tensor):
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
 
     def _after_spike(self, t: int, spike: torch.Tensor):
         return None
@@ -371,7 +372,8 @@ class NoisyCUBALIFNode(NoisyBaseNode):
 
     def init_tensor(self, data: torch.Tensor):
         self.c = torch.full_like(data, fill_value=0.0)
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
 
 
 class NoisyILCBaseNode(NoisyBaseNode):
@@ -446,7 +448,8 @@ class NoisyILCCUBALIFNode(NoisyILCBaseNode):
 
     def init_tensor(self, data: torch.Tensor):
         self.c = torch.full_like(data, fill_value=0.0)
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
 
 
 class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):

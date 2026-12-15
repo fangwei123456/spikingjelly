@@ -11,6 +11,11 @@ from spikingjelly.activation_based.functional.misc import (
 )
 from spikingjelly.activation_based.layer.container import StepModeContainer
 from spikingjelly.activation_based.layer.dropout import Dropout
+from spikingjelly.activation_based.neuron.inter_layer_connection import (
+    ILCCUBALIFNode,
+    ILCIFNode,
+    ILCLIFNode,
+)
 from spikingjelly.activation_based.neuron.lif_variants import (
     CUBALIFNode,
     GatedLIFNode,
@@ -66,6 +71,65 @@ def test_ilc_recurrence_does_not_modify_input_sequence():
 
     torch.testing.assert_close(node(x), torch.ones_like(x))
     assert torch.equal(x, original)
+
+
+@pytest.mark.parametrize("node_type", [ILCIFNode, ILCLIFNode, ILCCUBALIFNode])
+def test_ilc_node_recurrence_does_not_modify_input_sequence(node_type):
+    node = node_type(act_dim=1, dec_pop_dim=1, v_threshold=0.5)
+    with torch.no_grad():
+        node.conn.weight.fill_(2.0)
+        node.conn.bias.zero_()
+    x = torch.tensor([[[1.0]], [[0.0]]])
+    original = x.clone()
+
+    torch.testing.assert_close(node(x), torch.ones_like(x))
+    assert torch.equal(x, original)
+    torch.testing.assert_close(node(x), torch.ones_like(x))
+
+
+@pytest.mark.parametrize("node_type", [ILCIFNode, ILCLIFNode, ILCCUBALIFNode])
+def test_ilc_node_accepts_a_differentiable_leaf_input(node_type):
+    node = node_type(act_dim=2, dec_pop_dim=3)
+    x = torch.rand(4, 5, 6, requires_grad=True)
+
+    expected = node(x.detach().clone())
+    actual = node(x)
+    actual.sum().backward()
+
+    torch.testing.assert_close(actual, expected)
+    assert x.grad is not None
+    assert torch.isfinite(x.grad).all()
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        lambda v_reset: ILCIFNode(2, 3, v_reset=v_reset),
+        lambda v_reset: ILCLIFNode(2, 3, v_reset=v_reset),
+        lambda v_reset: ILCCUBALIFNode(2, 3, v_reset=v_reset),
+        lambda v_reset: NoisyCUBALIFNode(
+            num_node=6, is_training=False, T=4, v_reset=v_reset
+        ),
+        lambda v_reset: NoisyILCCUBALIFNode(
+            2, 3, is_training=False, T=4, v_reset=v_reset
+        ),
+    ],
+    ids=["ILCIF", "ILCLIF", "ILCCUBALIF", "NoisyCUBALIF", "NoisyILCCUBALIF"],
+)
+def test_ilc_and_noisy_soft_reset_starts_from_zero_potential(factory):
+    hard, soft = factory(0.0), factory(None)
+    soft.load_state_dict(hard.state_dict())
+    for node in (hard, soft):
+        if hasattr(node, "conn"):
+            with torch.no_grad():
+                node.conn.weight.zero_()
+                node.conn.bias.zero_()
+    # Below threshold at every step, so soft and hard reset must agree.
+    x = 0.05 * torch.rand(4, 5, 6)
+
+    torch.testing.assert_close(soft(x), torch.zeros_like(x))
+    torch.testing.assert_close(hard(x), torch.zeros_like(x))
+    torch.testing.assert_close(soft.v, hard.v)
 
 
 def test_nonspiking_max_abs_decode_selects_the_largest_magnitude_membrane():
