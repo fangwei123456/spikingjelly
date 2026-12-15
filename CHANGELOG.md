@@ -37,6 +37,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `spiking_lstm_text` normalizes each confusion-matrix row and saves figures before showing them.
 - `cifar10_r11_enabling_spikebased_backpropagation` samples Poisson input at every time-step, supports `-T 1`, and `--pretrained` loads both the authors' checkpoint and its own saved best model.
 
+#### spikingjelly.activation_based.ann2snn
+
+- `RateCodingRecipe` and `LocalThresholdBalancingRecipe` with `fuse_flag=True` skip Conv-BatchNorm fusion for convolution modules called more than once, which changed the outputs of the other calls.
+
 ## 2.1.0 - 2026-11-26
 
 ### Neuron interfaces
