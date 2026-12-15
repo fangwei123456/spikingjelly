@@ -883,7 +883,7 @@ class newFeature(nn.Module):
             if "bn" in name or "downsample.1" in name:
                 bn_params.append(param)
             else:
-                bn_params.append(param)
+                non_bn_params.append(param)
         return bn_params, non_bn_params
 
 

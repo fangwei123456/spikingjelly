@@ -95,7 +95,8 @@ class OTTTSpikingVGG(nn.Module):
         :type kwargs: dict
         """
         super().__init__()
-        self.fc_hw = kwargs.get("fc_hw", 1)
+        # fc_hw sizes the classifier only; keep it out of the neuron kwargs.
+        self.fc_hw = kwargs.pop("fc_hw", 1)
         if weight_standardization:
             ws_scale = 2.74
         else:

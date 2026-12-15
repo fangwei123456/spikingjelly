@@ -49,6 +49,12 @@ spikingjelly.activation_based.examples
 - ``spiking_lstm_text`` normalizes each confusion-matrix row and saves figures before showing them.
 - ``cifar10_r11_enabling_spikebased_backpropagation`` samples Poisson input at every time-step, supports ``-T 1``, and ``--pretrained`` loads both the authors' checkpoint and its own saved best model.
 
+spikingjelly.activation_based.model
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- OTTT VGG models accept ``fc_hw`` instead of passing it to the neuron constructor and raising ``TypeError``.
+- SpikeDHS ``newFeature.get_params`` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
+
 2.1.0 - 2026-11-26
 ------------------
 
