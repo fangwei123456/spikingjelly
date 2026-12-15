@@ -416,13 +416,15 @@ class HookProfiler(BaseProfiler):
         :param log_path: path to the log text file
         :type log_path: str
         """
+        # Set first: `__del__` calls `close()` even if the checks below raise.
+        self.hooks = []
         super().__init__(models)
 
         if model_names is None:
-            model_names = tuple([f"net{i}" for i in range(len(models))])
+            model_names = tuple([f"net{i}" for i in range(len(self.models))])
         if not isinstance(model_names, (tuple, list)):
             raise ValueError("model_names should be a tuple of strings")
-        if len(model_names) != len(models):
+        if len(model_names) != len(self.models):
             raise ValueError("model_names should have the same length as models")
         self.model_names = model_names
 
@@ -434,7 +436,7 @@ class HookProfiler(BaseProfiler):
             raise ValueError("search_mode should have the same length as models")
         self.search_mode = search_mode
 
-        if isinstance(instances, nn.Module):
+        if isinstance(instances, type):
             instances = (instances,)
         elif not isinstance(instances, tuple):
             instances = tuple(instances)
@@ -444,7 +446,6 @@ class HookProfiler(BaseProfiler):
         if self.log_path.exists():
             os.remove(self.log_path)
 
-        self.hooks = []
         self.module_obj = {}  # mapping from module name to the module itself
 
     def __enter__(self):
@@ -459,6 +460,20 @@ class HookProfiler(BaseProfiler):
 
     def close(self):
         self._remove_hooks()
+
+    def _check_timed_calls(self):
+        # Time profilers drop the first `warmup` calls of each module.
+        short = [
+            f"{name} ({len(times)} calls)"
+            for name, times in self.result.items()
+            if len(times) <= self.warmup
+        ]
+        if short:
+            raise ValueError(
+                f"No timed call left after warmup={self.warmup} for: "
+                + ", ".join(short)
+                + ". Run more iterations or lower `warmup`."
+            )
 
     def _selected_modules(self):
         for model, model_name, mode in zip(
@@ -983,6 +998,7 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
 
         :return: 时间统计结果
         :rtype: list
+        :raises ValueError: 某个模块的调用次数不超过 ``warmup`` 时抛出
 
         ----
 
@@ -997,7 +1013,10 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
 
         :return: time statistics
         :rtype: list
+        :raises ValueError: Raised when a module was called at most ``warmup``
+            times
         """
+        self._check_timed_calls()
         table = []
         for name in self.result.keys():
             forward_time = self.result[name][self.warmup :]
@@ -1183,6 +1202,7 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
 
         :return: 时间统计结果
         :rtype: list
+        :raises ValueError: 某个模块的调用次数不超过 ``warmup`` 时抛出
 
         ----
 
@@ -1197,7 +1217,10 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
 
         :return: time statistics
         :rtype: list
+        :raises ValueError: Raised when a module was called at most ``warmup``
+            times
         """
+        self._check_timed_calls()
         table = []
         for name in self.result.keys():
             bp_times = self.result[name][self.warmup :]

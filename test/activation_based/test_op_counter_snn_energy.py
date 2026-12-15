@@ -1,8 +1,10 @@
+import warnings
+
 import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import neuron, op_counter
+from spikingjelly.activation_based import functional, layer, neuron, op_counter
 
 
 def test_lemaire_energy_report_uses_single_authoritative_total():
@@ -444,3 +446,40 @@ def test_training_related_legacy_arguments_are_rejected():
             loss_fn=loss_fn,
             optimizer=optimizer,
         )
+
+
+@pytest.mark.parametrize(
+    "stateless",
+    [layer.Flatten(), nn.Flatten(), nn.Identity(), nn.Dropout(0.5), layer.Dropout(0.5)],
+    ids=lambda module: (
+        type(module).__module__.split(".")[0] + "." + type(module).__name__
+    ),
+)
+def test_lemaire_strict_accepts_modules_without_arithmetic(stateless):
+    model = nn.Sequential(
+        layer.Conv2d(1, 2, 3, bias=False),
+        neuron.IFNode(),
+        stateless,
+        layer.Flatten(),
+        layer.Linear(2 * 4 * 4, 3, bias=False),
+        neuron.IFNode(),
+    ).eval()
+    reference = nn.Sequential(*[m for m in model if m is not stateless]).eval()
+    x = (torch.rand(1, 1, 6, 6) > 0.5).float()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        report = op_counter.estimate_lemaire_energy(model, x)
+    functional.reset_net(model)
+    expected = op_counter.estimate_lemaire_energy(reference, x)
+
+    assert report.total_pj == expected.total_pj
+    assert report.breakdown_pj == expected.breakdown_pj
+    assert report.warnings == []
+
+
+def test_lemaire_strict_still_rejects_dropout_in_training_mode():
+    model = nn.Sequential(nn.Linear(4, 3), neuron.IFNode(), nn.Dropout(0.5)).train()
+
+    with pytest.raises(ValueError, match="Dropout"):
+        op_counter.estimate_lemaire_energy(model, torch.ones(1, 4))

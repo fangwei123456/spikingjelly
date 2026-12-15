@@ -20,6 +20,14 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.profiler
+
+- Hook-based profilers accept a single model or module class, report modules called no more than `warmup` times instead of dividing by zero, and no longer print an `AttributeError` after a failed constructor.
+
+#### spikingjelly.activation_based.op_counter
+
+- Lemaire energy estimation accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
+
 #### spikingjelly.activation_based.neuron
 
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate `tau`, thresholds and the surrogate `alpha` like CUDA, and explicit `neuron_storage` training rejects a non-positive `alpha`.

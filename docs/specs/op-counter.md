@@ -42,4 +42,6 @@ do the same.
 ## Known limitations
 
 - Lemaire and SpikeSim estimate forward inference only, and SpikeSim covers `Conv2d`.
+- Lemaire treats `Flatten`, `Unflatten`, `Identity` and eval-mode dropout as zero cost;
+  in strict mode any other leaf outside the paper scope raises.
 - NeuroMC fails on unsupported runtime operations and returns no partial result.
