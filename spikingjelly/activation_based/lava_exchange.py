@@ -558,8 +558,14 @@ class CubaLIFNode(neuron.BaseNode):
         x = inputs[0][0] if step_mode == "m" else inputs[0]
         materialized = []
         for state in states[-2:]:
-            if not isinstance(state, torch.Tensor) or state.shape != x.shape:
+            if not isinstance(state, torch.Tensor):
                 state = torch.zeros_like(x)
+            elif state.shape != x.shape:
+                raise ValueError(
+                    f"{type(self).__name__} state shape {tuple(state.shape)} does not "
+                    f"match input {tuple(x.shape)}; call reset_net(node) before "
+                    "changing input shape, or supply matching explicit states."
+                )
             elif state.dtype != x.dtype or state.device != x.device:
                 state = state.to(dtype=x.dtype, device=x.device)
             materialized.append(state)
