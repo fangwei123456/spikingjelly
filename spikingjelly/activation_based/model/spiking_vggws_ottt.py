@@ -66,7 +66,8 @@ class OTTTSpikingVGG(nn.Module):
         :type light_classifier: bool
         :param drop_rate: Dropout 比率
         :type drop_rate: float
-        :param kwargs: 传递给父类的额外参数
+        :param kwargs: 传给 ``spiking_neuron`` 的关键字参数。其中 ``fc_hw`` （默认 ``1``）不会传给
+            神经元：它是轻量分类器自适应平均池化输出的高和宽，仅在 ``light_classifier=True`` 时生效
         :type kwargs: dict
 
         ----
@@ -91,7 +92,10 @@ class OTTTSpikingVGG(nn.Module):
         :type light_classifier: bool
         :param drop_rate: Dropout rate
         :type drop_rate: float
-        :param kwargs: Extra arguments for the parent class
+        :param kwargs: Keyword arguments for ``spiking_neuron``. ``fc_hw`` (default ``1``)
+            is not passed to the neurons: it sets the output height and width of the
+            adaptive average pooling in the lightweight classifier, and only has an
+            effect when ``light_classifier=True``
         :type kwargs: dict
         """
         super().__init__()
@@ -252,7 +256,8 @@ def ottt_spiking_vggws(spiking_neuron: callable = neuron.OTTTLIFNode, **kwargs):
 
     :param spiking_neuron: 脉冲神经元层
     :type spiking_neuron: callable
-    :param kwargs: 传给 ``spiking_neuron`` 的关键字参数
+    :param kwargs: 传给 ``spiking_neuron`` 的关键字参数。其中 ``fc_hw`` （默认 ``1``）仅用于分类器：
+        池化输出为 ``fc_hw × fc_hw``，最后的线性层有 ``512 * fc_hw**2`` 个输入特征
     :type kwargs: dict
     :return: Spiking VGG（带权重标准化），用于 OTTT 训练
     :rtype: torch.nn.Module
@@ -267,7 +272,9 @@ def ottt_spiking_vggws(spiking_neuron: callable = neuron.OTTTLIFNode, **kwargs):
 
     :param spiking_neuron: Spiking neuron layer
     :type spiking_neuron: callable
-    :param kwargs: Keyword arguments for ``spiking_neuron``
+    :param kwargs: Keyword arguments for ``spiking_neuron``. ``fc_hw`` (default ``1``)
+        is used by the classifier only: features are pooled to ``fc_hw × fc_hw`` and
+        the final linear layer has ``512 * fc_hw**2`` input features
     :type kwargs: dict
     :return: Weight-standardized Spiking VGG for OTTT
     :rtype: torch.nn.Module
