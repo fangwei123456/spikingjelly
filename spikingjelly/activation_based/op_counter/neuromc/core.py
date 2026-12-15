@@ -885,7 +885,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         loop_dims = self._make_loop_dims(
             batch_size=b,
             time_steps=t,
-            channels_in=int(module.in_channels),
+            # Per-group reduction size, as in NeuroMC's reference conv parser.
+            channels_in=int(module.in_channels) // int(module.groups),
             channels_out=int(module.out_channels),
             oy=int(spatial[0]),
             ox=int(spatial[1]),
@@ -1046,7 +1047,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         base_loop = self._make_loop_dims(
             batch_size=batch,
             time_steps=t,
-            channels_in=int(module.in_channels),
+            # Per-group reduction size, as in NeuroMC's reference conv parser.
+            channels_in=int(module.in_channels) // int(module.groups),
             channels_out=int(module.out_channels),
             oy=int(spatial[0]),
             ox=int(spatial[1]),
@@ -1317,7 +1319,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                     kernel = (kernel[0], 1)
                 loop_dims = self._make_loop_dims(
                     batch_size=int(x.shape[0]),
-                    channels_in=int(x.shape[1]),
+                    # args[8] is `groups`; count the per-group reduction size.
+                    channels_in=int(x.shape[1]) // int(event.args[8]),
                     channels_out=int(out.shape[1]),
                     oy=int(spatial[0]),
                     ox=int(spatial[1]),
