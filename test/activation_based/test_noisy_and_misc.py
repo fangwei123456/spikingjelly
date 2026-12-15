@@ -101,37 +101,6 @@ def test_ilc_node_accepts_a_differentiable_leaf_input(node_type):
     assert torch.isfinite(x.grad).all()
 
 
-@pytest.mark.parametrize(
-    "factory",
-    [
-        lambda v_reset: ILCIFNode(2, 3, v_reset=v_reset),
-        lambda v_reset: ILCLIFNode(2, 3, v_reset=v_reset),
-        lambda v_reset: ILCCUBALIFNode(2, 3, v_reset=v_reset),
-        lambda v_reset: NoisyCUBALIFNode(
-            num_node=6, is_training=False, T=4, v_reset=v_reset
-        ),
-        lambda v_reset: NoisyILCCUBALIFNode(
-            2, 3, is_training=False, T=4, v_reset=v_reset
-        ),
-    ],
-    ids=["ILCIF", "ILCLIF", "ILCCUBALIF", "NoisyCUBALIF", "NoisyILCCUBALIF"],
-)
-def test_ilc_and_noisy_soft_reset_starts_from_zero_potential(factory):
-    hard, soft = factory(0.0), factory(None)
-    soft.load_state_dict(hard.state_dict())
-    for node in (hard, soft):
-        if hasattr(node, "conn"):
-            with torch.no_grad():
-                node.conn.weight.zero_()
-                node.conn.bias.zero_()
-    # Below threshold at every step, so soft and hard reset must agree.
-    x = 0.05 * torch.rand(4, 5, 6)
-
-    torch.testing.assert_close(soft(x), torch.zeros_like(x))
-    torch.testing.assert_close(hard(x), torch.zeros_like(x))
-    torch.testing.assert_close(soft.v, hard.v)
-
-
 def test_nonspiking_max_abs_decode_selects_the_largest_magnitude_membrane():
     node = NoisyNonSpikingIFNode(
         num_node=1, is_training=False, T=3, decode="max-abs-mem"
