@@ -33,10 +33,25 @@ Fixes
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``ActivationAwareIFNode``, ``STBIFNode``, ``layer.SynapseFilter``, ``lava_exchange.CubaLIFNode`` and the STA spike encoder of ``ann2snn`` raise ``ValueError`` when the input shape changes without a reset, like ``BaseNode``, instead of silently discarding their state.
+- ``ActivationAwareIFNode`` and ``STBIFNode`` raise ``ValueError`` when the input shape changes without a reset, like ``BaseNode``, instead of silently discarding their state.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate ``tau``, thresholds and the surrogate ``alpha`` like CUDA, and explicit ``neuron_storage`` training rejects a non-positive ``alpha``.
 - CUDA ``FlexSN`` modules can be first called under ``torch.compile`` instead of failing on fake tensors; with Torch 2.11 and later this includes ``fullgraph=True``.
 - CUDA ``FlexSN`` Triton kernels round halves to even like ``torch.round``, and cores with infinite or NaN constants compile instead of failing with ``NameError``.
+
+spikingjelly.activation_based.layer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``SynapseFilter`` raises ``ValueError`` when the input shape changes without a reset, like ``BaseNode``, instead of silently discarding its state.
+
+spikingjelly.activation_based.lava_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``CubaLIFNode`` raises ``ValueError`` when the input shape changes without a reset, like ``BaseNode``, instead of silently discarding its state.
+
+spikingjelly.activation_based.ann2snn
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- The STA spike encoder raises ``ValueError`` when the input shape changes without a reset, like ``BaseNode``, instead of silently discarding its state.
 
 spikingjelly.activation_based.examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

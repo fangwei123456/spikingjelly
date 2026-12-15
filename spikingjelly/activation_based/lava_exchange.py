@@ -350,6 +350,8 @@ class CubaLIFNode(neuron.BaseNode):
         :type surrogate_function: Callable
         :param norm: 量化归一化层，可选。若提供，则在每个时间步前对输入进行量化
         :type norm: BatchNorm2d, optional
+        :raises ValueError: 前向传播时，若已保存的电流或电压形状与单个时间步的输入形状不匹配则抛出，
+            不会静默丢弃状态；改变输入形状前须调用 ``reset()``。
 
         .. math::
             I[t] = (1 - \\alpha_{I})I[t-1] + X[t]
@@ -389,6 +391,9 @@ class CubaLIFNode(neuron.BaseNode):
             memory consumption. Default to ``False`` . Unlike ``store_v_seq``, ``store_i_seq`` only records in
             ``step_mode = 'm'``; ``self.i_seq`` is not accumulated in ``step_mode = 's'``.
         :type store_i_seq: bool
+        :raises ValueError: During the forward pass, if the stored current or voltage does not match the shape of
+            one input time-step, instead of silently discarding the state; call ``reset()`` before changing the
+            input shape.
 
         .. math::
             I[t] = (1 - \alpha_{I})I[t-1] + X[t]
