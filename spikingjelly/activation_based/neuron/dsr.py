@@ -109,7 +109,8 @@ class DSRIFNode(base.MemoryModule):
 
     def extra_repr(self):
         return (
-            f", T={self.T}"
+            super().extra_repr()
+            + f", T={self.T}"
             + f", init_vth={self.v_threshold}"
             + f", alpha={self.alpha}"
             + f", vth_bound={self.v_threshold_lower_bound}"
@@ -294,7 +295,8 @@ class DSRLIFNode(base.MemoryModule):
 
     def extra_repr(self):
         return (
-            f", T={self.T}"
+            super().extra_repr()
+            + f", T={self.T}"
             + f", init_vth={self.v_threshold}"
             + f", tau={self.tau}"
             + f", dt={self.delta_t}"

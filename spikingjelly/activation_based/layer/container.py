@@ -490,4 +490,4 @@ class LinearRecurrentContainer(base.MemoryModule):
         return (y,), (y,)
 
     def extra_repr(self) -> str:
-        return f", step_mode={self.step_mode}"
+        return f"step_mode={self.step_mode}"

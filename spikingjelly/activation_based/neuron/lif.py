@@ -15,7 +15,7 @@ class SimpleLIFNode(SimpleBaseNode):
         tau: float,
         decay_input: bool,
         v_threshold: float = 1.0,
-        v_reset: float = 0.0,
+        v_reset: Optional[float] = 0.0,
         surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
         detach_reset: bool = False,
         step_mode="s",
@@ -46,8 +46,8 @@ class SimpleLIFNode(SimpleBaseNode):
         :type decay_input: bool
         :param v_threshold: 神经元的阈值电压（详见父类）
         :type v_threshold: float
-        :param v_reset: 神经元的重置电压（详见父类）
-        :type v_reset: float
+        :param v_reset: 神经元的重置电压；为 ``None`` 时使用软重置，充电时膜电位向 0 衰减（详见父类）
+        :type v_reset: Optional[float]
         :param surrogate_function: 替代梯度函数（详见父类）
         :type surrogate_function: surrogate.SurrogateFunctionBase
         :param detach_reset: 是否将 reset 过程的计算图分离
@@ -61,8 +61,9 @@ class SimpleLIFNode(SimpleBaseNode):
         :type decay_input: bool
         :param v_threshold: Threshold voltage of the neuron (see parent)
         :type v_threshold: float
-        :param v_reset: Reset voltage of the neuron (see parent)
-        :type v_reset: float
+        :param v_reset: Reset voltage of the neuron; ``None`` selects soft reset
+            and the charge decays toward 0 (see parent)
+        :type v_reset: Optional[float]
         :param surrogate_function: Surrogate gradient function (see parent)
         :type surrogate_function: surrogate.SurrogateFunctionBase
         :param detach_reset: Whether to detach reset graph in backward
@@ -88,10 +89,12 @@ class SimpleLIFNode(SimpleBaseNode):
             .. math::
                 H[t] = V[t-1] - \\frac{1}{\\tau}(V[t-1] - V_{reset}) + X[t]
         """
+        # Soft reset (v_reset=None) decays toward 0, as in LIFNode.
+        v_reset = 0.0 if self.v_reset is None else self.v_reset
         if self.decay_input:
-            self.v = self.v + (self.v_reset - self.v + x) / self.tau
+            self.v = self.v + (v_reset - self.v + x) / self.tau
         else:
-            self.v = self.v + (self.v_reset - self.v) / self.tau + x
+            self.v = self.v + (v_reset - self.v) / self.tau + x
 
 
 class LIFNode(BaseNode):
