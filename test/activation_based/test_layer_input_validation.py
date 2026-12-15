@@ -21,12 +21,23 @@ def test_voting_layer_averages_each_group():
     torch.testing.assert_close(voting(x), torch.tensor([[2.0, 0.5]]))
 
 
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_voting_layer_supports_fx_tracing(step_mode):
+    voting = layer.VotingLayer(voting_size=10, step_mode=step_mode)
+    x = torch.rand(2, 20) if step_mode == "s" else torch.rand(3, 2, 20)
+
+    traced = torch.fx.symbolic_trace(voting)
+
+    torch.testing.assert_close(traced(x), voting(x))
+
+
+@pytest.mark.parametrize("shape", [(2, 3, 4), (2, 3)])
 @pytest.mark.parametrize("invariant", [False, True])
-def test_drop_connect_linear_training_rejects_non_2d_input(invariant):
+def test_drop_connect_linear_training_rejects_invalid_input_shape(invariant, shape):
     module = layer.DropConnectLinear(4, 5, invariant=invariant).train()
 
-    with pytest.raises(ValueError, match=r"\[B, in_features\]"):
-        module(torch.rand(2, 3, 4))
+    with pytest.raises(ValueError, match=r"\[B, in_features=4\]"):
+        module(torch.rand(shape))
 
 
 STATEFUL_MULTI_STEP = {
@@ -61,6 +72,13 @@ def test_multi_step_functional_forward_rejects_empty_sequence(name):
         module.functional_forward(
             (torch.rand(0, 2, 3),), tuple(module._memories.values())
         )
+
+
+def test_activation_aware_direct_functional_forward_rejects_empty_sequence():
+    node = neuron.ActivationAwareIFNode(step_mode="m")
+
+    with pytest.raises(ValueError, match="expects a non-empty time dimension"):
+        node.multi_step_functional_forward((torch.rand(0, 2, 3),), (torch.zeros(2, 3),))
 
 
 @pytest.mark.parametrize(

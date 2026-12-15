@@ -4,7 +4,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch import Tensor
+from torch import Tensor, fx
 
 from .. import base, functional
 
@@ -279,7 +279,8 @@ class VotingLayer(nn.Module, base.StepModule):
         )
 
     def single_step_forward(self, x: torch.Tensor):
-        if x.shape[-1] % self.voting_size != 0:
+        # A traced shape has no concrete value to check, and branching on it fails.
+        if not isinstance(x, fx.Proxy) and x.shape[-1] % self.voting_size != 0:
             raise ValueError(
                 f"VotingLayer expects the last dimension ({x.shape[-1]}) to be a "
                 f"multiple of voting_size ({self.voting_size})."

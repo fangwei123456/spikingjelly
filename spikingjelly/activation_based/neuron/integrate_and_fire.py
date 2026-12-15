@@ -886,6 +886,7 @@ class ActivationAwareIFNode(base.MemoryModule):
         :raises ValueError: If the input shape, T, or channel-wise parameter
             length is invalid.
         """
+        base._check_time_steps(inputs, type(self).__name__)
         spikes, v, _ = self._sequence(inputs[0], states[0], False)
         return (spikes,), (v, *states[1:])
 

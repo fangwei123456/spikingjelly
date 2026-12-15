@@ -485,10 +485,10 @@ class DropConnectLinear(base.MemoryModule):
         input = inputs[0]
         if self.training:
             # Masks are sampled per batch element and applied with torch.bmm.
-            if input.dim() != 2:
+            if input.dim() != 2 or input.shape[1] != self.in_features:
                 raise ValueError(
                     "DropConnectLinear training expects input of shape "
-                    f"[B, in_features], got {tuple(input.shape)}."
+                    f"[B, in_features={self.in_features}], got {tuple(input.shape)}."
                 )
             batch_size = input.shape[0]
             if self.invariant:
