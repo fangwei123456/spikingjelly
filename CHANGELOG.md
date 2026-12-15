@@ -20,6 +20,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.lynxi_exchange
+
+- Lynxi IF and LIF replacements start from and leak toward a non-zero `v_reset` like the original neurons, and converted `BatchNorm2d` keeps `track_running_stats`.
+
 #### spikingjelly.activation_based.neuron
 
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate `tau`, thresholds and the surrogate `alpha` like CUDA, and explicit `neuron_storage` training rejects a non-positive `alpha`.

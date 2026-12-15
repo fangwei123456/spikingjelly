@@ -30,6 +30,11 @@ spikingjelly.activation_based.encoding
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.lynxi_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Lynxi IF and LIF replacements start from and leak toward a non-zero ``v_reset`` like the original neurons, and converted ``BatchNorm2d`` keeps ``track_running_stats``.
+
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
