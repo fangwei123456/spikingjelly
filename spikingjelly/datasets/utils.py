@@ -1246,7 +1246,7 @@ def create_sub_dataset(
                 source_file = os.path.join(e_root, e_file)
                 target_file = os.path.join(output_dir, os.path.basename(source_file))
                 if use_soft_link:
-                    os.symlink(source_file, target_file)
+                    _link_or_copy(Path(source_file), Path(target_file))
                 else:
                     shutil.copyfile(source_file, target_file)
             operation = "linked" if use_soft_link else "copied"
