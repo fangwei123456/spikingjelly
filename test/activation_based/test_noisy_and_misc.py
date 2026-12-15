@@ -141,6 +141,29 @@ def test_gated_lif_output_and_state_follow_the_input_dtype(dtype):
     assert node.v.dtype == dtype
 
 
+@pytest.mark.parametrize("steps", [2, 4])
+def test_gated_lif_rejects_a_sequence_length_different_from_t(steps):
+    node = GatedLIFNode(T=3, inplane=2)
+
+    with pytest.raises(ValueError, match=f"T=3.*{steps}"):
+        node(torch.rand(steps, 2, 2))
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        lambda: NoisyCUBALIFNode(num_node=3, is_training=False, T=4),
+        lambda: NoisyNonSpikingIFNode(num_node=3, is_training=False, T=4),
+    ],
+    ids=["NoisyCUBALIF", "NoisyNonSpikingIF"],
+)
+def test_noisy_nodes_reject_sequences_shorter_than_t(factory):
+    node = factory()
+
+    with pytest.raises(ValueError, match="T=4.*3"):
+        node(torch.randn(3, 2, 3))
+
+
 @pytest.mark.parametrize("spatial_shape", [(), (5,)])
 @pytest.mark.parametrize("channel_wise", [False, True])
 def test_gated_lif_layout_matches_image_sequence_values_and_gradients(

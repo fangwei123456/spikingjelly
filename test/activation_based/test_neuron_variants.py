@@ -26,6 +26,23 @@ def test_dsr_neuron_backward_does_not_require_distributed(node_type, kwargs):
     assert torch.isfinite(node.v_threshold.grad)
 
 
+@pytest.mark.parametrize("steps", [2, 6])
+@pytest.mark.parametrize(
+    ("node_type", "kwargs"),
+    [
+        (DSRIFNode, {}),
+        (DSRLIFNode, {"tau": 2.0, "delta_t": 0.05}),
+    ],
+)
+def test_dsr_neuron_rejects_a_sequence_length_different_from_t(
+    node_type, kwargs, steps
+):
+    node = node_type(T=4, **kwargs)
+
+    with pytest.raises(ValueError, match=f"T=4.*{steps}"):
+        node(torch.randn(steps, 2, 3, requires_grad=True))
+
+
 @pytest.mark.parametrize(
     ("shape", "learnable_vth"),
     [((8, 4), False), ((8, 4, 3, 3), True)],

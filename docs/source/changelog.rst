@@ -30,9 +30,16 @@ spikingjelly.activation_based.encoding
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.layer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``BatchNormThroughTime1d/2d/3d`` raise ``ValueError`` naming ``T`` when more than ``T`` time-steps arrive without ``reset()``, instead of ``IndexError``.
+
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- ``DSRIFNode``, ``DSRLIFNode`` and ``GatedLIFNode`` raise ``ValueError`` for input sequences whose length differs from ``T``, instead of failing in backward, raising ``IndexError`` or truncating the output.
+- Noisy neurons raise ``ValueError`` for input sequences shorter than ``T`` instead of ``IndexError``.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate ``tau``, thresholds and the surrogate ``alpha`` like CUDA, and explicit ``neuron_storage`` training rejects a non-positive ``alpha``.
 - CUDA ``FlexSN`` modules can be first called under ``torch.compile`` instead of failing on fake tensors; with Torch 2.11 and later this includes ``fullgraph=True``.
 - CUDA ``FlexSN`` Triton kernels round halves to even like ``torch.round``, and cores with infinite or NaN constants compile instead of failing with ``NameError``.
