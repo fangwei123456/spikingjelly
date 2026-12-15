@@ -107,6 +107,9 @@ Transformer Engine、硬件或数值策略不可用时，准备过程直接报�
 的默认数值策略；需要固定数值策略时，再显式选择 ``delayed``、``current``、``block``
 或 ``mxfp8``。
 
+LayerNorm、Linear、``nn.GELU()``、Linear 被融合时，Transformer Engine 使用 GELU 的
+tanh 近似。在 FP8 量化之前，每个激活值与精确 GELU 最多相差约 4.7e-4。
+
 控制未转换算子的 dtype
 ~~~~~~~~~~~~~~~~~~~~~~~
 

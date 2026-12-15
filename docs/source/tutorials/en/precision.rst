@@ -117,6 +117,10 @@ unavailable; it does not switch to BF16. At least one module must be convertible
 ``delayed``, ``current``, ``block``, or ``mxfp8`` when the numerical recipe must
 be fixed explicitly.
 
+When LayerNorm, Linear, ``nn.GELU()``, and Linear are fused, Transformer Engine
+evaluates the tanh approximation of GELU. Each activation differs from the exact
+GELU by up to about 4.7e-4 before FP8 quantization.
+
 Controlling unconverted operations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

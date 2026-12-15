@@ -308,7 +308,10 @@ def checkpoint_module(
     叶 buffer 保持原对象并原地提交。
     ``chunks > 1`` 时，``chunked_args`` 指定的
     tensor 沿 ``time_dim`` 分块，tensor 输出沿同一维拼接，非 tensor 输出必须在各
-    分块中相同。输入的 device、dtype 和 backend 支持范围由被包装模块和压缩器决定。
+    分块中相同。每个分块单独前向，因此沿时间维归约的算子只看到一个分块：训练模式下，
+    多步 BatchNorm 按分块计算批统计量并逐块更新 running 统计量，结果与
+    ``chunks=1`` 不同；评估模式不受影响。
+    输入的 device、dtype 和 backend 支持范围由被包装模块和压缩器决定。
 
     :param module: 需要包装的模块。
     :type module: nn.Module
@@ -340,8 +343,11 @@ def checkpoint_module(
     their objects and are committed in-place. When ``chunks > 1``, tensors
     selected by ``chunked_args`` are split along
     ``time_dim``. Tensor outputs are concatenated along the same dimension, while
-    non-tensor outputs must be identical across chunks. Supported devices, dtypes,
-    and backends are determined by the wrapped module and compressor.
+    non-tensor outputs must be identical across chunks. Each chunk runs its own
+    forward pass, so operations that reduce over time see one chunk: in training, a
+    multi-step BatchNorm computes batch statistics and updates running statistics
+    per chunk, unlike ``chunks=1``; evaluation is unaffected. Supported devices,
+    dtypes, and backends are determined by the wrapped module and compressor.
 
     :param module: Module to wrap.
     :type module: nn.Module

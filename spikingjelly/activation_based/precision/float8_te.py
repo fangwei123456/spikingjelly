@@ -470,6 +470,12 @@ class Float8TransformerEnginePolicy(PrecisionPolicy):
         配置 Transformer Engine FP8 policy。未转换的 CUDA 算子使用
         ``fp8_fallback_dtype`` 指定的外层 autocast dtype。
 
+        ``nn.Sequential(LayerNorm, Linear, nn.GELU(), Linear)`` 会被替换为
+        Transformer Engine 的 ``LayerNormMLP(activation="gelu")``。只有精确的
+        ``nn.GELU()``（``approximate="none"``）会被匹配，而 Transformer Engine 的
+        ``gelu`` 是 tanh 近似，因此转换后每个激活值与原模型最多相差约 4.7e-4
+        （FP8 量化之前）。
+
         :param device_type: 设备类型，通常为 ``"cuda"``。
         :type device_type: str
         :param fp8_recipe: Transformer Engine FP8 recipe 名称。
@@ -487,6 +493,12 @@ class Float8TransformerEnginePolicy(PrecisionPolicy):
         Configure the Transformer Engine FP8 policy. CUDA operations not
         converted by Transformer Engine use the outer autocast dtype selected by
         ``fp8_fallback_dtype``.
+
+        ``nn.Sequential(LayerNorm, Linear, nn.GELU(), Linear)`` blocks are replaced
+        by Transformer Engine ``LayerNormMLP(activation="gelu")``. Only exact
+        ``nn.GELU()`` (``approximate="none"``) is matched, while Transformer
+        Engine's ``gelu`` is the tanh approximation, so each converted activation
+        differs from the original by up to about 4.7e-4 before FP8 quantization.
 
         :param device_type: Device type, normally ``"cuda"``.
         :type device_type: str
