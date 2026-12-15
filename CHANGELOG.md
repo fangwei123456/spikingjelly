@@ -40,6 +40,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.functional
 
 - `kernel_dot_product(kernel="gaussian")` accepts `x` and `y` with different numbers of rows, like the other kernels.
+- `kernel_dot_product(kernel="gaussian")` computes float32 distances in float64 on CPU and CUDA, so small distances between large inputs are no longer lost.
 
 #### spikingjelly.activation_based.lava_exchange
 

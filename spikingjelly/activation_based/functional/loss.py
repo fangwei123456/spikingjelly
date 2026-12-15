@@ -44,7 +44,8 @@ def kernel_dot_product(
     其他输入须满足原生矩阵乘法的 dtype 兼容要求。启用 autocast 时，
     可转换的浮点输入对使用 FP32 计算距离。这样可避免丢失单个脉冲差异或
     产生非有限相似度。autocast 下的核结果保留 FP32 精度；否则，FP16/BF16
-    结果转换回输入 dtype。未启用 autocast 时，FP32/FP64 计算方式不变。
+    结果转换回输入 dtype。在 CPU 和 CUDA 上，FP32 距离在内部以 FP64 计算，
+    避免输入数值很大而距离很小时的相消误差；FP64 输入的计算方式不变。
 
     :param x: shape=[N, M]的tensor，看作是N个M维向量
     :type x: torch.Tensor
@@ -85,8 +86,9 @@ def kernel_dot_product(
     With autocast enabled, eligible floating input pairs use FP32 distance
     arithmetic. This preserves single-spike differences and avoids nonfinite
     similarities. Under autocast, the kernel remains in FP32; otherwise,
-    FP16/BF16 results are cast back to the input dtype. FP32/FP64 arithmetic
-    without autocast is unchanged.
+    FP16/BF16 results are cast back to the input dtype. On CPU and CUDA, FP32
+    distances are computed internally in FP64, so small distances between large
+    inputs are not lost to cancellation; FP64 arithmetic is unchanged.
 
     :param x: Tensor of shape=[N, M]
     :type x: torch.Tensor
@@ -136,13 +138,25 @@ def kernel_dot_product(
             if autocast_inputs
             else nullcontext()
         ):
+            distance_dtype = x.dtype
+            # Float32 squared norms cancel when they are much larger than the
+            # distance; pairwise differences would need an [N, K, M] tensor.
+            use_float64 = x.dtype == y.dtype == torch.float32 and device_type in (
+                "cpu",
+                "cuda",
+            )
+            if use_float64:
+                x, y = x.double(), y.double()
             x2 = x.square().sum(dim=1)  # shape=[N]
             y2 = y.square().sum(dim=1)  # shape=[K]
             xy = x.mm(y.t())  # shape=[N, K]
             d_xy = x2.unsqueeze(1) + y2.unsqueeze(0) - 2 * xy
             # d_xy[i][j] is the squared Euclidean distance between x[i] and y[j].
-            result = torch.exp(-d_xy.clamp_min(0) / (2 * sigma * sigma))
-        if not autocast_inputs and x.dtype != x_dtype:
+            d_xy = d_xy.clamp_min(0)
+            if use_float64:
+                d_xy = d_xy.float()
+            result = torch.exp(-d_xy / (2 * sigma * sigma))
+        if not autocast_inputs and distance_dtype != x_dtype:
             return result.to(x_dtype)
         return result
     else:
