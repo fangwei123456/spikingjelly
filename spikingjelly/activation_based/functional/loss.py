@@ -45,7 +45,8 @@ def kernel_dot_product(
     可转换的浮点输入对使用 FP32 计算距离。这样可避免丢失单个脉冲差异或
     产生非有限相似度。autocast 下的核结果保留 FP32 精度；否则，FP16/BF16
     结果转换回输入 dtype。在 CPU 和 CUDA 上，FP32 距离在内部以 FP64 计算，
-    避免输入数值很大而距离很小时的相消误差；FP64 输入的计算方式不变。
+    以减小输入数值很大而距离很小时的相消误差；平方距离接近平方范数的
+    FP64 舍入误差时仍可能丢失。FP64 输入的计算方式不变。
 
     :param x: shape=[N, M]的tensor，看作是N个M维向量
     :type x: torch.Tensor
@@ -87,8 +88,9 @@ def kernel_dot_product(
     arithmetic. This preserves single-spike differences and avoids nonfinite
     similarities. Under autocast, the kernel remains in FP32; otherwise,
     FP16/BF16 results are cast back to the input dtype. On CPU and CUDA, FP32
-    distances are computed internally in FP64, so small distances between large
-    inputs are not lost to cancellation; FP64 arithmetic is unchanged.
+    distances are computed internally in FP64 to reduce cancellation when inputs
+    are large and close; squared distances near the FP64 rounding error of the
+    squared norms can still be lost. FP64 arithmetic is unchanged.
 
     :param x: Tensor of shape=[N, M]
     :type x: torch.Tensor
