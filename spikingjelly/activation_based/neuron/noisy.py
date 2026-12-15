@@ -269,6 +269,36 @@ class NoisyBaseNode(nn.Module, base.MultiStepModule):
             self.v = (1.0 - spike) * self.v + spike * self.v_reset
 
     def init_tensor(self, data: torch.Tensor):
+        r"""
+        **API Language** - :ref:`中文 <NoisyBaseNode.init_tensor-cn>` | :ref:`English <NoisyBaseNode.init_tensor-en>`
+
+        ----
+
+        .. _NoisyBaseNode.init_tensor-cn:
+
+        * **中文**
+
+        在每次 :meth:`forward` 开始时初始化状态，因此状态不会跨调用保留。膜电位 ``v`` 的形状、
+        数据类型和设备与 ``data`` 相同，所有元素为 ``v_reset``；软重置（``v_reset`` 为 ``None``）
+        时所有元素为 0。
+
+        :param data: 用于确定形状、数据类型和设备的参考张量
+        :type data: torch.Tensor
+
+        ----
+
+        .. _NoisyBaseNode.init_tensor-en:
+
+        * **English**
+
+        Initialize the state at the start of every :meth:`forward`, so no state is kept
+        between calls. The membrane potential ``v`` has the shape, dtype and device of
+        ``data`` and is filled with ``v_reset``, or with 0 under soft reset
+        (``v_reset`` is ``None``).
+
+        :param data: Reference tensor that determines shape, dtype and device
+        :type data: torch.Tensor
+        """
         v_init = 0.0 if self.v_reset is None else self.v_reset
         self.v = torch.full_like(data, fill_value=v_init)
 
@@ -371,6 +401,38 @@ class NoisyCUBALIFNode(NoisyBaseNode):
         self.v = self.v * self.v_decay + self.c
 
     def init_tensor(self, data: torch.Tensor):
+        r"""
+        **API Language** - :ref:`中文 <NoisyCUBALIFNode.init_tensor-cn>` | :ref:`English <NoisyCUBALIFNode.init_tensor-en>`
+
+        ----
+
+        .. _NoisyCUBALIFNode.init_tensor-cn:
+
+        * **中文**
+
+        在每次 :meth:`forward` 开始时初始化状态，因此状态不会跨调用保留。膜电位 ``v`` 的形状、
+        数据类型和设备与 ``data`` 相同，所有元素为 ``v_reset``；软重置（``v_reset`` 为 ``None``）
+        时所有元素为 0。
+        突触电流 ``c`` 初始化为全零。
+
+        :param data: 用于确定形状、数据类型和设备的参考张量
+        :type data: torch.Tensor
+
+        ----
+
+        .. _NoisyCUBALIFNode.init_tensor-en:
+
+        * **English**
+
+        Initialize the state at the start of every :meth:`forward`, so no state is kept
+        between calls. The membrane potential ``v`` has the shape, dtype and device of
+        ``data`` and is filled with ``v_reset``, or with 0 under soft reset
+        (``v_reset`` is ``None``).
+        The synaptic current ``c`` starts from 0.
+
+        :param data: Reference tensor that determines shape, dtype and device
+        :type data: torch.Tensor
+        """
         self.c = torch.full_like(data, fill_value=0.0)
         v_init = 0.0 if self.v_reset is None else self.v_reset
         self.v = torch.full_like(data, fill_value=v_init)
@@ -447,6 +509,38 @@ class NoisyILCCUBALIFNode(NoisyILCBaseNode):
         self.v = self.v * self.v_decay + self.c
 
     def init_tensor(self, data: torch.Tensor):
+        r"""
+        **API Language** - :ref:`中文 <NoisyILCCUBALIFNode.init_tensor-cn>` | :ref:`English <NoisyILCCUBALIFNode.init_tensor-en>`
+
+        ----
+
+        .. _NoisyILCCUBALIFNode.init_tensor-cn:
+
+        * **中文**
+
+        在每次 :meth:`forward` 开始时初始化状态，因此状态不会跨调用保留。膜电位 ``v`` 的形状、
+        数据类型和设备与 ``data`` 相同，所有元素为 ``v_reset``；软重置（``v_reset`` 为 ``None``）
+        时所有元素为 0。
+        突触电流 ``c`` 初始化为全零。
+
+        :param data: 用于确定形状、数据类型和设备的参考张量
+        :type data: torch.Tensor
+
+        ----
+
+        .. _NoisyILCCUBALIFNode.init_tensor-en:
+
+        * **English**
+
+        Initialize the state at the start of every :meth:`forward`, so no state is kept
+        between calls. The membrane potential ``v`` has the shape, dtype and device of
+        ``data`` and is filled with ``v_reset``, or with 0 under soft reset
+        (``v_reset`` is ``None``).
+        The synaptic current ``c`` starts from 0.
+
+        :param data: Reference tensor that determines shape, dtype and device
+        :type data: torch.Tensor
+        """
         self.c = torch.full_like(data, fill_value=0.0)
         v_init = 0.0 if self.v_reset is None else self.v_reset
         self.v = torch.full_like(data, fill_value=v_init)

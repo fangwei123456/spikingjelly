@@ -610,7 +610,8 @@ class ILCCUBALIFNode(ILCBaseNode):
 
         与基类的 :meth:`ILCBaseNode.init_tensor` 不同，此处还需要额外初始化
         突触电流 :attr:`self.c` 为全零张量。这是因为 CUBALIF 维护了独立的
-        电流状态，而不仅仅是膜电位。
+        电流状态，而不仅仅是膜电位。膜电位 :attr:`self.v` 的初始值与基类相同：
+        ``v_reset``，软重置（``v_reset`` 为 ``None``）时为 0。
 
         :param data: 用于确定形状的参考张量
         :type data: torch.Tensor
@@ -626,7 +627,8 @@ class ILCCUBALIFNode(ILCBaseNode):
         Unlike the base class :meth:`ILCBaseNode.init_tensor`, this also
         initializes the synaptic current :attr:`self.c` to zero, because
         CUBALIF maintains an independent current state in addition to the
-        membrane potential.
+        membrane potential. :attr:`self.v` starts as in the base class: from
+        ``v_reset``, or from 0 under soft reset (``v_reset`` is ``None``).
 
         :param data: Reference tensor used to determine shape
         :type data: torch.Tensor
