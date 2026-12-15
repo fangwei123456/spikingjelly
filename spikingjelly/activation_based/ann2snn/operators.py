@@ -2683,11 +2683,11 @@ class TDMultiheadAttention(TDModule):
         k = self._split_heads_single(self.k_proj.ann_forward(key))
         v = self._split_heads_single(self.v_proj.ann_forward(value))
         self._check_attention_leading_dims(q, k, v, "TDMultiheadAttention")
-        if is_causal and attn_mask is not None:
-            raise ValueError(
-                "TDMultiheadAttention does not allow attn_mask when "
-                "is_causal=True; use one masking mode at a time."
-            )
+        if is_causal:
+            # nn.MultiheadAttention with need_weights=False and no
+            # key_padding_mask treats is_causal as authoritative and drops
+            # attn_mask, which PyTorch itself requires alongside the hint.
+            attn_mask = None
         attn_mask = self._canonical_mha_attn_mask(attn_mask, q.shape[0])
         attn = F.scaled_dot_product_attention(
             q,
@@ -2720,11 +2720,11 @@ class TDMultiheadAttention(TDModule):
         k = self._split_heads_single(self.k_proj.single_step_forward(key))
         v = self._split_heads_single(self.v_proj.single_step_forward(value))
         self._check_attention_leading_dims(q, k, v, "TDMultiheadAttention")
-        if is_causal and attn_mask is not None:
-            raise ValueError(
-                "TDMultiheadAttention does not allow attn_mask when "
-                "is_causal=True; use one masking mode at a time."
-            )
+        if is_causal:
+            # nn.MultiheadAttention with need_weights=False and no
+            # key_padding_mask treats is_causal as authoritative and drops
+            # attn_mask, which PyTorch itself requires alongside the hint.
+            attn_mask = None
         attn_mask = self._canonical_mha_attn_mask(attn_mask, q.shape[0])
         accumulated, x_cum, y_cum = self._accumulate_inputs(
             (q, k, v), states[0], states[1]
@@ -2789,7 +2789,9 @@ class TDMultiheadAttention(TDModule):
             :class:`torch.nn.MultiheadAttention` 调用签名保留；由于当前不返回
             attention weights，必须为 ``True``。
         :type average_attn_weights: bool
-        :param is_causal: 是否应用 causal attention mask。
+        :param is_causal: 是否应用 causal attention mask。与
+            :class:`torch.nn.MultiheadAttention` 一致，同时传入 ``attn_mask``
+            时应用 causal mask 并忽略 ``attn_mask``。
         :type is_causal: bool
         :return: ``(attn_output_seq, None)``，其中 ``attn_output_seq`` 形状为
             ``[T, batch, target_len, embed_dim]``。
@@ -2835,7 +2837,9 @@ class TDMultiheadAttention(TDModule):
             :class:`torch.nn.MultiheadAttention` signature compatibility. It
             must be ``True`` because attention weights are not returned.
         :type average_attn_weights: bool
-        :param is_causal: Whether to apply causal masking.
+        :param is_causal: Whether to apply causal masking. As in
+            :class:`torch.nn.MultiheadAttention`, the causal mask is applied
+            and ``attn_mask`` is ignored when both are given.
         :type is_causal: bool
         :return: ``(attn_output_seq, None)`` where ``attn_output_seq`` has shape
             ``[T, batch, target_len, embed_dim]``.
@@ -2852,11 +2856,11 @@ class TDMultiheadAttention(TDModule):
         self._check_forward_options(
             key_padding_mask, need_weights, average_attn_weights
         )
-        if is_causal and attn_mask is not None:
-            raise ValueError(
-                "TDMultiheadAttention does not allow attn_mask when "
-                "is_causal=True; use one masking mode at a time."
-            )
+        if is_causal:
+            # nn.MultiheadAttention with need_weights=False and no
+            # key_padding_mask treats is_causal as authoritative and drops
+            # attn_mask, which PyTorch itself requires alongside the hint.
+            attn_mask = None
 
         q_seq = self._split_heads(self.q_proj.multi_step_forward(query_seq))
         k_seq = self._split_heads(self.k_proj.multi_step_forward(key_seq))

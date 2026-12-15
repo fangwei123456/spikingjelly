@@ -1937,6 +1937,21 @@ class TinyHeadClassifier(nn.Module):
         return self.head(self.body(self.norm(x))).mean(dim=1)
 
 
+class TinyANNCausalMHATransformerBlock(TinyANNMHATransformerBlock):
+    def forward(self, x: torch.Tensor, attn_mask: torch.Tensor) -> torch.Tensor:
+        norm = self.norm1(x)
+        attn, _ = self.attn(
+            norm,
+            norm,
+            norm,
+            attn_mask=attn_mask,
+            need_weights=False,
+            is_causal=True,
+        )
+        x = x + attn
+        return x + self.fc2(self.act(self.fc1(self.norm2(x))))
+
+
 class TinyMHAWeightsBlock(nn.Module):
     def __init__(self) -> None:
         super().__init__()
@@ -2883,6 +2898,26 @@ def test_sta_transformer_recipe_preserves_static_attention_mask_kwargs():
         atol=1e-5,
         rtol=1e-5,
     )
+
+
+@pytest.mark.parametrize(
+    "make_recipe",
+    [
+        lambda: TransformerTDEquivalentRecipe(time_steps=4),
+        lambda: STATransformerRecipe(time_steps=4, mode="equivalent"),
+    ],
+    ids=["td_equivalent", "sta_equivalent"],
+)
+def test_causal_mha_with_explicit_mask_runs_after_conversion(make_recipe):
+    torch.manual_seed(48)
+    model = TinyANNCausalMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16
+    ).eval()
+    converted = Converter(recipe=make_recipe()).convert(model)
+    x = torch.randn(2, 4, 8)
+    attn_mask = torch.triu(torch.full((4, 4), float("-inf")), diagonal=1)
+
+    _assert_converted_readout_matches_ann(converted, model, x, attn_mask=attn_mask)
 
 
 def test_sta_transformer_recipe_returns_attention_weight_deltas():
