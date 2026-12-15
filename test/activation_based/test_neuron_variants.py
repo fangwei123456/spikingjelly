@@ -26,7 +26,7 @@ def test_dsr_neuron_backward_does_not_require_distributed(node_type, kwargs):
     assert torch.isfinite(node.v_threshold.grad)
 
 
-@pytest.mark.parametrize("steps", [2, 6])
+@pytest.mark.parametrize("steps", [0, 2, 6])
 @pytest.mark.parametrize(
     ("node_type", "kwargs"),
     [

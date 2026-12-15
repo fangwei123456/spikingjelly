@@ -199,12 +199,21 @@ class GatedLIFNode(base.MemoryModule):
             + f", conduct={self.conduct}"
         )
 
+    def _check_sequence_length(self, x_seq: torch.Tensor) -> None:
+        if x_seq.shape[0] != self.T:
+            raise ValueError(
+                f"{type(self).__name__} expects T={self.T} time-steps, "
+                f"but the input has {x_seq.shape[0]}."
+            )
+
     def materialize_states(
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         step_mode: str,
     ) -> tuple[object, ...]:
+        # Runs before the forward pass, and indexing an empty sequence would fail first.
+        self._check_sequence_length(inputs[0])
         v = states[0]
         if not isinstance(v, torch.Tensor):
             v = torch.full_like(inputs[0][0], v)
@@ -217,11 +226,7 @@ class GatedLIFNode(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         x_seq = inputs[0]
-        if x_seq.shape[0] != self.T:
-            raise ValueError(
-                f"{type(self).__name__} expects T={self.T} time-steps, "
-                f"but the input has {x_seq.shape[0]}."
-            )
+        self._check_sequence_length(x_seq)
         v = states[0]
         # A time slice is [N, C, *], so only existing spatial axes need padding.
         parameter_shape = (1, -1) + (1,) * (x_seq.ndim - 3)
