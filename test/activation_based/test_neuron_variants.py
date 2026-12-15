@@ -60,6 +60,29 @@ def test_mpbn_threshold_reparameterization_preserves_eval_result(shape, learnabl
     assert torch.isfinite(x.grad).all()
 
 
+@pytest.mark.parametrize("v_reset", [0.0, None], ids=["hard_reset", "soft_reset"])
+@pytest.mark.parametrize("shape", [(6, 8, 4), (6, 8, 4, 3, 3)])
+def test_mpbn_threshold_folding_preserves_multi_step_eval_result(shape, v_reset):
+    width = shape[2]
+    kwargs = {"out_features": width} if len(shape) == 3 else {"out_channels": width}
+    node = MPBNLIFNode(tau=2.0, v_reset=v_reset, step_mode="m", **kwargs).train()
+    for _ in range(3):
+        functional.reset_net(node)
+        node(torch.randn(*shape) * 2 + 0.5)
+    functional.reset_net(node)
+    node.eval()
+    folded = copy.deepcopy(node)
+    folded.re_parameterize_v_threshold(normalize_residual=True)
+    x = torch.randn(*shape) * 2 + 0.5
+
+    expected = node(x)
+    actual = folded(x)
+
+    assert expected.any()
+    assert torch.equal(actual, expected)
+    torch.testing.assert_close(folded.v, node.v, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.parametrize("step_mode", ["s", "m"])
 def test_mpbn_functional_forward_keeps_running_statistics_pure(step_mode):
     node = MPBNLIFNode(tau=2.0, out_features=4, step_mode=step_mode).train()
