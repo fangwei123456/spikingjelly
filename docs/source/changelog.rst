@@ -30,6 +30,18 @@ spikingjelly.activation_based.encoding
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.layer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``VotingLayer`` raises ``ValueError`` when the last dimension is not a multiple of ``voting_size`` instead of silently ignoring the remaining inputs.
+- ``DropConnectLinear`` raises a clear ``ValueError`` for training inputs that are not ``[B, in_features]``.
+- ``ConvTranspose1d``, ``ConvTranspose2d`` and ``ConvTranspose3d`` accept the ``output_size`` argument of their ``torch.nn`` counterparts in single-step and multi-step modes.
+
+spikingjelly.activation_based.base
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Memory modules and neurons raise ``ValueError`` for multi-step inputs with zero time-steps instead of an ``IndexError`` or an empty tuple.
+
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

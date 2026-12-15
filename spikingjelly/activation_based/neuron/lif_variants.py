@@ -728,6 +728,7 @@ class ComplementaryLIFNode(BaseNode):
         return (spikes,), (v, m)
 
     def multi_step_forward(self, x_seq: torch.Tensor) -> torch.Tensor:
+        base._check_time_steps((x_seq,), type(self).__name__)
         states = self.materialize_states((x_seq,), (self.v, self.m), "m")
         spikes, self.v, self.m, v_seq, m_seq = self._sequence(
             (x_seq,), states, self.store_state_seqs

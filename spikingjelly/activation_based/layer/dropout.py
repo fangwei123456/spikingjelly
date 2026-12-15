@@ -456,8 +456,8 @@ class DropConnectLinear(base.MemoryModule):
         :type kwargs: object
         :return: ``((output,), new_states)``，输出形状为 ``[B, out_features]``。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 固定连接训练的掩码类型或形状无效、子类只重写了 ``drop``，
-            或评估时 ``p`` 超出 ``[0, 1]``。
+        :raises ValueError: 训练时输入不是 ``[B, in_features]`` 形状、固定连接训练的
+            掩码类型或形状无效、子类只重写了 ``drop``，或评估时 ``p`` 超出 ``[0, 1]``。
 
         ----
 
@@ -478,11 +478,18 @@ class DropConnectLinear(base.MemoryModule):
         :type kwargs: object
         :return: ``((output,), new_states)`` with output shape ``[B, out_features]``.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: Invariant training masks have an invalid dtype or shape, a
+        :raises ValueError: Training input is not of shape ``[B, in_features]``,
+            invariant training masks have an invalid dtype or shape, a
             subclass overrides only ``drop`` in invariant training, or evaluation ``p`` is outside ``[0, 1]``.
         """
         input = inputs[0]
         if self.training:
+            # Masks are sampled per batch element and applied with torch.bmm.
+            if input.dim() != 2:
+                raise ValueError(
+                    "DropConnectLinear training expects input of shape "
+                    f"[B, in_features], got {tuple(input.shape)}."
+                )
             batch_size = input.shape[0]
             if self.invariant:
                 weight_mask = states[0]

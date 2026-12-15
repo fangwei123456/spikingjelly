@@ -219,6 +219,18 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
+def _check_time_steps(inputs: tuple[object, ...], module_name: str) -> None:
+    # A [0, N, *] sequence has no first step to materialize states from and no
+    # outputs to stack; fail before either with a message naming the cause.
+    if inputs and isinstance(inputs[0], torch.Tensor):
+        x_seq = inputs[0]
+        if x_seq.dim() > 0 and x_seq.shape[0] == 0:
+            raise ValueError(
+                f"{module_name} expects a non-empty time dimension, but got "
+                f"shape {tuple(x_seq.shape)}."
+            )
+
+
 class MemoryModule(nn.Module, StepModule):
     def __init__(self):
         r"""
@@ -443,7 +455,8 @@ class MemoryModule(nn.Module, StepModule):
         :type states: tuple[object, ...]
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 当 ``step_mode`` 不是 ``"s"`` 或 ``"m"`` 时抛出
+        :raises ValueError: 当 ``step_mode`` 不是 ``"s"`` 或 ``"m"`` 时抛出；多步
+            模式下输入序列长度为 0 时抛出
 
         ----
 
@@ -460,12 +473,14 @@ class MemoryModule(nn.Module, StepModule):
         :type states: tuple[object, ...]
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: If ``step_mode`` is neither ``"s"`` nor ``"m"``
+        :raises ValueError: If ``step_mode`` is neither ``"s"`` nor ``"m"``, or if
+            the multi-step input sequence has zero time-steps
         """
         if self.step_mode == "s":
             states = self.materialize_states(inputs, states, "s")
             return self.single_step_functional_forward(inputs, states, **kwargs)
         if self.step_mode == "m":
+            _check_time_steps(inputs, type(self).__name__)
             states = self.materialize_states(inputs, states, "m")
             return self.multi_step_functional_forward(inputs, states, **kwargs)
         raise ValueError(self.step_mode)
@@ -535,7 +550,7 @@ class MemoryModule(nn.Module, StepModule):
         :return: 按时间堆叠的输出序列
         :rtype: torch.Tensor
 
-        :raises ValueError: 更新状态数量与已注册 memory 数量不一致时抛出
+        :raises ValueError: 输入序列长度为 0，或更新状态数量与已注册 memory 数量不一致时抛出
 
         ----
 
@@ -553,9 +568,11 @@ class MemoryModule(nn.Module, StepModule):
         :return: Output sequence stacked along the time dimension
         :rtype: torch.Tensor
 
-        :raises ValueError: If the number of updated states does not match the registered memories
+        :raises ValueError: If the input sequence has zero time-steps, or if the number of updated
+            states does not match the registered memories
         """
         inputs = (x_seq, *args)
+        _check_time_steps(inputs, type(self).__name__)
         states = self.materialize_states(inputs, tuple(self._memories.values()), "m")
         outputs, updated_states = self.multi_step_functional_forward(
             inputs, states, **kwargs
