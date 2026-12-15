@@ -2684,7 +2684,7 @@ class TDMultiheadAttention(TDModule):
         v = self._split_heads_single(self.v_proj.ann_forward(value))
         self._check_attention_leading_dims(q, k, v, "TDMultiheadAttention")
         if is_causal:
-            # nn.MultiheadAttention with need_weights=False and no
+            # F.multi_head_attention_forward with need_weights=False and no
             # key_padding_mask treats is_causal as authoritative and drops
             # attn_mask, which PyTorch itself requires alongside the hint.
             attn_mask = None
@@ -2721,7 +2721,7 @@ class TDMultiheadAttention(TDModule):
         v = self._split_heads_single(self.v_proj.single_step_forward(value))
         self._check_attention_leading_dims(q, k, v, "TDMultiheadAttention")
         if is_causal:
-            # nn.MultiheadAttention with need_weights=False and no
+            # F.multi_head_attention_forward with need_weights=False and no
             # key_padding_mask treats is_causal as authoritative and drops
             # attn_mask, which PyTorch itself requires alongside the hint.
             attn_mask = None
@@ -2789,9 +2789,11 @@ class TDMultiheadAttention(TDModule):
             :class:`torch.nn.MultiheadAttention` 调用签名保留；由于当前不返回
             attention weights，必须为 ``True``。
         :type average_attn_weights: bool
-        :param is_causal: 是否应用 causal attention mask。与
-            :class:`torch.nn.MultiheadAttention` 一致，同时传入 ``attn_mask``
-            时应用 causal mask 并忽略 ``attn_mask``。
+        :param is_causal: 是否应用 causal attention mask。同时传入
+            ``attn_mask`` 时应用 causal mask 并忽略 ``attn_mask``，因此
+            ``attn_mask`` 应为 causal mask。若传入非 causal 的布尔 mask，
+            :class:`torch.nn.MultiheadAttention` 的推理快速路径会应用该 mask，
+            结果与此处不同。
         :type is_causal: bool
         :return: ``(attn_output_seq, None)``，其中 ``attn_output_seq`` 形状为
             ``[T, batch, target_len, embed_dim]``。
@@ -2837,9 +2839,12 @@ class TDMultiheadAttention(TDModule):
             :class:`torch.nn.MultiheadAttention` signature compatibility. It
             must be ``True`` because attention weights are not returned.
         :type average_attn_weights: bool
-        :param is_causal: Whether to apply causal masking. As in
-            :class:`torch.nn.MultiheadAttention`, the causal mask is applied
-            and ``attn_mask`` is ignored when both are given.
+        :param is_causal: Whether to apply causal masking. When ``attn_mask``
+            is also given, the causal mask is applied and ``attn_mask`` is
+            ignored, so ``attn_mask`` should be the causal mask. With a
+            non-causal boolean mask, the inference fast path of
+            :class:`torch.nn.MultiheadAttention` applies that mask instead, so
+            its result differs from this operator.
         :type is_causal: bool
         :return: ``(attn_output_seq, None)`` where ``attn_output_seq`` has shape
             ``[T, batch, target_len, embed_dim]``.
@@ -2857,7 +2862,7 @@ class TDMultiheadAttention(TDModule):
             key_padding_mask, need_weights, average_attn_weights
         )
         if is_causal:
-            # nn.MultiheadAttention with need_weights=False and no
+            # F.multi_head_attention_forward with need_weights=False and no
             # key_padding_mask treats is_causal as authoritative and drops
             # attn_mask, which PyTorch itself requires alongside the hint.
             attn_mask = None
