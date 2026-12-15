@@ -41,6 +41,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - `TransformerTDEquivalentRecipe` and `STATransformerRecipe` convert `MultiheadAttention` outputs taken with `[0]`, as they already did for `out, _ = attn(...)`.
 - Single-step `TDScaledDotProductAttention` restarts its output accumulator when an input shape changes, like the multi-step path, instead of subtracting the previous output.
+
 ## 2.1.0 - 2026-11-26
 
 ### Neuron interfaces
