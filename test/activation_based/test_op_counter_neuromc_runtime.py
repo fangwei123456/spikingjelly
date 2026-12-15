@@ -1211,9 +1211,7 @@ def test_neuromc_grouped_conv_macs_follow_reference(groups):
             self.weight = nn.Parameter(torch.randn(c_out, c_in // groups, k, k))
 
         def forward(self, x):
-            return torch.nn.functional.conv2d(
-                x, self.weight, padding=1, groups=groups
-            )
+            return torch.nn.functional.conv2d(x, self.weight, padding=1, groups=groups)
 
     x = (torch.rand(b, c_in, h, w) > 0.5).float()
     report = op_counter.estimate_neuromc_runtime_energy(FunctionalConv(), x)
