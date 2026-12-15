@@ -49,7 +49,7 @@ def kernel_dot_product(
     :param x: shape=[N, M]的tensor，看作是N个M维向量
     :type x: torch.Tensor
 
-    :param y: shape=[N, M]的tensor，看作是N个M维向量
+    :param y: shape=[K, M]的tensor，看作是K个M维向量
     :type y: torch.Tensor
 
     :param kernel: 计算内积时所使用的核函数
@@ -58,7 +58,7 @@ def kernel_dot_product(
     :param args: 用于计算内积的额外的参数
     :type args: int, float or torch.Tensor
 
-    :return: ret, shape=[N, N]的tensor， ``ret[i][j]`` 表示 ``x[i]`` 和 ``y[j]`` 的内积
+    :return: ret, shape=[N, K]的tensor， ``ret[i][j]`` 表示 ``x[i]`` 和 ``y[j]`` 的内积
     :rtype: torch.Tensor
 
     :raises ValueError: 当 ``kernel`` 为 ``"gaussian"`` 且 ``sigma <= 0`` 时
@@ -91,7 +91,7 @@ def kernel_dot_product(
     :param x: Tensor of shape=[N, M]
     :type x: torch.Tensor
 
-    :param y: Tensor of shape=[N, M]
+    :param y: Tensor of shape=[K, M]
     :type y: torch.Tensor
 
     :param kernel: Type of kernel function used when calculating inner products.
@@ -100,7 +100,7 @@ def kernel_dot_product(
     :param args: Extra parameters for inner product
     :type args: int, float or torch.Tensor
 
-    :return: ret, Tensor of shape=[N, N], ``ret[i][j]`` is inner product of ``x[i]`` and ``y[j]``.
+    :return: ret, Tensor of shape=[N, K], ``ret[i][j]`` is inner product of ``x[i]`` and ``y[j]``.
     :rtype: torch.Tensor
 
     :raises ValueError: if ``kernel`` is ``"gaussian"`` and ``sigma <= 0``
@@ -119,7 +119,6 @@ def kernel_dot_product(
             raise ValueError(
                 f"sigma must be positive for the Gaussian kernel, but got {sigma}"
             )
-        N = x.shape[0]
         x_dtype = x.dtype
         device_type = x.device.type
         low_precision = (torch.float16, torch.bfloat16)
@@ -138,9 +137,9 @@ def kernel_dot_product(
             else nullcontext()
         ):
             x2 = x.square().sum(dim=1)  # shape=[N]
-            y2 = y.square().sum(dim=1)  # shape=[N]
-            xy = x.mm(y.t())  # shape=[N, N]
-            d_xy = x2.unsqueeze(1).repeat(1, N) + y2.unsqueeze(0).repeat(N, 1) - 2 * xy
+            y2 = y.square().sum(dim=1)  # shape=[K]
+            xy = x.mm(y.t())  # shape=[N, K]
+            d_xy = x2.unsqueeze(1) + y2.unsqueeze(0) - 2 * xy
             # d_xy[i][j] is the squared Euclidean distance between x[i] and y[j].
             result = torch.exp(-d_xy.clamp_min(0) / (2 * sigma * sigma))
         if not autocast_inputs and x.dtype != x_dtype:
