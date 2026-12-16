@@ -401,7 +401,13 @@ class MPBNLIFNode(MPBNBaseNode):
         spike = self.surrogate_function(diff)
 
         if self.normalize_residual:
-            mask = diff <= 0
+            # Soft reset subtracts the normalized-space threshold, so spiking
+            # positions also need their potential mapped back to that space.
+            mask = (
+                diff <= 0
+                if self.v_reset is not None
+                else torch.ones_like(diff, dtype=torch.bool)
+            )
             gamma = self.gamma.view(feature_shape).expand_as(mask)
             mu = mu.view(feature_shape).expand_as(mask)
             beta = self.beta.view(feature_shape).expand_as(mask)

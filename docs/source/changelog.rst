@@ -33,6 +33,7 @@ Fixes
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Fixed residual normalization for ``MPBNLIFNode`` with soft reset (``v_reset=None``) and a fixed threshold (``learnable_vth=False``) when using ``re_parameterize_v_threshold(normalize_residual=True)``.
 - ILC neurons no longer modify their input sequence in place, and ILC and noisy neurons accept ``v_reset=None`` (soft reset) instead of failing at initialization.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate ``tau``, thresholds and the surrogate ``alpha`` like CUDA, and explicit ``neuron_storage`` training rejects a non-positive ``alpha``.
 - CUDA ``FlexSN`` modules can be first called under ``torch.compile`` instead of failing on fake tensors; with Torch 2.11 and later this includes ``fullgraph=True``.
