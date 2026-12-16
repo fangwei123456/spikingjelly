@@ -1,3 +1,6 @@
+import gc
+import sys
+
 import pytest
 import torch
 import torch.nn as nn
@@ -7,6 +10,7 @@ from spikingjelly.activation_based import functional, layer, neuron
 from spikingjelly.activation_based.profiler import (
     CategoryMemoryProfiler,
     HookProfiler,
+    LayerWiseBPCUDATimeProfiler,
     LayerWiseFPCUDATimeProfiler,
     LayerWiseMemoryProfiler,
 )
@@ -154,3 +158,54 @@ def test_exception_safety(tmp_path):
             net(x)
             raise RuntimeError("Simulate an exception.")
     assert profiler.hooks == []
+
+
+def test_hook_profiler_accepts_single_module_and_single_instance_type(tmp_path):
+    net = nn.Linear(2, 2)
+    profiler = LayerWiseFPCUDATimeProfiler(
+        net, instances=nn.Linear, search_mode="self", log_path=tmp_path / "p.txt"
+    )
+
+    assert profiler.models == (net,)
+    assert profiler.model_names == ("net0",)
+    assert profiler.instances == (nn.Linear,)
+    assert [name for name, _ in profiler._selected_modules()] == ["net0's self"]
+
+
+@pytest.mark.parametrize(
+    "profiler_cls", [LayerWiseFPCUDATimeProfiler, LayerWiseBPCUDATimeProfiler]
+)
+def test_cuda_time_profiler_export_rejects_modules_without_timed_calls(
+    tmp_path, profiler_cls
+):
+    net = nn.Sequential(nn.Linear(2, 2), nn.ReLU())
+    profiler = profiler_cls((net,), warmup=2, log_path=tmp_path / "p.txt")
+    # Two recorded calls are both discarded as warmup for the first module.
+    profiler.result["net0's 0"] = [1.0, 2.0]
+    profiler.result["net0's 1"] = [1.0, 2.0, 4.0]
+
+    with pytest.raises(ValueError, match=r"net0's 0 \(2 calls\)"):
+        profiler.export(output=False)
+
+    profiler.result["net0's 0"].append(6.0)
+    assert profiler.export(output=False) == [("net0's 0", 6.0), ("net0's 1", 4.0)]
+
+
+def test_hook_profiler_failed_constructor_does_not_warn_on_collection(tmp_path):
+    def unraisable_messages():
+        messages = []
+        hook = sys.unraisablehook
+        sys.unraisablehook = messages.append
+        try:
+            with pytest.raises(ValueError, match="search_mode"):
+                LayerWiseFPCUDATimeProfiler(
+                    (nn.Linear(2, 2),),
+                    search_mode=("self", "self"),
+                    log_path=tmp_path / "p.txt",
+                )
+            gc.collect()
+        finally:
+            sys.unraisablehook = hook
+        return messages
+
+    assert unraisable_messages() == []
