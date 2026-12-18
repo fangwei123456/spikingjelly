@@ -341,8 +341,8 @@ def t_last_seq_to_ann_forward(
         但此函数是用于另一种格式，即 ``shape=[batch_size, ..., T]``。
         此函数使用 ``torch.vmap`` 沿最后一维执行单步前向传播。``list`` 和
         ``tuple`` 中的模块会被逐项调用；``nn.Sequential`` 作为容器调用。
-        随机操作（例如训练模式下的 ``nn.Dropout``）在每个时间步独立采样，
-        与 :func:`seq_to_ann_forward` 一致。
+        训练时，``nn.Dropout`` 在各时间步分别采样。重设相同的 PyTorch 随机种子
+        可复现这组掩码。
 
     .. note::
         不能用于BN层，因为BN层的running mean/var是输入依赖的。
@@ -376,9 +376,9 @@ def t_last_seq_to_ann_forward(
         other data format where ``shape=[batch_size, ..., T]``. This function
         uses ``torch.vmap`` to apply the single-step forward pass over the last
         dimension. Modules in a ``list`` or ``tuple`` are called in order, while
-        an ``nn.Sequential`` is called as a container. Random operations, such
-        as ``nn.Dropout`` in training mode, draw independent values at each
-        time-step, as in :func:`seq_to_ann_forward`.
+        an ``nn.Sequential`` is called as a container. In training mode,
+        ``nn.Dropout`` draws its own samples at each time-step. Resetting the
+        same PyTorch random seed reproduces this set of masks.
 
     .. admonition:: Note
         :class: note
