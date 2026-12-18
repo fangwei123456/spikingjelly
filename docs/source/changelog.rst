@@ -35,6 +35,11 @@ spikingjelly.activation_based.layer
 
 - ``BatchNormThroughTime1d/2d/3d`` raise ``ValueError`` naming ``T`` when more than ``T`` time-steps arrive without ``reset()``, instead of ``IndexError``.
 
+spikingjelly.activation_based.lynxi_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Lynxi IF and LIF neurons now start at the configured ``v_reset``, LIF neurons leak toward it, and converted ``BatchNorm2d`` layers preserve ``track_running_stats``.
+
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

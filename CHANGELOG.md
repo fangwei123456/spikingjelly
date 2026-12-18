@@ -24,6 +24,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - `BatchNormThroughTime1d/2d/3d` raise `ValueError` naming `T` when more than `T` time-steps arrive without `reset()`, instead of `IndexError`.
 
+#### spikingjelly.activation_based.lynxi_exchange
+
+- Lynxi IF and LIF neurons now start at the configured `v_reset`, LIF neurons leak toward it, and converted `BatchNorm2d` layers preserve `track_running_stats`.
+
 #### spikingjelly.activation_based.neuron
 
 - Fixed residual normalization for `MPBNLIFNode` with soft reset (`v_reset=None`) and a fixed threshold (`learnable_vth=False`) when using `re_parameterize_v_threshold(normalize_residual=True)`.
