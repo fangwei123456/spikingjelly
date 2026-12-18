@@ -58,6 +58,22 @@ spikingjelly.activation_based.examples
 - ``spiking_lstm_text`` normalizes each confusion-matrix row and saves figures before showing them.
 - ``cifar10_r11_enabling_spikebased_backpropagation`` samples Poisson input at every time-step, supports ``-T 1``, and ``--pretrained`` loads both the authors' checkpoint and its own saved best model.
 
+spikingjelly.activation_based.functional
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``kernel_dot_product(kernel="gaussian")`` accepts ``x`` and ``y`` with different numbers of rows, like the other kernels.
+- ``kernel_dot_product(kernel="gaussian")`` computes float32 distances in float64 on CPU and CUDA, which reduces cancellation for large, close inputs.
+
+spikingjelly.activation_based.lava_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``CubaLIFNode`` copies tensor decays without a ``UserWarning``.
+
+spikingjelly.activation_based.distributed
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``ChannelShardBatchNorm1d`` and ``ChannelShardBatchNorm2d`` accept ``momentum=None`` in evaluation and without running statistics, like ``torch.nn.BatchNorm2d``.
+
 2.1.0 - 2026-11-26
 ------------------
 

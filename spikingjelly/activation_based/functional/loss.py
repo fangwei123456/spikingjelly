@@ -44,12 +44,14 @@ def kernel_dot_product(
     其他输入须满足原生矩阵乘法的 dtype 兼容要求。启用 autocast 时，
     可转换的浮点输入对使用 FP32 计算距离。这样可避免丢失单个脉冲差异或
     产生非有限相似度。autocast 下的核结果保留 FP32 精度；否则，FP16/BF16
-    结果转换回输入 dtype。未启用 autocast 时，FP32/FP64 计算方式不变。
+    结果转换回输入 dtype。在 CPU 和 CUDA 上，FP32 距离在内部以 FP64 计算，
+    以减小输入数值很大而距离很小时的相消误差；平方距离接近平方范数的
+    FP64 舍入误差时仍可能丢失。FP64 输入的计算方式不变。
 
     :param x: shape=[N, M]的tensor，看作是N个M维向量
     :type x: torch.Tensor
 
-    :param y: shape=[N, M]的tensor，看作是N个M维向量
+    :param y: shape=[K, M]的tensor，看作是K个M维向量
     :type y: torch.Tensor
 
     :param kernel: 计算内积时所使用的核函数
@@ -58,7 +60,7 @@ def kernel_dot_product(
     :param args: 用于计算内积的额外的参数
     :type args: int, float or torch.Tensor
 
-    :return: ret, shape=[N, N]的tensor， ``ret[i][j]`` 表示 ``x[i]`` 和 ``y[j]`` 的内积
+    :return: ret, shape=[N, K]的tensor， ``ret[i][j]`` 表示 ``x[i]`` 和 ``y[j]`` 的内积
     :rtype: torch.Tensor
 
     :raises ValueError: 当 ``kernel`` 为 ``"gaussian"`` 且 ``sigma <= 0`` 时
@@ -85,13 +87,15 @@ def kernel_dot_product(
     With autocast enabled, eligible floating input pairs use FP32 distance
     arithmetic. This preserves single-spike differences and avoids nonfinite
     similarities. Under autocast, the kernel remains in FP32; otherwise,
-    FP16/BF16 results are cast back to the input dtype. FP32/FP64 arithmetic
-    without autocast is unchanged.
+    FP16/BF16 results are cast back to the input dtype. On CPU and CUDA, FP32
+    distances are computed internally in FP64 to reduce cancellation when inputs
+    are large and close; squared distances near the FP64 rounding error of the
+    squared norms can still be lost. FP64 arithmetic is unchanged.
 
     :param x: Tensor of shape=[N, M]
     :type x: torch.Tensor
 
-    :param y: Tensor of shape=[N, M]
+    :param y: Tensor of shape=[K, M]
     :type y: torch.Tensor
 
     :param kernel: Type of kernel function used when calculating inner products.
@@ -100,7 +104,7 @@ def kernel_dot_product(
     :param args: Extra parameters for inner product
     :type args: int, float or torch.Tensor
 
-    :return: ret, Tensor of shape=[N, N], ``ret[i][j]`` is inner product of ``x[i]`` and ``y[j]``.
+    :return: ret, Tensor of shape=[N, K], ``ret[i][j]`` is inner product of ``x[i]`` and ``y[j]``.
     :rtype: torch.Tensor
 
     :raises ValueError: if ``kernel`` is ``"gaussian"`` and ``sigma <= 0``
@@ -119,7 +123,6 @@ def kernel_dot_product(
             raise ValueError(
                 f"sigma must be positive for the Gaussian kernel, but got {sigma}"
             )
-        N = x.shape[0]
         x_dtype = x.dtype
         device_type = x.device.type
         low_precision = (torch.float16, torch.bfloat16)
@@ -137,13 +140,25 @@ def kernel_dot_product(
             if autocast_inputs
             else nullcontext()
         ):
+            distance_dtype = x.dtype
+            # Float32 squared norms cancel when they are much larger than the
+            # distance; pairwise differences would need an [N, K, M] tensor.
+            use_float64 = x.dtype == y.dtype == torch.float32 and device_type in (
+                "cpu",
+                "cuda",
+            )
+            if use_float64:
+                x, y = x.double(), y.double()
             x2 = x.square().sum(dim=1)  # shape=[N]
-            y2 = y.square().sum(dim=1)  # shape=[N]
-            xy = x.mm(y.t())  # shape=[N, N]
-            d_xy = x2.unsqueeze(1).repeat(1, N) + y2.unsqueeze(0).repeat(N, 1) - 2 * xy
+            y2 = y.square().sum(dim=1)  # shape=[K]
+            xy = x.mm(y.t())  # shape=[N, K]
+            d_xy = x2.unsqueeze(1) + y2.unsqueeze(0) - 2 * xy
             # d_xy[i][j] is the squared Euclidean distance between x[i] and y[j].
-            result = torch.exp(-d_xy.clamp_min(0) / (2 * sigma * sigma))
-        if not autocast_inputs and x.dtype != x_dtype:
+            d_xy = d_xy.clamp_min(0)
+            if use_float64:
+                d_xy = d_xy.float()
+            result = torch.exp(-d_xy / (2 * sigma * sigma))
+        if not autocast_inputs and distance_dtype != x_dtype:
             return result.to(x_dtype)
         return result
     else:

@@ -428,8 +428,17 @@ class CubaLIFNode(neuron.BaseNode):
         self.v_threshold_eps = 0.01 / self.s_scale
         # loihi use s[t] = v[t] > v_th, but we use s[t] = v[t] >= v_th. Thus, we use v[t] + eps >= v_th to approximate
 
-        current_decay = torch.tensor(self.p_scale * current_decay, dtype=torch.float32)
-        voltage_decay = torch.tensor(self.p_scale * voltage_decay, dtype=torch.float32)
+        # Decays may be floats or tensors; copy like torch.tensor, without its warning.
+        current_decay = (
+            torch.as_tensor(self.p_scale * current_decay, dtype=torch.float32)
+            .detach()
+            .clone()
+        )
+        voltage_decay = (
+            torch.as_tensor(self.p_scale * voltage_decay, dtype=torch.float32)
+            .detach()
+            .clone()
+        )
 
         if requires_grad:
             self.current_decay = nn.Parameter(current_decay)
