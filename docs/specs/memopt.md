@@ -40,5 +40,3 @@ Only Vision and Megatron training integrate `memopt`. Inference and export build
 - `checkpointing.py` and `pipeline.py` use PyTorch's private `checkpoint_wrapper`, so
   Torch upgrades can break them.
 - The search measures one representative sample.
-- Temporal chunks run separate forward passes, so a multi-step BatchNorm in training
-  computes its statistics per chunk.

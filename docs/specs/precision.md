@@ -25,5 +25,3 @@ public surface is `PrecisionConfig`, `PrecisionArtifacts` and
 Transformer Engine FP8 and Triton-neuron mixed precision are experimental. FP8 did not
 consistently outperform BF16 in measured workloads. FP8 release acceptance is deferred,
 so release profiles exclude `fp8_hardware` tests.
-The fused `LayerNorm → Linear → GELU → Linear` conversion maps exact `nn.GELU` to
-Transformer Engine's tanh-approximated `gelu` (difference up to about 4.7e-4).
