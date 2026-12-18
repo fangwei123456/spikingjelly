@@ -469,3 +469,36 @@ def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
         w_ra=w_ra,
     )
     assert len(masks) == 1
+
+
+def test_fptt_snapshots_namedtuple_memories():
+    from collections import namedtuple
+
+    from spikingjelly.activation_based import base
+
+    State = namedtuple("State", ["voltage", "trace"])
+
+    class Leaky(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("state", State(torch.zeros(1), 0.0))
+
+        def forward(self, x):
+            v = self.state.voltage * 0.5 + x
+            self.state = State(v, self.state.trace + 1.0)
+            return v
+
+    model = nn.Sequential(nn.Linear(1, 1), Leaky())
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.rand(2, 1, 1)
+    fptt_online_training(
+        model,
+        optimizer,
+        x,
+        torch.zeros(2, 1, 1),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+    assert isinstance(model[1].state, State)

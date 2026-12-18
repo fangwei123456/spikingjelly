@@ -68,6 +68,8 @@ def _detached_copy(value):
         return value.detach().clone()
     if isinstance(value, dict):
         return {k: _detached_copy(v) for k, v in value.items()}
+    if isinstance(value, tuple) and hasattr(value, "_fields"):  # namedtuple
+        return type(value)(*(_detached_copy(v) for v in value))
     if isinstance(value, (list, tuple)):
         return type(value)(_detached_copy(v) for v in value)
     return copy.deepcopy(value)
@@ -250,7 +252,7 @@ def fptt_online_training(
         optimizer.step()
         detach_net(model)
 
-        states = [copy.deepcopy(module._memories) for module in memory_modules]
+        states = [_detached_copy(module._memories) for module in memory_modules]
 
         optimizer.zero_grad()
         if t < x_seq.shape[0] - 1:
