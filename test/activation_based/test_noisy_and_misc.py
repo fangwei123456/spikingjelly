@@ -178,26 +178,20 @@ def test_gated_lif_output_and_state_follow_the_input_dtype(dtype):
 def test_gated_lif_rejects_a_sequence_length_different_from_t(steps):
     node = GatedLIFNode(T=3, inplane=2)
     x_seq = torch.rand(steps, 2, 2)
+    pattern = f"T=3.*{steps}"
 
-    with pytest.raises(ValueError, match=f"T=3.*{steps}"):
+    with pytest.raises(ValueError, match=pattern):
         node(x_seq)
-    with pytest.raises(ValueError, match=f"T=3.*{steps}"):
+    with pytest.raises(ValueError, match=pattern):
         node.functional_forward((x_seq,), (0.0, 0.0))
-    with pytest.raises(ValueError, match=f"T=3.*{steps}"):
+    with pytest.raises(ValueError, match=pattern):
         node.multi_step_functional_forward((x_seq,), (torch.zeros(2, 2), 0.0))
 
 
-@pytest.mark.parametrize(
-    "factory",
-    [
-        lambda: NoisyCUBALIFNode(num_node=3, is_training=False, T=4),
-        lambda: NoisyNonSpikingIFNode(num_node=3, is_training=False, T=4),
-    ],
-    ids=["NoisyCUBALIF", "NoisyNonSpikingIF"],
-)
+@pytest.mark.parametrize("node_type", [NoisyCUBALIFNode, NoisyNonSpikingIFNode])
 @pytest.mark.parametrize("steps", [0, 3])
-def test_noisy_nodes_reject_sequences_shorter_than_t(factory, steps):
-    node = factory()
+def test_noisy_nodes_reject_sequences_shorter_than_t(node_type, steps):
+    node = node_type(num_node=3, is_training=False, T=4)
 
     with pytest.raises(ValueError, match=f"T=4.*{steps}"):
         node(torch.randn(steps, 2, 3))

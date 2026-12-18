@@ -246,10 +246,11 @@ def test_batch_norm_through_time_rejects_more_than_t_steps_without_reset(step_mo
     else:
         module(x_seq)
 
+    next_step = x_seq[0] if step_mode == "s" else x_seq
     with pytest.raises(ValueError, match="T=2"):
-        module(x_seq[0] if step_mode == "s" else x_seq)
+        module(next_step)
     module.reset()
-    module(x_seq[0] if step_mode == "s" else x_seq)
+    module(next_step)
 
 
 def test_multistep_and_seq_to_ann_containers_match_their_execution_models():
