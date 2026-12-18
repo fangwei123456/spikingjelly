@@ -20,6 +20,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.functional
+
+- `t_last_seq_to_ann_forward` and `TLastSeqToANNContainer` accept random modules such as `nn.Dropout` in training mode, drawing independent values at each time-step.
+
 #### spikingjelly.activation_based.layer
 
 - `BatchNormThroughTime1d/2d/3d` raise `ValueError` naming `T` when more than `T` time-steps arrive without `reset()`, instead of `IndexError`.
