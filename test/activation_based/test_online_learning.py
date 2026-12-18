@@ -423,3 +423,49 @@ def test_fptt_auxiliary_forward_starts_from_incoming_state():
     )
     assert outputs == [0.0, 0.0, 1.0, 0.5, 0.0]
     assert model[1].weight.item() == pytest.approx(0.5625)
+
+
+def test_fptt_accepts_a_state_still_in_the_callers_graph():
+    from spikingjelly.activation_based import neuron
+
+    model = nn.Sequential(nn.Linear(2, 2), neuron.IFNode(step_mode="s"))
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    model(torch.rand(1, 2))  # leaves a non-leaf membrane potential behind
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.rand(2, 1, 2)
+    fptt_online_training(
+        model,
+        optimizer,
+        x,
+        torch.zeros(2, 1, 2),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+
+
+def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
+    from spikingjelly.activation_based import layer
+
+    model = nn.Sequential(nn.Linear(4, 4), layer.Dropout(0.5, step_mode="s"))
+    masks = []
+    create = layer.Dropout.create_mask
+
+    def counting_create(self, x):
+        masks.append(create(self, x))
+        return masks[-1]
+
+    monkeypatch.setattr(layer.Dropout, "create_mask", counting_create)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.rand(3, 1, 4)
+    fptt_online_training(
+        model,
+        optimizer,
+        x,
+        torch.zeros(3, 1, 4),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+    assert len(masks) == 1

@@ -20,6 +20,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.learning
+
+- `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state, reusing the sequence's dropout masks, so FPTT updates match the paper.
+
 #### spikingjelly.activation_based.functional
 
 - `t_last_seq_to_ann_forward` and `TLastSeqToANNContainer` accept random modules such as `nn.Dropout` in training mode, drawing independent values at each time-step.

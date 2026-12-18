@@ -30,6 +30,11 @@ spikingjelly.activation_based.encoding
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.learning
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``fptt_online_training`` runs its auxiliary forward from the step's incoming recurrent state, reusing the sequence's dropout masks, so FPTT updates match the paper.
+
 spikingjelly.activation_based.functional
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

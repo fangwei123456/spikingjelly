@@ -58,6 +58,29 @@ def fptt_online_training_init_w_ra(optimizer: torch.optim.Optimizer) -> list:
     ]
 
 
+# Dropout and DropConnect masks sampled once for the whole sequence: the auxiliary forward
+# must reuse the main forward's mask instead of drawing a new subnetwork.
+_SEQUENCE_MASKS = ("mask", "weight_mask", "bias_mask")
+
+
+def _detached_copy(value):
+    if isinstance(value, torch.Tensor):
+        return value.detach().clone()
+    if isinstance(value, dict):
+        return {k: _detached_copy(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_detached_copy(v) for v in value)
+    return copy.deepcopy(value)
+
+
+def _replay_state(incoming: dict, after_main: dict) -> dict:
+    state = dict(incoming)
+    for name in _SEQUENCE_MASKS:
+        if state.get(name) is None and after_main.get(name) is not None:
+            state[name] = after_main[name]
+    return state
+
+
 def fptt_online_training(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -209,7 +232,10 @@ def fptt_online_training(
         target_t = target_seq[t]
         optimizer.zero_grad()
 
-        incoming_states = [copy.deepcopy(module._memories) for module in memory_modules]
+        # Detached copies: the incoming state may still be part of a caller's graph.
+        incoming_states = [
+            _detached_copy(module._memories) for module in memory_modules
+        ]
         y_t = model(x_t)
         loss = f_loss_t(y_t, target_t)
         loss += (alpha / 2.0) * sum(
@@ -228,8 +254,10 @@ def fptt_online_training(
 
         optimizer.zero_grad()
         if t < x_seq.shape[0] - 1:
-            for module, state in zip(memory_modules, incoming_states):
-                module._memories = state
+            for module, state, after_main in zip(
+                memory_modules, incoming_states, states
+            ):
+                module._memories = _replay_state(state, after_main)
             y_t = model(x_t)
             loss_t = f_loss_t(y_t, target_t)
             loss_t.backward()
