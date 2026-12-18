@@ -902,7 +902,7 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        从计算图中分离所有有状态变量。
+        从计算图中分离所有有状态变量，包括 ``list``、``tuple``、``dict`` 容器中的张量。
 
         .. tip::
 
@@ -915,16 +915,33 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Detach all stateful variables.
+        Detach all stateful variables, including tensors held in ``list``, ``tuple``
+        and ``dict`` containers.
 
         .. admonition:: Tip
             :class: tip
 
             We can use this function to implement TBPTT (Truncated Back Propagation Through Time).
         """
+
+        def _detach(v):
+            if isinstance(v, torch.Tensor):
+                return v.detach()
+            if isinstance(v, list):
+                v[:] = [_detach(i) for i in v]
+            elif isinstance(v, dict):
+                for k in v:
+                    v[k] = _detach(v[k])
+            elif isinstance(v, tuple):
+                return tuple(_detach(i) for i in v)
+            return v
+
         for key in self._memories.keys():
-            if isinstance(self._memories[key], torch.Tensor):
-                self._memories[key].detach_()
+            value = self._memories[key]
+            if isinstance(value, torch.Tensor):
+                value.detach_()
+            else:
+                self._memories[key] = _detach(value)
 
     def _apply(self, fn):
         for key, value in self._memories.items():
