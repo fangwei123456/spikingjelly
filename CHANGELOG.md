@@ -28,6 +28,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - Lynxi IF and LIF neurons now start at the configured `v_reset`, LIF neurons leak toward it, and converted `BatchNorm2d` layers preserve `track_running_stats`.
 
+#### spikingjelly.activation_based.op_counter
+
+- NeuroMC counts grouped and depthwise convolutions with their per-group input channels, as the reference model does, instead of overstating MACs by a factor of `groups`. Their input-gradient partial-sum traffic now also reduces over per-group output channels.
+
 #### spikingjelly.activation_based.neuron
 
 - Fixed residual normalization for `MPBNLIFNode` with soft reset (`v_reset=None`) and a fixed threshold (`learnable_vth=False`) when using `re_parameterize_v_threshold(normalize_residual=True)`.
