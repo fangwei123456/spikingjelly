@@ -26,6 +26,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.neuron
 
+- Fixed residual normalization for `MPBNLIFNode` with soft reset (`v_reset=None`) and a fixed threshold (`learnable_vth=False`) when using `re_parameterize_v_threshold(normalize_residual=True)`.
+- ILC neurons no longer modify their input sequence in place, and ILC and noisy neurons accept `v_reset=None` (soft reset) instead of failing at initialization.
 - `DSRIFNode`, `DSRLIFNode` and `GatedLIFNode` raise `ValueError` for input sequences whose length differs from `T`, instead of failing in backward, raising `IndexError` or truncating the output.
 - Noisy neurons raise `ValueError` for input sequences shorter than `T` instead of `IndexError`.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate `tau`, thresholds and the surrogate `alpha` like CUDA, and explicit `neuron_storage` training rejects a non-positive `alpha`.
