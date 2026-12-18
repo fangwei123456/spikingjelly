@@ -219,6 +219,24 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
+def _detach_state(value):
+    """Return ``value`` with every tensor detached from the autograd graph.
+
+    Tensors are detached out of place, so tensors owned by the caller are never
+    modified. ``list``, ``tuple`` and ``dict`` are traversed recursively and rebuilt
+    as new containers; any other object is returned unchanged.
+    """
+    if isinstance(value, torch.Tensor):
+        return value.detach()
+    if isinstance(value, list):
+        return [_detach_state(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_detach_state(v) for v in value)
+    if isinstance(value, dict):
+        return {k: _detach_state(v) for k, v in value.items()}
+    return value
+
+
 class MemoryModule(nn.Module, StepModule):
     def __init__(self):
         r"""
@@ -924,24 +942,8 @@ class MemoryModule(nn.Module, StepModule):
             We can use this function to implement TBPTT (Truncated Back Propagation Through Time).
         """
 
-        def _detach(v):
-            if isinstance(v, torch.Tensor):
-                return v.detach()
-            if isinstance(v, list):
-                v[:] = [_detach(i) for i in v]
-            elif isinstance(v, dict):
-                for k in v:
-                    v[k] = _detach(v[k])
-            elif isinstance(v, tuple):
-                return tuple(_detach(i) for i in v)
-            return v
-
-        for key in self._memories.keys():
-            value = self._memories[key]
-            if isinstance(value, torch.Tensor):
-                value.detach_()
-            else:
-                self._memories[key] = _detach(value)
+        for key in self._memories:
+            self._memories[key] = _detach_state(self._memories[key])
 
     def _apply(self, fn):
         for key, value in self._memories.items():
