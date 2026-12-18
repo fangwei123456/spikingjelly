@@ -161,9 +161,9 @@ def _fuse_conv_bn(
         (nn.Conv3d, nn.BatchNorm3d),
     ]
     modules = dict(fx_model.named_modules())
-    # Fusing rewrites the convolution module itself, so every call site of a
-    # shared module would get the first BatchNorm folded in. Only fuse modules
-    # called once, as functional.conv_bn_fusion does.
+    # Fusing rewrites the convolution module itself, so folding a BatchNorm into
+    # a shared convolution would also change the outputs of its other call sites.
+    # Leave convolutions called more than once unfused.
     call_counts: Dict[str, int] = {}
     for node in fx_model.graph.nodes:
         if node.op == "call_module" and isinstance(node.target, str):
