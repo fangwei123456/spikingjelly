@@ -306,6 +306,11 @@ class NoisyBaseNode(nn.Module, base.MultiStepModule):
         return None
 
     def forward(self, x_seq: torch.Tensor):
+        if x_seq.shape[0] < self.T:
+            raise ValueError(
+                f"{type(self).__name__} needs at least T={self.T} time-steps, "
+                f"but the input has {x_seq.shape[0]}."
+            )
         self.init_tensor(x_seq[0])
         y = []
         if self.is_training:
@@ -567,7 +572,7 @@ class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):
     :type num_node: int
     :param is_training: 为 ``True`` 时在输入上叠加噪声；为 ``False`` 时不加噪声。
     :type is_training: bool
-    :param T: ``forward`` 处理的仿真步数，输入的首维至少为 ``T``。
+    :param T: ``forward`` 处理的仿真步数，输入的首维至少为 ``T``，否则引发 ``ValueError``。
     :type T: int
     :param sigma_init: 可学习噪声幅值 ``sigma`` 的初始值，每个元素初始化为
         ``sigma_init / sqrt(num_node)``。
@@ -604,7 +609,7 @@ class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):
         noise is added.
     :type is_training: bool
     :param T: Number of simulation steps processed by ``forward``. The first input
-        dimension must be at least ``T``.
+        dimension must be at least ``T``; otherwise ``ValueError`` is raised.
     :type T: int
     :param sigma_init: Initial value of the learnable noise amplitude ``sigma``. Each
         element is initialized to ``sigma_init / sqrt(num_node)``.
@@ -657,6 +662,11 @@ class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):
         self.v = torch.full_like(data, fill_value=0.0)
 
     def forward(self, x_seq: torch.Tensor):
+        if x_seq.shape[0] < self.T:
+            raise ValueError(
+                f"{type(self).__name__} needs at least T={self.T} time-steps, "
+                f"but the input has {x_seq.shape[0]}."
+            )
         self.init_tensor(x_seq[0])
         v_seq = []
         if self.is_training:
