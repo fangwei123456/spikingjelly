@@ -1643,14 +1643,16 @@ class TestConverterTDOperatorReplacement:
         with pytest.raises(ValueError, match="average_attn_weights=False"):
             _td_converter().convert(MHAWithAverageWeightsFalse())
 
-    def test_mha_causal_attention_rejects_explicit_mask_at_runtime(self):
-        model = MHAWithCausalMask()
+    def test_mha_causal_attention_with_explicit_mask_matches_ann_reference(self):
+        model = MHAWithCausalMask().eval()
         converted = _td_converter().convert(model)
         x_seq = torch.randn(4, 2, 5, 8)
-        mask = torch.zeros(5, 5)
+        mask = torch.triu(torch.full((5, 5), float("-inf")), diagonal=1)
 
-        with pytest.raises(ValueError, match="attn_mask"):
-            converted(x_seq, mask)
+        y_seq = converted(x_seq, mask)
+        expected = _apply_cumulative(model, x_seq, attn_mask=mask)
+
+        assert torch.allclose(y_seq.cumsum(dim=0), expected, atol=1e-5, rtol=1e-5)
 
 
 class TestFuse:
