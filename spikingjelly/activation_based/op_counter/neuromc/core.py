@@ -1072,6 +1072,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                     weight_numel=_tensor_numel(module.weight),
                     output_numel=_tensor_numel(grad_in),
                     mac_count=self._mac_count(base_loop),
+                    groups=int(module.groups),
                     source="module",
                 )
             )

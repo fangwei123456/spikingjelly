@@ -33,7 +33,7 @@ Fixes
 spikingjelly.activation_based.op_counter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- NeuroMC counts grouped and depthwise convolutions with their per-group input channels, as the reference model does, instead of overstating MACs by a factor of ``groups``.
+- NeuroMC counts grouped and depthwise convolutions with their per-group input channels, as the reference model does, instead of overstating MACs by a factor of ``groups``. Their input-gradient partial-sum traffic now also reduces over per-group output channels.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
