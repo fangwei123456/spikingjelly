@@ -502,3 +502,40 @@ def test_fptt_snapshots_namedtuple_memories():
         w_ra=w_ra,
     )
     assert isinstance(model[1].state, State)
+
+
+def test_fptt_snapshots_keep_mapping_and_object_memories():
+    from collections import defaultdict
+
+    from spikingjelly.activation_based import base
+
+    class Trace:
+        def __init__(self, value):
+            self.value = value
+
+    class Counting(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("counts", defaultdict(float))
+            self.register_memory("trace", Trace(torch.zeros(1)))
+
+        def forward(self, x):
+            self.counts["steps"] += 1.0
+            self.trace = Trace(self.trace.value * 0.5 + x)
+            return self.trace.value
+
+    model = nn.Sequential(nn.Linear(1, 1), Counting())
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    model(torch.rand(1, 1))  # leaves a non-leaf tensor inside the custom object
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    fptt_online_training(
+        model,
+        optimizer,
+        torch.rand(1, 1, 1),
+        torch.zeros(1, 1, 1),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+    assert isinstance(model[1].counts, defaultdict)
+    assert model[1].counts["unseen"] == 0.0

@@ -64,18 +64,36 @@ _SEQUENCE_MASKS = ("mask", "weight_mask", "bias_mask")
 
 
 def _detached_copy(value):
-    if isinstance(value, torch.Tensor):
-        return value.detach().clone()
-    if isinstance(value, dict):
-        return {k: _detached_copy(v) for k, v in value.items()}
-    if isinstance(value, tuple) and hasattr(value, "_fields"):  # namedtuple
-        return type(value)(*(_detached_copy(v) for v in value))
-    if isinstance(value, (list, tuple)):
-        return type(value)(_detached_copy(v) for v in value)
-    return copy.deepcopy(value)
+    """Deep copy of a memory value whose tensors are detached clones.
+
+    ``copy.deepcopy`` keeps every container type (dict subclasses, namedtuples, custom
+    objects) but refuses tensors that are still part of an autograd graph, so each tensor
+    reachable from ``value`` is entered in the memo as its detached clone first.
+    """
+    memo: dict = {}
+    seen: set = set()
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, torch.Tensor):
+            memo[id(item)] = item.detach().clone()
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            stack.extend(item)
+        elif hasattr(item, "__dict__") and not isinstance(item, type):
+            stack.extend(vars(item).values())
+    return copy.deepcopy(value, memo)
 
 
-def _replay_state(incoming: dict, after_main: dict) -> dict:
+def _replay_state(module: nn.Module, incoming: dict, after_main: dict) -> dict:
+    from ..layer.dropout import DropConnectLinear, Dropout
+
+    if not isinstance(module, (Dropout, DropConnectLinear)):
+        return incoming
     state = dict(incoming)
     for name in _SEQUENCE_MASKS:
         if state.get(name) is None and after_main.get(name) is not None:
@@ -259,7 +277,7 @@ def fptt_online_training(
             for module, state, after_main in zip(
                 memory_modules, incoming_states, states
             ):
-                module._memories = _replay_state(state, after_main)
+                module._memories = _replay_state(module, state, after_main)
             y_t = model(x_t)
             loss_t = f_loss_t(y_t, target_t)
             loss_t.backward()
