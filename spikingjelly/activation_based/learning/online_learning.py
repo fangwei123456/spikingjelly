@@ -209,6 +209,7 @@ def fptt_online_training(
         target_t = target_seq[t]
         optimizer.zero_grad()
 
+        incoming_states = [copy.deepcopy(module._memories) for module in memory_modules]
         y_t = model(x_t)
         loss = f_loss_t(y_t, target_t)
         loss += (alpha / 2.0) * sum(
@@ -227,6 +228,8 @@ def fptt_online_training(
 
         optimizer.zero_grad()
         if t < x_seq.shape[0] - 1:
+            for module, state in zip(memory_modules, incoming_states):
+                module._memories = state
             y_t = model(x_t)
             loss_t = f_loss_t(y_t, target_t)
             loss_t.backward()
@@ -234,7 +237,7 @@ def fptt_online_training(
                 for i, parameter in enumerate(parameters):
                     if not parameter.requires_grad:
                         continue
-                    previous_gradients[i] = parameter.grad
+                    previous_gradients[i] = parameter.grad.clone()
                     w_ra[i] = (w_ra[i] + parameter) / 2.0 - parameter.grad / (
                         2.0 * alpha
                     )

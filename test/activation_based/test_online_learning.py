@@ -398,3 +398,28 @@ def test_online_dropconnect_reuses_mask_with_current_parameters(monkeypatch, bia
     reset_net(model)
     model(x[:, 0])
     assert len(draws) == (4 if bias else 2)
+
+
+def test_fptt_auxiliary_forward_starts_from_incoming_state():
+    from spikingjelly.activation_based import layer
+
+    model = nn.Sequential(
+        layer.Delay(delay_steps=1, step_mode="s"),
+        nn.Linear(1, 1, bias=False),
+    )
+    with torch.no_grad():
+        model[1].weight.fill_(1.0)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.25)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.tensor([1.0, 0.0, 0.0]).reshape(3, 1, 1)
+    outputs = []
+
+    def loss_fn(y, target):
+        outputs.append(y.item())
+        return nn.functional.mse_loss(y, target)
+
+    fptt_online_training(
+        model, optimizer, x, torch.zeros_like(x), loss_fn, alpha=1.0, w_ra=w_ra
+    )
+    assert outputs == [0.0, 0.0, 1.0, 0.5, 0.0]
+    assert model[1].weight.item() == pytest.approx(0.5625)
