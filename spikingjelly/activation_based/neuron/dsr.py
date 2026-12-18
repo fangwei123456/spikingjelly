@@ -107,7 +107,7 @@ class DSRIFNode(base.MemoryModule):
         self.v_threshold_lower_bound = v_threshold_lower_bound
         self.v_threshold_grad_scaling = v_threshold_grad_scaling
 
-    def extra_repr(self):
+    def extra_repr(self) -> str:
         return (
             super().extra_repr()
             + f", T={self.T}"
@@ -293,7 +293,7 @@ class DSRLIFNode(base.MemoryModule):
         self.v_threshold_lower_bound = v_threshold_lower_bound
         self.v_threshold_grad_scaling = v_threshold_grad_scaling
 
-    def extra_repr(self):
+    def extra_repr(self) -> str:
         return (
             super().extra_repr()
             + f", T={self.T}"

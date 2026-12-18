@@ -140,7 +140,7 @@ class GatedLIFNode(base.MemoryModule):
         self.register_memory("u", 0.0)
         param_shape = () if inplane is None else (inplane,)
         self.alpha, self.beta, self.gamma = [
-            nn.Parameter(0.2 * (torch.rand(param_shape, dtype=torch.float32) - 0.5))
+            nn.Parameter(0.2 * (torch.rand(param_shape, dtype=torch.float) - 0.5))
             for _ in range(3)
         ]
         init_linear_decay = (
