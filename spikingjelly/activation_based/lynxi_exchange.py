@@ -119,10 +119,7 @@ class BaseNode(nn.Module):
         raise NotImplementedError
 
     def _initial_v(self, x: torch.Tensor) -> torch.Tensor:
-        v = torch.zeros_like(x)
-        if self.v_reset is not None:
-            v = v + self.v_reset
-        return v
+        return torch.full_like(x, 0.0 if self.v_reset is None else self.v_reset)
 
     def single_step_forward(self, x: torch.Tensor, v: torch.Tensor = None):
         if v is None:
