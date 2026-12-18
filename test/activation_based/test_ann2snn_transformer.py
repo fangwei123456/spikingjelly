@@ -1729,6 +1729,24 @@ class TinyANNMHATransformerBlock(nn.Module):
         return x + self.fc2(self.act(self.fc1(self.norm2(x))))
 
 
+class TinyANNIndexedMHATransformerBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        norm = self.norm1(x)
+        attn = self.attn(
+            norm,
+            norm,
+            norm,
+            attn_mask=attn_mask,
+            need_weights=False,
+        )[0]
+        x = x + attn
+        return x + self.fc2(self.act(self.fc1(self.norm2(x))))
+
+
 class TinyANNFFNBlock(nn.Module):
     def __init__(self, embed_dim: int = 16, mlp_dim: int = 32, depth: int = 2) -> None:
         super().__init__()
@@ -2720,6 +2738,63 @@ def test_sta_transformer_recipe_spiking_encoder_stacks_mha_encoder():
 
     assert isinstance(modules["attn"], TDMultiheadAttention)
     assert hasattr(modules["getitem_sta_encoder"], "v_threshold")
+
+
+@pytest.mark.parametrize(
+    "make_recipe",
+    [
+        lambda: TransformerTDEquivalentRecipe(time_steps=4),
+        lambda: STATransformerRecipe(time_steps=4, mode="equivalent"),
+        lambda: STATransformerRecipe(
+            dataloader=[(torch.randn(2, 4, 8),)],
+            time_steps=4,
+            mode="spiking_encoder",
+        ),
+    ],
+    ids=["td_equivalent", "sta_equivalent", "sta_spiking_encoder"],
+)
+def test_indexed_mha_output_converts_like_unpacked_output(make_recipe):
+    torch.manual_seed(46)
+    unpacked = TinyANNMHATransformerBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
+    indexed = TinyANNIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16
+    ).eval()
+    indexed.load_state_dict(unpacked.state_dict())
+    x = torch.randn(2, 4, 8)
+
+    torch.manual_seed(0)
+    converted_unpacked = Converter(recipe=make_recipe()).convert(unpacked)
+    torch.manual_seed(0)
+    converted_indexed = Converter(recipe=make_recipe()).convert(indexed)
+
+    assert isinstance(
+        dict(converted_indexed.named_modules())["attn"], TDMultiheadAttention
+    )
+    torch.testing.assert_close(
+        _run_converted_multistep(converted_indexed, x),
+        _run_converted_multistep(converted_unpacked, x),
+        rtol=0.0,
+        atol=0.0,
+    )
+
+
+@pytest.mark.parametrize(
+    "make_recipe",
+    [
+        lambda: TransformerTDEquivalentRecipe(time_steps=4),
+        lambda: STATransformerRecipe(time_steps=4, mode="equivalent"),
+    ],
+    ids=["td_equivalent", "sta_equivalent"],
+)
+def test_indexed_mha_output_readout_matches_ann(make_recipe):
+    torch.manual_seed(47)
+    model = TinyANNIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16
+    ).eval()
+    converted = Converter(recipe=make_recipe()).convert(model)
+    x = torch.randn(2, 4, 8)
+
+    _assert_converted_readout_matches_ann(converted, model, x)
 
 
 def test_sta_transformer_recipe_rejects_mha_add_bias_kv():

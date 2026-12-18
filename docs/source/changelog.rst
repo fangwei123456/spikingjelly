@@ -58,6 +58,12 @@ spikingjelly.activation_based.examples
 - ``spiking_lstm_text`` normalizes each confusion-matrix row and saves figures before showing them.
 - ``cifar10_r11_enabling_spikebased_backpropagation`` samples Poisson input at every time-step, supports ``-T 1``, and ``--pretrained`` loads both the authors' checkpoint and its own saved best model.
 
+spikingjelly.activation_based.ann2snn
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``TransformerTDEquivalentRecipe`` and ``STATransformerRecipe`` convert ``MultiheadAttention`` outputs taken with ``[0]``, as they already did for ``out, _ = attn(...)``.
+- Single-step ``TDScaledDotProductAttention`` restarts its output accumulator when an input shape changes, like the multi-step path, instead of subtracting the previous output.
+
 2.1.0 - 2026-11-26
 ------------------
 
