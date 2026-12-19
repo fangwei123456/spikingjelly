@@ -427,6 +427,29 @@ def test_fptt_auxiliary_forward_starts_from_incoming_state():
     assert outputs == [0.0, 0.0, 1.0, 0.5, 0.0]
     assert model[1].weight.item() == pytest.approx(0.5625)
 
+    # The same Delay replayed alone returns a value that depends on no parameter,
+    # so backward is skipped and the parameter the model never uses contributes a
+    # zero gradient: only the regularization term updates it, 2.0 - 0.1 * (0.1 *
+    # (2.0 - 1.0)) and then 1.99 - 0.1 * (0.1 * (1.99 - 1.495)), while the running
+    # average becomes (1.0 + 1.99) / 2.
+    reset_net(model[0])
+    unused = nn.Parameter(torch.ones(1))
+    optimizer = torch.optim.SGD([unused], lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    with torch.no_grad():
+        unused.fill_(2.0)
+    fptt_online_training(
+        model[0],
+        optimizer,
+        x[:2],
+        torch.zeros_like(x[:2]),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+    assert unused.item() == pytest.approx(1.98505)
+    assert w_ra[0].item() == pytest.approx(1.495)
+
 
 def test_fptt_accepts_a_state_still_in_the_callers_graph():
     model = nn.Sequential(nn.Linear(2, 2), neuron.IFNode(step_mode="s"))
@@ -468,28 +491,3 @@ def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
         w_ra=w_ra,
     )
     assert len(masks) == 1
-
-
-def test_fptt_replayed_step_without_a_graph_contributes_zero_gradients():
-    model = layer.Delay(delay_steps=1, step_mode="s")
-    unused = nn.Parameter(torch.ones(1))
-    optimizer = torch.optim.SGD([unused], lr=0.1)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    with torch.no_grad():
-        unused.fill_(2.0)
-
-    fptt_online_training(
-        model,
-        optimizer,
-        torch.ones(2, 1, 1),
-        torch.zeros(2, 1, 1),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-    # The model never uses this parameter, so only the regularization term
-    # updates it: 2.0 - 0.1 * (0.1 * (2.0 - 1.0)) at the first step, then
-    # 1.99 - 0.1 * (0.1 * (1.99 - 1.495)) at the last step.
-    assert unused.item() == pytest.approx(1.98505)
-    # The replayed step has no graph, so its gradient is zero: (1.0 + 1.99) / 2.
-    assert w_ra[0].item() == pytest.approx(1.495)
