@@ -71,6 +71,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.ann2snn
 
 - `RateCodingRecipe` and `LocalThresholdBalancingRecipe` with `fuse_flag=True` skip Conv-BatchNorm fusion for convolution modules called more than once, which changed the outputs of the other calls.
+- `TDMultiheadAttention` now accepts both arguments and ignores `attn_mask` when `is_causal=True`.
 
 #### spikingjelly.datasets
 
