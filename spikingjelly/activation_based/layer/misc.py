@@ -4,7 +4,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch import Tensor
+from torch import Tensor, fx
 
 from .. import base, functional
 
@@ -249,6 +249,8 @@ class VotingLayer(nn.Module, base.StepModule):
 
         投票层，对 ``shape = [..., C * voting_size]`` 的输入在最后一维上做 ``kernel_size = voting_size, stride = voting_size`` 的平均池化
 
+        最后一维的长度必须是 ``voting_size`` 的整数倍，否则前向传播抛出 ``ValueError``。
+
         :param voting_size: 决定一个类别的投票数量
         :type voting_size: int
 
@@ -262,6 +264,9 @@ class VotingLayer(nn.Module, base.StepModule):
         * **English**
 
         Applies average pooling with ``kernel_size = voting_size, stride = voting_size`` on the last dimension of the input with ``shape = [..., C * voting_size]``
+
+        The size of the last dimension must be a multiple of ``voting_size``;
+        otherwise the forward pass raises ``ValueError``.
 
         :param voting_size: the voting numbers for determine a class
         :type voting_size: int
@@ -280,6 +285,12 @@ class VotingLayer(nn.Module, base.StepModule):
         )
 
     def single_step_forward(self, x: torch.Tensor):
+        # A traced shape has no concrete value to check, and branching on it fails.
+        if not isinstance(x, fx.Proxy) and x.shape[-1] % self.voting_size != 0:
+            raise ValueError(
+                f"VotingLayer expects the last dimension ({x.shape[-1]}) to be a "
+                f"multiple of voting_size ({self.voting_size})."
+            )
         return F.avg_pool1d(x.unsqueeze(1), self.voting_size, self.voting_size).squeeze(
             1
         )

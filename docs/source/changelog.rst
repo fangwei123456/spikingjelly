@@ -39,6 +39,9 @@ spikingjelly.activation_based.layer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``BatchNormThroughTime1d/2d/3d`` raise ``ValueError`` naming ``T`` when more than ``T`` time-steps arrive without ``reset()``, instead of ``IndexError``.
+- ``VotingLayer`` raises ``ValueError`` when the last dimension is not a multiple of ``voting_size`` instead of silently ignoring the remaining inputs.
+- ``DropConnectLinear`` raises a clear ``ValueError`` for training inputs that are not ``[B, in_features]``.
+- ``ConvTranspose1d``, ``ConvTranspose2d`` and ``ConvTranspose3d`` accept the ``output_size`` argument of their ``torch.nn`` counterparts in single-step and multi-step modes.
 
 spikingjelly.activation_based.lynxi_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
