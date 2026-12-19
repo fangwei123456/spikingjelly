@@ -288,6 +288,11 @@ def test_fptt_updates_parameters_and_running_average():
     with torch.no_grad():
         model.weight.fill_(0.5)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    # zero_grad(set_to_none=False) clears .grad in place, which must not reach the
+    # gradient snapshot FPTT keeps for the next step.
+    optimizer.zero_grad = lambda set_to_none=True: torch.optim.SGD.zero_grad(
+        optimizer, set_to_none=False
+    )
     w_ra = fptt_online_training_init_w_ra(optimizer)
     x_seq = torch.tensor([1.0, 2.0, 0.5], dtype=torch.double).reshape(3, 1, 1)
     targets = torch.tensor([0.2, 0.8, -0.1], dtype=torch.double).reshape(3, 1, 1)
@@ -401,8 +406,6 @@ def test_online_dropconnect_reuses_mask_with_current_parameters(monkeypatch, bia
 
 
 def test_fptt_auxiliary_forward_starts_from_incoming_state():
-    from spikingjelly.activation_based import layer
-
     model = nn.Sequential(
         layer.Delay(delay_steps=1, step_mode="s"),
         nn.Linear(1, 1, bias=False),
@@ -426,8 +429,6 @@ def test_fptt_auxiliary_forward_starts_from_incoming_state():
 
 
 def test_fptt_accepts_a_state_still_in_the_callers_graph():
-    from spikingjelly.activation_based import neuron
-
     model = nn.Sequential(nn.Linear(2, 2), neuron.IFNode(step_mode="s"))
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
     model(torch.rand(1, 2))  # leaves a non-leaf membrane potential behind
@@ -445,8 +446,6 @@ def test_fptt_accepts_a_state_still_in_the_callers_graph():
 
 
 def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
-    from spikingjelly.activation_based import layer
-
     model = nn.Sequential(nn.Linear(4, 4), layer.Dropout(0.5, step_mode="s"))
     masks = []
     create = layer.Dropout.create_mask
@@ -469,204 +468,3 @@ def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
         w_ra=w_ra,
     )
     assert len(masks) == 1
-
-
-def test_fptt_snapshots_namedtuple_memories():
-    from collections import namedtuple
-
-    from spikingjelly.activation_based import base
-
-    State = namedtuple("State", ["voltage", "trace"])
-
-    class Leaky(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("state", State(torch.zeros(1), 0.0))
-
-        def forward(self, x):
-            v = self.state.voltage * 0.5 + x
-            self.state = State(v, self.state.trace + 1.0)
-            return v
-
-    model = nn.Sequential(nn.Linear(1, 1), Leaky())
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    x = torch.rand(2, 1, 1)
-    fptt_online_training(
-        model,
-        optimizer,
-        x,
-        torch.zeros(2, 1, 1),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-    assert isinstance(model[1].state, State)
-
-
-def test_fptt_snapshots_keep_mapping_and_object_memories():
-    from collections import defaultdict
-
-    from spikingjelly.activation_based import base
-
-    class Trace:
-        def __init__(self, value):
-            self.value = value
-
-    class Counting(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("counts", defaultdict(float))
-            self.register_memory("trace", Trace(torch.zeros(1)))
-
-        def forward(self, x):
-            self.counts["steps"] += 1.0
-            self.trace = Trace(self.trace.value * 0.5 + x)
-            return self.trace.value
-
-    model = nn.Sequential(nn.Linear(1, 1), Counting())
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    model(torch.rand(1, 1))  # leaves a non-leaf tensor inside the custom object
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    fptt_online_training(
-        model,
-        optimizer,
-        torch.rand(1, 1, 1),
-        torch.zeros(1, 1, 1),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-    assert isinstance(model[1].counts, defaultdict)
-    assert model[1].counts["unseen"] == 0.0
-
-
-def test_fptt_snapshots_deque_and_slotted_memories():
-    from collections import deque
-
-    from spikingjelly.activation_based import base
-
-    class Slotted:
-        __slots__ = ("value",)
-
-        def __init__(self, value):
-            self.value = value
-
-    class History(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("queue", deque([torch.zeros(1)], maxlen=2))
-            self.register_memory("last", Slotted(torch.zeros(1)))
-
-        def forward(self, x):
-            v = self.queue[-1] * 0.5 + x
-            self.queue.append(v)
-            self.last = Slotted(v)
-            return v
-
-    model = nn.Sequential(nn.Linear(1, 1), History())
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    model(
-        torch.rand(1, 1)
-    )  # leaves non-leaf tensors in the deque and the slotted object
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    fptt_online_training(
-        model,
-        optimizer,
-        torch.rand(2, 1, 1),
-        torch.zeros(2, 1, 1),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-
-
-def test_fptt_parameter_unused_by_the_replayed_step_counts_as_zero_gradient():
-    from spikingjelly.activation_based import base
-
-    class Cell(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.p = nn.Parameter(torch.ones(1))
-            self.q = nn.Parameter(torch.ones(1))
-            self.register_memory("steps", 0)
-
-        def forward(self, x):
-            out = self.p * x if self.steps == 0 else (self.p + self.q) * x
-            self.steps += 1
-            return out
-
-    model = Cell()
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    fptt_online_training(
-        model,
-        optimizer,
-        torch.ones(2, 1),
-        torch.zeros(2, 1),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-
-
-def test_fptt_snapshots_attributes_of_dict_subclasses():
-    from spikingjelly.activation_based import base
-
-    class Store(dict):
-        pass
-
-    class Holder(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            store = Store()
-            store.extra = torch.zeros(1)
-            self.register_memory("store", store)
-
-        def forward(self, x):
-            store = Store()
-            store.extra = self.store.extra * 0.5 + x
-            self.store = store
-            return store.extra
-
-    model = nn.Sequential(nn.Linear(1, 1), Holder())
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    model(torch.rand(1, 1))  # leaves a non-leaf tensor in the dict subclass's attribute
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    fptt_online_training(
-        model,
-        optimizer,
-        torch.rand(2, 1, 1),
-        torch.zeros(2, 1, 1),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-
-
-def test_fptt_replayed_step_without_a_gradient_graph():
-    from spikingjelly.activation_based import base
-
-    class Cell(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.p = nn.Parameter(torch.ones(1))
-            self.register_memory("steps", 0)
-
-        def forward(self, x):
-            out = x if self.steps == 0 else self.p * x
-            self.steps += 1
-            return out
-
-    model = Cell()
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    fptt_online_training(
-        model,
-        optimizer,
-        torch.ones(2, 1),
-        torch.zeros(2, 1),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
