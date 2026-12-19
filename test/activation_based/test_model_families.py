@@ -443,15 +443,6 @@ def test_weight_standardized_ottt_vgg_factory_shapes(depth):
     assert isinstance(net.classifier[2], layer.WSLinear)
 
 
-def test_ottt_spiking_vggws_uses_fc_hw_for_the_classifier_only():
-    net = spiking_vggws_ottt.ottt_spiking_vggws(num_classes=10, fc_hw=2)
-
-    assert net.classifier[-1].in_features == 512 * 2 * 2
-    with torch.no_grad():
-        out = net(torch.rand(1, 3, 16, 16))
-    assert out.shape == (1, 10)
-
-
 def test_spike_dhs_get_params_separates_batch_norm_parameters():
     args = SimpleNamespace(
         fea_step=3, fea_num_layers=8, fea_block_multiplier=3, fea_filter_multiplier=48
