@@ -608,3 +608,65 @@ def test_fptt_parameter_unused_by_the_replayed_step_counts_as_zero_gradient():
         alpha=0.1,
         w_ra=w_ra,
     )
+
+
+def test_fptt_snapshots_attributes_of_dict_subclasses():
+    from spikingjelly.activation_based import base
+
+    class Store(dict):
+        pass
+
+    class Holder(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            store = Store()
+            store.extra = torch.zeros(1)
+            self.register_memory("store", store)
+
+        def forward(self, x):
+            store = Store()
+            store.extra = self.store.extra * 0.5 + x
+            self.store = store
+            return store.extra
+
+    model = nn.Sequential(nn.Linear(1, 1), Holder())
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    model(torch.rand(1, 1))  # leaves a non-leaf tensor in the dict subclass's attribute
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    fptt_online_training(
+        model,
+        optimizer,
+        torch.rand(2, 1, 1),
+        torch.zeros(2, 1, 1),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+
+
+def test_fptt_replayed_step_without_a_gradient_graph():
+    from spikingjelly.activation_based import base
+
+    class Cell(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.p = nn.Parameter(torch.ones(1))
+            self.register_memory("steps", 0)
+
+        def forward(self, x):
+            out = x if self.steps == 0 else self.p * x
+            self.steps += 1
+            return out
+
+    model = Cell()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    fptt_online_training(
+        model,
+        optimizer,
+        torch.ones(2, 1),
+        torch.zeros(2, 1),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )

@@ -81,17 +81,20 @@ def _detached_copy(value):
         seen.add(id(item))
         if isinstance(item, torch.Tensor):
             memo[id(item)] = item.detach().clone()
-        elif isinstance(item, dict):
+            continue
+        if isinstance(item, type):
+            continue
+        if isinstance(item, dict):
             stack.extend(item.values())
         elif isinstance(item, (list, tuple, set, frozenset, collections.deque)):
             stack.extend(item)
-        elif not isinstance(item, type):
-            if hasattr(item, "__dict__"):
-                stack.extend(vars(item).values())
-            for klass in type(item).__mro__:
-                for slot in getattr(klass, "__slots__", ()):
-                    if isinstance(slot, str) and hasattr(item, slot):
-                        stack.append(getattr(item, slot))
+        # Instance attributes, also of dict and list subclasses.
+        if hasattr(item, "__dict__"):
+            stack.extend(vars(item).values())
+        for klass in type(item).__mro__:
+            for slot in getattr(klass, "__slots__", ()):
+                if isinstance(slot, str) and hasattr(item, slot):
+                    stack.append(getattr(item, slot))
     return copy.deepcopy(value, memo)
 
 
@@ -286,7 +289,10 @@ def fptt_online_training(
                 module._memories = _replay_state(module, state, after_main)
             y_t = model(x_t)
             loss_t = f_loss_t(y_t, target_t)
-            loss_t.backward()
+            # A replayed step whose output does not depend on the parameters has no graph:
+            # every parameter then gets the zero gradient below.
+            if loss_t.requires_grad:
+                loss_t.backward()
             with torch.no_grad():
                 for i, parameter in enumerate(parameters):
                     if not parameter.requires_grad:
