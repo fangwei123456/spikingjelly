@@ -53,10 +53,16 @@ spikingjelly.activation_based.lynxi_exchange
 
 - Lynxi IF and LIF neurons now start at the configured ``v_reset``, LIF neurons leak toward it, and converted ``BatchNorm2d`` layers preserve ``track_running_stats``.
 
+spikingjelly.activation_based.profiler
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Hook-based profilers accept a single model or module class, skip modules without a timed call left after ``warmup`` instead of dividing by zero, and no longer print an ``AttributeError`` after a failed constructor.
+
 spikingjelly.activation_based.op_counter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - NeuroMC counts grouped and depthwise convolutions with their per-group input channels, as the reference model does, instead of overstating MACs by a factor of ``groups``. Their input-gradient partial-sum traffic now also reduces over per-group output channels.
+- Lemaire energy estimation accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
