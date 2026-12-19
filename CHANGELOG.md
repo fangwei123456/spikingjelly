@@ -22,11 +22,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.learning
 
-- `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and restores the main forward's outgoing state afterwards, so FPTT updates match the paper.
-- The replayed step reuses the main forward's mask for `layer.Dropout`, `layer.Dropout2d` and invariant `layer.DropConnectLinear`; other dropout layers still sample fresh masks.
-- `fptt_online_training` stores the replayed gradient as a copy, so `zero_grad(set_to_none=False)` no longer changes later updates.
-- A replayed step that skips a parameter or has no graph now contributes a zero gradient instead of raising.
-- Memory snapshots now accept states that are still attached to a caller's graph.
+- `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
 
 #### spikingjelly.activation_based.functional
 

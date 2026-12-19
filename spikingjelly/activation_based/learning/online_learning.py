@@ -147,9 +147,10 @@ def fptt_online_training(
     :class:`spikingjelly.activation_based.layer.DropConnectLinear` 生效；
     普通 ``nn.Dropout`` 与 ``invariant=False`` 的 ``DropConnectLinear`` 在重放时仍重新采样。
 
-    辅助前向得到的梯度以副本形式保存，``optimizer.zero_grad(set_to_none=False)``
-    的就地清零不会改变后续更新。若重放步未使用某个参数，或重放输出不依赖任何参数
-    （此时跳过 ``backward``），该参数按零梯度参与运行平均更新，不再抛出异常。
+    辅助前向的梯度以副本保存，``optimizer.zero_grad(set_to_none=False)``
+    的就地清零不会改变后续更新。重放步未使用某个参数时，该参数的梯度按零处理；
+    重放输出不依赖任何参数时，重放损失没有计算图，此时跳过 ``backward``，
+    所有参数的梯度都按零处理。
 
     :param model: 神经网络
     :type model: nn.Module
@@ -209,11 +210,11 @@ def fptt_online_training(
     ``invariant=False`` still sample fresh masks during the replay.
 
     The gradient of the auxiliary forward is stored as a copy, so clearing it in
-    place with ``optimizer.zero_grad(set_to_none=False)`` no longer changes later
-    updates. A parameter that the replayed step does not use, or a replayed step
-    whose output does not depend on any parameter (its ``backward`` is then
-    skipped), contributes a zero gradient to the running average instead of
-    raising.
+    place with ``optimizer.zero_grad(set_to_none=False)`` does not change later
+    updates. A parameter that the replayed step does not use contributes a zero
+    gradient; when the replayed output does not depend on any parameter, the
+    replayed loss has no graph, ``backward`` is skipped and every parameter
+    contributes a zero gradient.
 
     :param model: the neural network
     :type model: nn.Module
