@@ -42,7 +42,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - ILC neurons no longer modify their input sequence in place, and ILC and noisy neurons accept `v_reset=None` (soft reset) instead of failing at initialization.
 - `DSRIFNode`, `DSRLIFNode` and `GatedLIFNode` raise `ValueError` for input sequences whose length differs from `T`, instead of failing in backward, raising `IndexError` or truncating the output.
 - Noisy neurons raise `ValueError` for input sequences shorter than `T` instead of `IndexError`.
-- `ActivationAwareIFNode`, `STBIFNode`, `SynapseFilter`, `CubaLIFNode` and the STA Transformer's spike encoder raise `ValueError` on an input shape change without a reset, like `BaseNode`, instead of discarding their state; the STA encoder also converts its state, rather than discarding it, when the input dtype or device changes.
+- `ActivationAwareIFNode`, `STBIFNode`, `SynapseFilter`, `CubaLIFNode` and the STA Transformer’s spike encoder now raise `ValueError` on shape changes without reset; the encoder preserves state across dtype or device changes.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate `tau`, thresholds and the surrogate `alpha` like CUDA, and explicit `neuron_storage` training rejects a non-positive `alpha`.
 - CUDA `FlexSN` modules can be first called under `torch.compile` instead of failing on fake tensors; with Torch 2.11 and later this includes `fullgraph=True`.
 - CUDA `FlexSN` Triton kernels round halves to even like `torch.round`, and cores with infinite or NaN constants compile instead of failing with `NameError`.
