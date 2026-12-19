@@ -1,3 +1,4 @@
+import collections
 import copy
 from typing import Callable, Tuple
 
@@ -82,10 +83,15 @@ def _detached_copy(value):
             memo[id(item)] = item.detach().clone()
         elif isinstance(item, dict):
             stack.extend(item.values())
-        elif isinstance(item, (list, tuple, set, frozenset)):
+        elif isinstance(item, (list, tuple, set, frozenset, collections.deque)):
             stack.extend(item)
-        elif hasattr(item, "__dict__") and not isinstance(item, type):
-            stack.extend(vars(item).values())
+        elif not isinstance(item, type):
+            if hasattr(item, "__dict__"):
+                stack.extend(vars(item).values())
+            for klass in type(item).__mro__:
+                for slot in getattr(klass, "__slots__", ()):
+                    if isinstance(slot, str) and hasattr(item, slot):
+                        stack.append(getattr(item, slot))
     return copy.deepcopy(value, memo)
 
 
@@ -285,10 +291,14 @@ def fptt_online_training(
                 for i, parameter in enumerate(parameters):
                     if not parameter.requires_grad:
                         continue
-                    previous_gradients[i] = parameter.grad.clone()
-                    w_ra[i] = (w_ra[i] + parameter) / 2.0 - parameter.grad / (
-                        2.0 * alpha
+                    # A parameter the replayed step does not use has no gradient: it is zero.
+                    grad = (
+                        parameter.grad
+                        if parameter.grad is not None
+                        else torch.zeros_like(parameter)
                     )
+                    previous_gradients[i] = grad.clone()
+                    w_ra[i] = (w_ra[i] + parameter) / 2.0 - grad / (2.0 * alpha)
         optimizer.zero_grad()
 
         for module, state in zip(memory_modules, states):

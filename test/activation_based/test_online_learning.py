@@ -539,3 +539,72 @@ def test_fptt_snapshots_keep_mapping_and_object_memories():
     )
     assert isinstance(model[1].counts, defaultdict)
     assert model[1].counts["unseen"] == 0.0
+
+
+def test_fptt_snapshots_deque_and_slotted_memories():
+    from collections import deque
+
+    from spikingjelly.activation_based import base
+
+    class Slotted:
+        __slots__ = ("value",)
+
+        def __init__(self, value):
+            self.value = value
+
+    class History(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("queue", deque([torch.zeros(1)], maxlen=2))
+            self.register_memory("last", Slotted(torch.zeros(1)))
+
+        def forward(self, x):
+            v = self.queue[-1] * 0.5 + x
+            self.queue.append(v)
+            self.last = Slotted(v)
+            return v
+
+    model = nn.Sequential(nn.Linear(1, 1), History())
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    model(
+        torch.rand(1, 1)
+    )  # leaves non-leaf tensors in the deque and the slotted object
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    fptt_online_training(
+        model,
+        optimizer,
+        torch.rand(2, 1, 1),
+        torch.zeros(2, 1, 1),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+
+
+def test_fptt_parameter_unused_by_the_replayed_step_counts_as_zero_gradient():
+    from spikingjelly.activation_based import base
+
+    class Cell(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.p = nn.Parameter(torch.ones(1))
+            self.q = nn.Parameter(torch.ones(1))
+            self.register_memory("steps", 0)
+
+        def forward(self, x):
+            out = self.p * x if self.steps == 0 else (self.p + self.q) * x
+            self.steps += 1
+            return out
+
+    model = Cell()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    fptt_online_training(
+        model,
+        optimizer,
+        torch.ones(2, 1),
+        torch.zeros(2, 1),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
