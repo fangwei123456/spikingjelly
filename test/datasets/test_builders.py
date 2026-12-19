@@ -1,3 +1,4 @@
+import struct
 from pathlib import Path
 
 import h5py
@@ -15,7 +16,7 @@ from spikingjelly.datasets.shd import (
     SHDFrameFixedNumberBuilder,
     SpikingHeidelbergDigits,
 )
-from spikingjelly.datasets import cifar10_dvs
+from spikingjelly.datasets import bullying10k, cifar10_dvs, nav_gesture
 from spikingjelly.datasets.speechcommands import SpeechCommands
 
 
@@ -403,3 +404,101 @@ def test_speechcommands_discovers_noise_after_download(tmp_path, monkeypatch):
             tmp_path / "SpeechCommands" / "archive" / "_background_noise_" / "noise.wav"
         )
     ]
+
+
+@pytest.mark.parametrize(
+    "silence_cnt, expected",
+    [(0, [2 / 3, 1 / 3, 1 / 3]), (1, [0.4, 0.2, 0.2, 0.4])],
+)
+def test_speechcommands_weights_accept_non_contiguous_labels(
+    tmp_path, silence_cnt, expected
+):
+    path = tmp_path / "SpeechCommands" / "speech_commands_v0.02"
+    for word, count in (("yes", 2), ("no", 1)):
+        (path / word).mkdir(parents=True)
+        for index in range(count):
+            (path / word / f"speaker_nohash_{index}.wav").touch()
+    (path / "validation_list.txt").write_text("")
+    (path / "testing_list.txt").write_text("")
+
+    # "_silence_" takes label 0, so the training files only use labels 1 and 2.
+    dataset = SpeechCommands(
+        {"_silence_": 0, "yes": 1, "no": 2},
+        str(tmp_path),
+        silence_cnt=silence_cnt,
+        split="train",
+    )
+
+    assert dataset.weights.tolist() == pytest.approx(expected)
+
+
+def test_bullying10k_split_does_not_depend_on_listing_order(tmp_path, monkeypatch):
+    listdir, walk = bullying10k.os.listdir, bullying10k.os.walk
+
+    def split(reverse: bool) -> list:
+        extract_root = tmp_path / f"extract_{reverse}"
+        raw_root = tmp_path / f"raw_{reverse}"
+        raw_root.mkdir()
+        for category in ("handshake", "kicking"):
+            for sample in range(3):
+                sample_dir = extract_root / category / f"s{sample}"
+                sample_dir.mkdir(parents=True)
+                for index in range(2):
+                    (sample_dir / f"f{index}.npy").touch()
+
+        def reordered_walk(top):
+            for dir_path, dir_names, file_names in walk(top):
+                dir_names.sort(reverse=reverse)
+                yield dir_path, dir_names, sorted(file_names, reverse=reverse)
+
+        converted = []
+        monkeypatch.setattr(
+            bullying10k.os,
+            "listdir",
+            lambda path: sorted(listdir(path), reverse=reverse),
+        )
+        monkeypatch.setattr(bullying10k.os, "walk", reordered_walk)
+        monkeypatch.setattr(
+            bullying10k,
+            "_convert_npy_to_npz",
+            lambda path, dst_dir, label: converted.append(
+                (dst_dir.name, Path(path).relative_to(extract_root).as_posix())
+            ),
+        )
+        bullying10k.Bullying10kClassification.create_raw_from_extracted(
+            extract_root, raw_root
+        )
+        return sorted(name for split_name, name in converted if split_name == "test")
+
+    expected = [
+        "handshake/s0/f0.npy",
+        "handshake/s2/f1.npy",
+        "kicking/s2/f0.npy",
+    ]
+    assert split(reverse=False) == expected
+    assert split(reverse=True) == expected
+
+
+def test_nav_gesture_reader_keeps_events_after_rejected_timestamps(tmp_path):
+    # (timestamp, x, y, polarity); the third event goes back in time.
+    events = [
+        (10, 1, 2, 0),
+        (20, 3, 4, 1),
+        (15, 5, 6, 0),
+        (30, 7, 8, 1),
+        (40, 9, 10, 0),
+    ]
+    dat_file = tmp_path / "sample_td.dat"
+    dat_file.write_bytes(
+        b"".join(
+            struct.pack("Q", t | x << 32 | y << 41 | p << 49) for t, x, y, p in events
+        )
+    )
+
+    timestamps, coords, polarities, _ = nav_gesture._readATIS_tddat(
+        str(dat_file), orig_at_zero=False
+    )
+
+    assert timestamps.tolist() == [10, 20, 30, 40]
+    assert coords.tolist() == [[1, 2], [3, 4], [7, 8], [9, 10]]
+    assert polarities.tolist() == [0, 1, 1, 0]

@@ -270,18 +270,21 @@ class Bullying10kClassification(NeuromorphicDatasetFolder):
         )
 
         all_files_labels = []
-        categories = [
+        # Sort categories, directories and files: the every-fifth-file test split
+        # must not depend on the file system's listing order.
+        categories = sorted(
             name
             for name in os.listdir(extract_root)
             if not name.endswith(".json") and not name.startswith(".")
-        ]
+        )
         for c in categories:
             cpath = extract_root / c
-            for dir_path, _, dir_file_names in os.walk(cpath):
+            for dir_path, dir_names, dir_file_names in os.walk(cpath):
+                dir_names.sort()
                 dir_path = Path(dir_path)
                 all_files_labels.extend(
                     (dir_path / name, BULLYING10K_CATEGORY_LABEL[c])
-                    for name in dir_file_names
+                    for name in sorted(dir_file_names)
                 )
         num_files = len(all_files_labels)
         all_files_labels = np.array(all_files_labels)
