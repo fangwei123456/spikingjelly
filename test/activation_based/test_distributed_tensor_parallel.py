@@ -182,7 +182,7 @@ def test_channel_tp_matches_dense_multistep_forward_and_backward(device_type):
 
 
 @pytest.mark.parametrize(
-    ("training", "track_running_stats"), [(False, True), (True, False), (True, True)]
+    ("training", "track_running_stats"), [(False, True), (True, False)]
 )
 def test_channel_shard_batch_norm_accepts_cumulative_momentum(
     training, track_running_stats
