@@ -47,7 +47,7 @@ class GatedLIFNode(base.MemoryModule):
         输入和输出的形状均为 ``[T, N, C, *]``，其中可选空间维可以省略；
         channel-wise 参数沿通道维 ``C`` 广播，layer-wise 参数由所有神经元共享。
 
-        :param T: 时间步数
+        :param T: 时间步数。输入序列的长度必须等于 ``T``，否则引发 ``ValueError``
         :type T: int
 
         :param inplane: 输入张量的通道数。
@@ -92,7 +92,8 @@ class GatedLIFNode(base.MemoryModule):
         dimensions. Channel-wise parameters broadcast along ``C``; layer-wise
         parameters are shared by all neurons.
 
-        :param T: number of time-steps
+        :param T: number of time-steps. The input sequence must have exactly
+            ``T`` steps; otherwise ``ValueError`` is raised
         :type T: int
 
         :param inplane: number of channels of the input tensor.
@@ -198,12 +199,21 @@ class GatedLIFNode(base.MemoryModule):
             + f", conduct={self.conduct}"
         )
 
+    def _check_sequence_length(self, x_seq: torch.Tensor) -> None:
+        if x_seq.shape[0] != self.T:
+            raise ValueError(
+                f"{type(self).__name__} expects T={self.T} time-steps, "
+                f"but the input has {x_seq.shape[0]}."
+            )
+
     def materialize_states(
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         step_mode: str,
     ) -> tuple[object, ...]:
+        # Runs before the forward pass, and indexing an empty sequence would fail first.
+        self._check_sequence_length(inputs[0])
         v = states[0]
         if not isinstance(v, torch.Tensor):
             v = torch.full_like(inputs[0][0], v)
@@ -216,6 +226,7 @@ class GatedLIFNode(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         x_seq = inputs[0]
+        self._check_sequence_length(x_seq)
         v = states[0]
         # A time slice is [N, C, *], so only existing spatial axes need padding.
         parameter_shape = (1, -1) + (1,) * (x_seq.ndim - 3)

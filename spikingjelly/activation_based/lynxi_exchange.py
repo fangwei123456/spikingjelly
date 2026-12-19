@@ -55,7 +55,8 @@ class BaseNode(nn.Module):
         :param v_threshold: 神经元膜电位的发放阈值
         :type v_threshold: float
 
-        :param v_reset: 神经元的硬重置电位。若为 ``None``，则采用软重置
+        :param v_reset: 神经元的硬重置电位，也是膜电位的初始值。若为 ``None``，
+            则采用软重置，膜电位初始值为 0
         :type v_reset: float
 
         :param step_mode: 步进模式，``'s'`` 为单步模式，``'m'`` 为多步模式
@@ -92,7 +93,9 @@ class BaseNode(nn.Module):
         :param v_threshold: Firing threshold of the membrane potential
         :type v_threshold: float
 
-        :param v_reset: Hard-reset potential. If ``None``, soft reset is used instead
+        :param v_reset: Hard-reset potential, also the initial membrane
+            potential. If ``None``, soft reset is used instead and the
+            membrane potential starts at 0
         :type v_reset: float
 
         :param step_mode: Step mode. ``'s'`` for single-step, ``'m'`` for multi-step
@@ -115,9 +118,12 @@ class BaseNode(nn.Module):
     def neuronal_charge(self, x: torch.Tensor, v: torch.Tensor):
         raise NotImplementedError
 
+    def _initial_v(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.full_like(x, 0.0 if self.v_reset is None else self.v_reset)
+
     def single_step_forward(self, x: torch.Tensor, v: torch.Tensor = None):
         if v is None:
-            v = torch.zeros_like(x)
+            v = self._initial_v(x)
         v = self.neuronal_charge(x, v)
 
         spike = (v >= self.v_threshold).to(x)
@@ -130,7 +136,7 @@ class BaseNode(nn.Module):
 
     def multi_step_forward(self, x_seq: torch.Tensor, v_init: torch.Tensor = None):
         if v_init is None:
-            v = torch.zeros_like(x_seq[0])
+            v = self._initial_v(x_seq[0])
         else:
             v = v_init
         spike_seq = []
@@ -232,7 +238,8 @@ class LIFNode(BaseNode):
 
         .. math::
 
-            v[t] = \left(1 - \frac{1}{\tau}\right)(v[t-1] - v_{\text{reset}}) +
+            v[t] = v_{\text{reset}} + \left(1 - \frac{1}{\tau}\right)
+            (v[t-1] - v_{\text{reset}}) +
             \begin{cases}
                 \dfrac{x[t]}{\tau} & \text{if decay\_input} \\
                 x[t] & \text{otherwise}
@@ -257,7 +264,8 @@ class LIFNode(BaseNode):
         :param v_threshold: 神经元膜电位的发放阈值
         :type v_threshold: float
 
-        :param v_reset: 神经元的硬重置电位。若为 ``None``，则采用软重置
+        :param v_reset: 神经元的硬重置电位，也是膜电位的初始值。若为 ``None``，
+            则采用软重置，膜电位初始值为 0
         :type v_reset: float
 
         :param step_mode: 步进模式，``'s'`` 为单步模式，``'m'`` 为多步模式
@@ -283,7 +291,8 @@ class LIFNode(BaseNode):
 
         .. math::
 
-            v[t] = \left(1 - \frac{1}{\tau}\right)(v[t-1] - v_{\text{reset}}) +
+            v[t] = v_{\text{reset}} + \left(1 - \frac{1}{\tau}\right)
+            (v[t-1] - v_{\text{reset}}) +
             \begin{cases}
                 \dfrac{x[t]}{\tau} & \text{if decay\_input} \\
                 x[t] & \text{otherwise}
@@ -308,7 +317,9 @@ class LIFNode(BaseNode):
         :param v_threshold: Firing threshold of the membrane potential
         :type v_threshold: float
 
-        :param v_reset: Hard-reset potential. If ``None``, soft reset is used instead
+        :param v_reset: Hard-reset potential, also the initial membrane
+            potential. If ``None``, soft reset is used instead and the
+            membrane potential starts at 0
         :type v_reset: float
 
         :param step_mode: Step mode. ``'s'`` for single-step, ``'m'`` for multi-step
@@ -329,7 +340,7 @@ class LIFNode(BaseNode):
         if self.v_reset is None:
             v = (1.0 - self.decay) * v
         else:
-            v = (1.0 - self.decay) * (v - self.v_reset)
+            v = self.v_reset + (1.0 - self.decay) * (v - self.v_reset)
 
         if self.decay_input:
             x = x * self.decay
@@ -437,7 +448,7 @@ def to_lynxi_supported_module(m_in: nn.Module, T: int):
             eps=m_in.eps,
             momentum=m_in.momentum,
             affine=m_in.affine,
-            track_running_stats=m_in.affine,
+            track_running_stats=m_in.track_running_stats,
         )
         m_out.load_state_dict(m_in.state_dict())
 

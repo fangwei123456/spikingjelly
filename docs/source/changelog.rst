@@ -30,6 +30,16 @@ spikingjelly.activation_based.encoding
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.layer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``BatchNormThroughTime1d/2d/3d`` raise ``ValueError`` naming ``T`` when more than ``T`` time-steps arrive without ``reset()``, instead of ``IndexError``.
+
+spikingjelly.activation_based.lynxi_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Lynxi IF and LIF neurons now start at the configured ``v_reset``, LIF neurons leak toward it, and converted ``BatchNorm2d`` layers preserve ``track_running_stats``.
+
 spikingjelly.activation_based.profiler
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -38,11 +48,16 @@ spikingjelly.activation_based.profiler
 spikingjelly.activation_based.op_counter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- NeuroMC counts grouped and depthwise convolutions with their per-group input channels, as the reference model does, instead of overstating MACs by a factor of ``groups``. Their input-gradient partial-sum traffic now also reduces over per-group output channels.
 - Lemaire energy estimation accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Fixed residual normalization for ``MPBNLIFNode`` with soft reset (``v_reset=None``) and a fixed threshold (``learnable_vth=False``) when using ``re_parameterize_v_threshold(normalize_residual=True)``.
+- ILC neurons no longer modify their input sequence in place, and ILC and noisy neurons accept ``v_reset=None`` (soft reset) instead of failing at initialization.
+- ``DSRIFNode``, ``DSRLIFNode`` and ``GatedLIFNode`` raise ``ValueError`` for input sequences whose length differs from ``T``, instead of failing in backward, raising ``IndexError`` or truncating the output.
+- Noisy neurons raise ``ValueError`` for input sequences shorter than ``T`` instead of ``IndexError``.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate ``tau``, thresholds and the surrogate ``alpha`` like CUDA, and explicit ``neuron_storage`` training rejects a non-positive ``alpha``.
 - CUDA ``FlexSN`` modules can be first called under ``torch.compile`` instead of failing on fake tensors; with Torch 2.11 and later this includes ``fullgraph=True``.
 - CUDA ``FlexSN`` Triton kernels round halves to even like ``torch.round``, and cores with infinite or NaN constants compile instead of failing with ``NameError``.
