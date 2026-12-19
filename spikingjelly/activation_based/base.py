@@ -219,34 +219,50 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
-def _detach_state(value):
+def _detach_state(value, memo=None):
     """Return ``value`` with every tensor detached from the autograd graph.
 
     Tensors are detached out of place, so tensors owned by the caller are never
-    modified. ``list``, ``tuple`` and ``dict`` (and their subclasses, such as a
-    namedtuple or a ``defaultdict``) are traversed recursively and rebuilt as new
-    containers of the same type; any other object is returned unchanged.
+    modified. ``list`` and ``dict`` (and subclasses such as ``defaultdict``) are
+    copied with the same type and filled with detached items and keys. A
+    ``tuple`` is rebuilt only when one of its items changes, keeping namedtuple
+    and other subclass types; an unchanged tuple is returned as is. ``memo``
+    maps ``id`` of a visited container to its result, so a container that holds
+    itself ends the recursion and shared containers stay shared. Any other
+    object is returned unchanged.
     """
     if isinstance(value, torch.Tensor):
         return value.detach()
+    if not isinstance(value, (tuple, list, dict)):
+        return value
+    if memo is None:
+        memo = {}
+    if id(value) in memo:
+        return memo[id(value)]
     if isinstance(value, tuple):
-        items = [_detach_state(v) for v in value]
-        if hasattr(value, "_fields"):  # namedtuple
-            return type(value)(*items)
-        if type(value) is tuple:
-            return tuple(items)
-        # Other tuple subclasses may take positional fields in ``__new__``.
-        return tuple.__new__(type(value), items)
+        items = [_detach_state(v, memo) for v in value]
+        if all(new is old for new, old in zip(items, value)):
+            out = value
+        elif hasattr(value, "_fields"):  # namedtuple
+            out = type(value)._make(items)
+        elif type(value) is tuple:
+            out = tuple(items)
+        else:
+            try:
+                out = type(value)(items)
+            except TypeError:  # ``__new__`` takes positional fields
+                out = tuple.__new__(type(value), items)
+        memo[id(value)] = out
+        return out
+    out = copy.copy(value)
+    memo[id(value)] = out
     if isinstance(value, list):
-        out = copy.copy(value)
-        out[:] = [_detach_state(v) for v in value]
-        return out
-    if isinstance(value, dict):
-        out = copy.copy(value)
+        out[:] = [_detach_state(v, memo) for v in value]
+    else:
+        out.clear()
         for k, v in value.items():
-            out[k] = _detach_state(v)
-        return out
-    return value
+            out[_detach_state(k, memo)] = _detach_state(v, memo)
+    return out
 
 
 class MemoryModule(nn.Module, StepModule):

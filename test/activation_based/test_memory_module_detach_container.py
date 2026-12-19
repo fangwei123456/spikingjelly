@@ -82,3 +82,32 @@ def test_detach_keeps_tuple_subclass_with_positional_constructor():
     m.detach()
     assert type(m.pair) is Pair
     assert not m.pair[0].requires_grad and not m.pair[1].requires_grad
+
+
+def test_detach_handles_self_reference_shared_containers_and_tensor_keys():
+    import time
+
+    class M(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("loop", None)
+            self.register_memory("shared", None)
+            self.register_memory("keyed", None)
+            self.register_memory("stamp", None)
+
+    m = M()
+    x = torch.tensor([1.0], requires_grad=True)
+    loop = [x * 2]
+    loop.append(loop)
+    inner = [x * 3]
+    m.loop = loop
+    m.shared = [inner, inner]
+    key = x * 4
+    m.keyed = {key: 1}
+    stamp = time.gmtime(0)
+    m.stamp = stamp
+    m.detach()
+    assert m.loop[1] is m.loop and not m.loop[0].requires_grad
+    assert m.shared[0] is m.shared[1] and not m.shared[0][0].requires_grad
+    assert not next(iter(m.keyed)).requires_grad and key.requires_grad
+    assert m.stamp is stamp
