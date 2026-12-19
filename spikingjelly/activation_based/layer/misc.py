@@ -4,7 +4,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch import Tensor
+from torch import Tensor, fx
 
 from .. import base, functional
 
@@ -46,6 +46,7 @@ class SynapseFilter(base.MemoryModule):
             I(t) = I(t-1) - (1 - S(t)) \frac{1}{\tau} I(t-1) + S(t)
 
         输出电流不仅取决于当前时刻的输入，还取决于之前的输入，使得该突触具有了一定的记忆能力。
+        改变输入形状前须调用 ``reset()``，否则抛出 ``ValueError``，不会静默丢弃已有电流。
 
         这种突触偶有使用，例如：
 
@@ -90,7 +91,8 @@ class SynapseFilter(base.MemoryModule):
             I(t) = I(t-1) - (1 - S(t)) \frac{1}{\tau} I(t-1) + S(t)
 
         The output current is not only determined by the present input but also by the previous input, which makes this
-        synapse have memory.
+        synapse have memory. Call ``reset()`` before changing the input shape; otherwise ``ValueError`` is raised
+        instead of silently discarding the stored current.
 
         This synapse is sometimes used, e.g.:
 
@@ -177,7 +179,11 @@ class SynapseFilter(base.MemoryModule):
             out_i = torch.full_like(x, out_i)
         elif isinstance(out_i, Tensor):
             if out_i.shape != x.shape:
-                out_i = torch.zeros_like(x)
+                raise ValueError(
+                    f"{type(self).__name__} state shape {tuple(out_i.shape)} does not "
+                    f"match input {tuple(x.shape)}; call reset_net(node) before "
+                    "changing input shape, or supply matching explicit states."
+                )
             elif out_i.dtype != x.dtype or out_i.device != x.device:
                 out_i = out_i.to(dtype=x.dtype, device=x.device)
         return (out_i,)
@@ -243,6 +249,8 @@ class VotingLayer(nn.Module, base.StepModule):
 
         投票层，对 ``shape = [..., C * voting_size]`` 的输入在最后一维上做 ``kernel_size = voting_size, stride = voting_size`` 的平均池化
 
+        最后一维的长度必须是 ``voting_size`` 的整数倍，否则前向传播抛出 ``ValueError``。
+
         :param voting_size: 决定一个类别的投票数量
         :type voting_size: int
 
@@ -256,6 +264,9 @@ class VotingLayer(nn.Module, base.StepModule):
         * **English**
 
         Applies average pooling with ``kernel_size = voting_size, stride = voting_size`` on the last dimension of the input with ``shape = [..., C * voting_size]``
+
+        The size of the last dimension must be a multiple of ``voting_size``;
+        otherwise the forward pass raises ``ValueError``.
 
         :param voting_size: the voting numbers for determine a class
         :type voting_size: int
@@ -274,6 +285,12 @@ class VotingLayer(nn.Module, base.StepModule):
         )
 
     def single_step_forward(self, x: torch.Tensor):
+        # A traced shape has no concrete value to check, and branching on it fails.
+        if not isinstance(x, fx.Proxy) and x.shape[-1] % self.voting_size != 0:
+            raise ValueError(
+                f"VotingLayer expects the last dimension ({x.shape[-1]}) to be a "
+                f"multiple of voting_size ({self.voting_size})."
+            )
         return F.avg_pool1d(x.unsqueeze(1), self.voting_size, self.voting_size).squeeze(
             1
         )

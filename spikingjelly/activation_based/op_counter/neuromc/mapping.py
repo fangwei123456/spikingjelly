@@ -22,6 +22,7 @@ class _Fragment:
     weight_numel: int
     output_numel: int
     mac_count: int
+    groups: int = 1
     conv_type: str = "--"
     b_type: int = 0
     t_type: int = 0
@@ -163,7 +164,9 @@ def _map_base_memory(fragment: _Fragment, config: MemoryHierarchyConfig):
         return totals, energy
 
     reduction_dim = (
-        fragment.loop_dims["K"]
+        # grad_input reduces over its own group's output channels only; K stays
+        # the full out_channels everywhere else, so divide here and nowhere else.
+        fragment.loop_dims["K"] // fragment.groups
         if fragment.core_type in {"bp_grad", "ann_be"}
         else fragment.loop_dims["C"]
     )

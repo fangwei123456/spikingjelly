@@ -15,12 +15,12 @@ class SimpleLIFNode(SimpleBaseNode):
         tau: float,
         decay_input: bool,
         v_threshold: float = 1.0,
-        v_reset: float = 0.0,
+        v_reset: Optional[float] = 0.0,
         surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
         detach_reset: bool = False,
-        step_mode="s",
-    ):
-        """
+        step_mode: str = "s",
+    ) -> None:
+        r"""
         **API Language** - :ref:`中文 <SimpleLIFNode.__init__-cn>` | :ref:`English <SimpleLIFNode.__init__-en>`
 
         ----
@@ -31,6 +31,21 @@ class SimpleLIFNode(SimpleBaseNode):
 
         基于 :class:`SimpleBaseNode` 充电-放电-重置接口的纯 PyTorch LIF 实现。
 
+        :param tau: 膜电位时间常数（详见 :class:`LIFNode`）
+        :type tau: float
+        :param decay_input: 输入是否参与衰减（详见 :class:`LIFNode`）
+        :type decay_input: bool
+        :param v_threshold: 神经元的阈值电压（详见父类）
+        :type v_threshold: float
+        :param v_reset: 神经元的重置电压；为 ``None`` 时使用软重置，充电时膜电位向 0 衰减（详见父类）
+        :type v_reset: Optional[float]
+        :param surrogate_function: 替代梯度函数（详见父类）
+        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param detach_reset: 是否将 reset 过程的计算图分离
+        :type detach_reset: bool
+        :param step_mode: 步进模式，可为 ``"s"`` 或 ``"m"``
+        :type step_mode: str
+
         ----
 
         .. _SimpleLIFNode.__init__-en:
@@ -40,34 +55,20 @@ class SimpleLIFNode(SimpleBaseNode):
         A pure-PyTorch LIF implementation built on the charge-fire-reset interface
         of :class:`SimpleBaseNode`.
 
-        :param tau: 膜电位时间常数（详见父类 :class:`LIFNode`）
+        :param tau: Membrane time constant (see :class:`LIFNode`)
         :type tau: float
-        :param decay_input: 输入是否参与衰减（详见父类）
-        :type decay_input: bool
-        :param v_threshold: 神经元的阈值电压（详见父类）
-        :type v_threshold: float
-        :param v_reset: 神经元的重置电压（详见父类）
-        :type v_reset: float
-        :param surrogate_function: 替代梯度函数（详见父类）
-        :type surrogate_function: surrogate.SurrogateFunctionBase
-        :param detach_reset: 是否将 reset 过程的计算图分离
-        :type detach_reset: bool
-        :param step_mode: 步进模式，可为 ``\"s\"`` 或 ``\"m\"``
-        :type step_mode: str
-
-        :param tau: Membrane time constant (see parent class :class:`LIFNode`)
-        :type tau: float
-        :param decay_input: Whether input participates in decay (see parent)
+        :param decay_input: Whether input participates in decay (see :class:`LIFNode`)
         :type decay_input: bool
         :param v_threshold: Threshold voltage of the neuron (see parent)
         :type v_threshold: float
-        :param v_reset: Reset voltage of the neuron (see parent)
-        :type v_reset: float
+        :param v_reset: Reset voltage of the neuron; ``None`` selects soft reset
+            and the charge decays toward 0 (see parent)
+        :type v_reset: Optional[float]
         :param surrogate_function: Surrogate gradient function (see parent)
         :type surrogate_function: surrogate.SurrogateFunctionBase
         :param detach_reset: Whether to detach reset graph in backward
         :type detach_reset: bool
-        :param step_mode: Step mode, either ``\"s\"`` or ``\"m\"``
+        :param step_mode: Step mode, either ``"s"`` or ``"m"``
         :type step_mode: str
         """
         super().__init__(
@@ -76,22 +77,59 @@ class SimpleLIFNode(SimpleBaseNode):
         self.tau = tau
         self.decay_input = decay_input
 
-    def neuronal_charge(self, x: torch.Tensor):
-        """
+    def neuronal_charge(self, x: torch.Tensor) -> None:
+        r"""
+        **API Language** - :ref:`中文 <SimpleLIFNode.neuronal_charge-cn>` | :ref:`English <SimpleLIFNode.neuronal_charge-en>`
+
+        ----
+
+        .. _SimpleLIFNode.neuronal_charge-cn:
+
+        * **中文**
+
+        根据单步输入更新膜电位 ``self.v``。当 ``v_reset`` 为 ``None`` 时（软重置），
+        充电方程中的 :math:`V_{reset}` 取 ``0``。
+
+        若 ``decay_input == True``：
+
+        .. math::
+            H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
+
+        若 ``decay_input == False``：
+
+        .. math::
+            H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
+
+        :param x: 单步输入张量
+        :type x: torch.Tensor
+
+        ----
+
+        .. _SimpleLIFNode.neuronal_charge-en:
+
+        * **English**
+
+        Update membrane potential ``self.v`` from a single-step input. When
+        ``v_reset`` is ``None`` (soft reset), :math:`V_{reset}` is taken as ``0``.
+
         If ``decay_input == True``:
 
-            .. math::
-                H[t] = V[t-1] + \\frac{1}{\\tau}(X[t] - (V[t-1] - V_{reset}))
+        .. math::
+            H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
 
         If ``decay_input == False``:
 
-            .. math::
-                H[t] = V[t-1] - \\frac{1}{\\tau}(V[t-1] - V_{reset}) + X[t]
+        .. math::
+            H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
+
+        :param x: Single-step input tensor
+        :type x: torch.Tensor
         """
+        v_reset = 0.0 if self.v_reset is None else self.v_reset
         if self.decay_input:
-            self.v = self.v + (self.v_reset - self.v + x) / self.tau
+            self.v = self.v + (v_reset - self.v + x) / self.tau
         else:
-            self.v = self.v + (self.v_reset - self.v) / self.tau + x
+            self.v = self.v + (v_reset - self.v) / self.tau + x
 
 
 class LIFNode(BaseNode):

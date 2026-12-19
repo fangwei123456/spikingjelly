@@ -210,13 +210,16 @@ class _STASpikeEncoder(base.MemoryModule):
     ) -> tuple[object, ...]:
         x = inputs[0][0] if step_mode == "m" else inputs[0]
         mem = states[0]
-        if (
-            mem is None
-            or mem.shape != x.shape
-            or mem.device != x.device
-            or mem.dtype != x.dtype
-        ):
+        if mem is None:
             mem = torch.zeros_like(x)
+        elif mem.shape != x.shape:
+            raise ValueError(
+                f"{type(self).__name__} state shape {tuple(mem.shape)} does not "
+                f"match input {tuple(x.shape)}; call reset_net(node) before "
+                "changing input shape, or supply matching explicit states."
+            )
+        elif mem.device != x.device or mem.dtype != x.dtype:
+            mem = mem.to(dtype=x.dtype, device=x.device)
         return (mem,)
 
     def single_step_functional_forward(

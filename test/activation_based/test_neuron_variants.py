@@ -26,6 +26,23 @@ def test_dsr_neuron_backward_does_not_require_distributed(node_type, kwargs):
     assert torch.isfinite(node.v_threshold.grad)
 
 
+@pytest.mark.parametrize("steps", [0, 2, 6])
+@pytest.mark.parametrize(
+    ("node_type", "kwargs"),
+    [
+        (DSRIFNode, {}),
+        (DSRLIFNode, {"tau": 2.0, "delta_t": 0.05}),
+    ],
+)
+def test_dsr_neuron_rejects_a_sequence_length_different_from_t(
+    node_type, kwargs, steps
+):
+    node = node_type(T=4, **kwargs)
+
+    with pytest.raises(ValueError, match=f"T=4.*{steps}"):
+        node(torch.randn(steps, 2, 3, requires_grad=True))
+
+
 @pytest.mark.parametrize(
     ("shape", "learnable_vth"),
     [((8, 4), False), ((8, 4, 3, 3), True)],
@@ -58,6 +75,29 @@ def test_mpbn_threshold_reparameterization_preserves_eval_result(shape, learnabl
     assert torch.allclose(folded.v, node.v, atol=1e-5, rtol=1e-5)
     actual.sum().backward()
     assert torch.isfinite(x.grad).all()
+
+
+@pytest.mark.parametrize("v_reset", [0.0, None], ids=["hard_reset", "soft_reset"])
+@pytest.mark.parametrize("shape", [(6, 8, 4), (6, 8, 4, 3, 3)])
+def test_mpbn_threshold_folding_preserves_multi_step_eval_result(shape, v_reset):
+    width = shape[2]
+    kwargs = {"out_features": width} if len(shape) == 3 else {"out_channels": width}
+    node = MPBNLIFNode(tau=2.0, v_reset=v_reset, step_mode="m", **kwargs).train()
+    for _ in range(3):
+        functional.reset_net(node)
+        node(torch.randn(*shape) * 2 + 0.5)
+    functional.reset_net(node)
+    node.eval()
+    folded = copy.deepcopy(node)
+    folded.re_parameterize_v_threshold(normalize_residual=True)
+    x = torch.randn(*shape) * 2 + 0.5
+
+    expected = node(x)
+    actual = folded(x)
+
+    assert expected.any()
+    assert torch.equal(actual, expected)
+    torch.testing.assert_close(folded.v, node.v, atol=1e-5, rtol=1e-5)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])

@@ -181,6 +181,25 @@ def test_channel_tp_matches_dense_multistep_forward_and_backward(device_type):
         )
 
 
+@pytest.mark.parametrize(
+    ("training", "track_running_stats"), [(False, True), (True, False)]
+)
+def test_channel_shard_batch_norm_accepts_cumulative_momentum(
+    training, track_running_stats
+):
+    torch.manual_seed(0)
+    source = layer.BatchNorm2d(
+        4, momentum=None, track_running_stats=track_running_stats
+    ).train(training)
+    batch_norm = ChannelShardBatchNorm2d(copy.deepcopy(source), None).train(training)
+    for _ in range(2):
+        x = torch.randn(2, 4, 3, 3)
+        torch.testing.assert_close(batch_norm(x), source(x))
+    if track_running_stats:
+        torch.testing.assert_close(batch_norm.running_mean, source.running_mean)
+        torch.testing.assert_close(batch_norm.running_var, source.running_var)
+
+
 def test_channel_shard_batch_norm_updates_stats_once_under_memopt():
     source = layer.BatchNorm2d(4, step_mode="m")
     batch_norm = ChannelShardBatchNorm2d(source, None)

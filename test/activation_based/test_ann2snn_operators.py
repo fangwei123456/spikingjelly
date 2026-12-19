@@ -1490,6 +1490,18 @@ class TestTDMultiheadAttention:
                 torch.randn(1, 5, 8),
             )
 
+    @pytest.mark.parametrize("step_mode", ["s", "m"])
+    def test_causal_attention_accepts_explicit_attention_mask(self, step_mode):
+        op = TDMultiheadAttention(embed_dim=8, num_heads=2, step_mode=step_mode)
+        x = torch.randn(4, 2, 5, 8) if step_mode == "m" else torch.randn(2, 5, 8)
+        attn_mask = torch.triu(torch.full((5, 5), float("-inf")), diagonal=1)
+
+        y, _ = op(x, x, x, need_weights=False, attn_mask=attn_mask, is_causal=True)
+        functional.reset_net(op)
+        expected, _ = op(x, x, x, need_weights=False, is_causal=True)
+
+        torch.testing.assert_close(y, expected, rtol=0.0, atol=0.0)
+
     def test_rejects_unsupported_forward_options(self):
         op = TDMultiheadAttention(embed_dim=8, num_heads=2)
         x_seq = torch.randn(4, 2, 5, 8)
@@ -1506,27 +1518,6 @@ class TestTDMultiheadAttention:
             )
         with pytest.raises(ValueError, match="average_attn_weights=False"):
             op(x_seq, x_seq, x_seq, need_weights=False, average_attn_weights=False)
-        with pytest.raises(ValueError, match="attn_mask when is_causal=True"):
-            op(
-                x_seq,
-                x_seq,
-                x_seq,
-                need_weights=False,
-                attn_mask=torch.zeros(5, 5),
-                is_causal=True,
-            )
-
-        functional.set_step_mode(op, "s")
-        x = torch.randn(2, 5, 8)
-        with pytest.raises(ValueError, match="attn_mask when is_causal=True"):
-            op(
-                x,
-                x,
-                x,
-                need_weights=False,
-                attn_mask=torch.zeros(5, 5),
-                is_causal=True,
-            )
 
 
 @pytest.mark.parametrize("implementation", ["cpu", "reference"])
