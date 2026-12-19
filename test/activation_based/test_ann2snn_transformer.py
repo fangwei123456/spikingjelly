@@ -1758,6 +1758,32 @@ class TinyANNIndexedMHATransformerBlock(TinyANNMHATransformerBlock):
         return x + self.fc2(self.act(self.fc1(self.norm2(x))))
 
 
+class TinyANNRepeatedIndexedMHATransformerBlock(TinyANNIndexedMHATransformerBlock):
+    def __init__(self, *args, shared: bool = False, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.shared = shared
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        norm = self.norm1(x)
+        attn = self.attn(
+            norm,
+            norm,
+            norm,
+            attn_mask=attn_mask,
+            need_weights=False,
+        )
+        if self.shared:
+            y = attn[0]
+            x = x + y + y
+        else:
+            x = x + attn[0] + attn[0]
+        return x + self.fc2(self.act(self.fc1(self.norm2(x))))
+
+
 class TinyANNFFNBlock(nn.Module):
     def __init__(self, embed_dim: int = 16, mlp_dim: int = 32, depth: int = 2) -> None:
         super().__init__()
@@ -2003,6 +2029,21 @@ class TinyMHADefaultWeightsBlock(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         output, _ = self.attn(x, x, x)
         return output.mean(dim=1)
+
+
+class TinyMHAIndexedOutputBlock(nn.Module):
+    def __init__(self, index: int) -> None:
+        super().__init__()
+        self.attn = nn.MultiheadAttention(
+            8,
+            2,
+            dropout=0.0,
+            batch_first=True,
+        )
+        self.index = index
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.attn(x, x, x)[self.index].mean(dim=1)
 
 
 class TinyPositionalMHAMaskBlock(nn.Module):
@@ -2722,6 +2763,19 @@ def test_sta_transformer_recipe_rejects_mha_attention_weights():
         ).convert(model)
 
 
+@pytest.mark.parametrize("index", [1, -1])
+def test_sta_transformer_recipe_rejects_default_mha_weight_indices(index):
+    model = TinyMHAIndexedOutputBlock(index).eval()
+
+    with pytest.raises(ValueError, match="need_weights=False|attention weights"):
+        Converter(
+            recipe=STATransformerRecipe(
+                time_steps=4,
+                mode="equivalent",
+            )
+        ).convert(model)
+
+
 def test_sta_transformer_recipe_equivalent_replaces_mha_with_td_mha():
     model = TinyANNMHATransformerBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
 
@@ -2806,6 +2860,35 @@ def test_indexed_mha_output_readout_matches_ann(make_recipe):
     x = torch.randn(2, 4, 8)
 
     _assert_converted_readout_matches_ann(converted, model, x)
+
+
+def test_sta_spiking_encoder_shares_one_encoding_for_repeated_attention_reads():
+    torch.manual_seed(48)
+    repeated = TinyANNRepeatedIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16, shared=False
+    ).eval()
+    shared = TinyANNRepeatedIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16, shared=True
+    ).eval()
+    shared.load_state_dict(repeated.state_dict())
+    calibration = torch.randn(2, 4, 8)
+    x = torch.randn(2, 4, 8)
+
+    def convert(model):
+        return Converter(
+            recipe=STATransformerRecipe(
+                dataloader=[(calibration.clone(),)],
+                time_steps=4,
+                mode="spiking_encoder",
+            )
+        ).convert(model)
+
+    torch.testing.assert_close(
+        _run_converted_multistep(convert(repeated), x),
+        _run_converted_multistep(convert(shared), x),
+        rtol=0.0,
+        atol=0.0,
+    )
 
 
 def test_sta_transformer_recipe_rejects_mha_add_bias_kv():
