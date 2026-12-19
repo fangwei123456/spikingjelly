@@ -137,6 +137,20 @@ def fptt_online_training(
     当前参数顺序保持一致。优化器中冻结的参数保留其 ``w_ra`` 槽位，
     不更新对应的运行平均值。
 
+    除最后一步外，每个时间步在主前向之后还会用该步开始时的入站状态重放一次辅助前向，
+    用于计算本步的 FPTT 梯度，并在重放结束后恢复主前向的出站状态。
+    状态快照中的张量是 detached 副本，因此仍挂在调用方计算图上的记忆不会使快照失败。
+
+    重放会复用主前向采样得到的序列掩码，该行为仅对
+    :class:`spikingjelly.activation_based.layer.Dropout`（含
+    :class:`spikingjelly.activation_based.layer.Dropout2d`）和 ``invariant=True`` 的
+    :class:`spikingjelly.activation_based.layer.DropConnectLinear` 生效；
+    普通 ``nn.Dropout`` 与 ``invariant=False`` 的 ``DropConnectLinear`` 在重放时仍重新采样。
+
+    辅助前向得到的梯度以副本形式保存，``optimizer.zero_grad(set_to_none=False)``
+    的就地清零不会改变后续更新。若重放步未使用某个参数，或重放输出不依赖任何参数
+    （此时跳过 ``backward``），该参数按零梯度参与运行平均更新，不再抛出异常。
+
     :param model: 神经网络
     :type model: nn.Module
 
@@ -180,6 +194,26 @@ def fptt_online_training(
     be initialized by :func:`fptt_online_training_init_w_ra` and remain aligned
     with the current parameter order of ``optimizer``. Frozen parameters retained
     in the optimizer keep their slots and their running averages unchanged.
+
+    Except for the last step, each time step replays an auxiliary forward from
+    the step's incoming state after the main forward to compute that step's FPTT
+    gradient, and restores the main forward's outgoing state afterwards. Tensors
+    in a state snapshot are detached copies, so a memory still attached to a
+    caller's graph does not make the snapshot fail.
+
+    The replay reuses the sequence mask sampled by the main forward, which
+    applies only to :class:`spikingjelly.activation_based.layer.Dropout`
+    (including :class:`spikingjelly.activation_based.layer.Dropout2d`) and
+    :class:`spikingjelly.activation_based.layer.DropConnectLinear` with
+    ``invariant=True``; plain ``nn.Dropout`` and ``DropConnectLinear`` with
+    ``invariant=False`` still sample fresh masks during the replay.
+
+    The gradient of the auxiliary forward is stored as a copy, so clearing it in
+    place with ``optimizer.zero_grad(set_to_none=False)`` no longer changes later
+    updates. A parameter that the replayed step does not use, or a replayed step
+    whose output does not depend on any parameter (its ``backward`` is then
+    skipped), contributes a zero gradient to the running average instead of
+    raising.
 
     :param model: the neural network
     :type model: nn.Module
