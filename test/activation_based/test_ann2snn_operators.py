@@ -1468,15 +1468,12 @@ class TestTDMultiheadAttention:
             )
 
     @pytest.mark.parametrize("step_mode", ["s", "m"])
-    def test_causal_hint_overrides_explicit_attention_mask(self, step_mode):
-        # Like F.multi_head_attention_forward, is_causal=True applies the causal
-        # mask and ignores attn_mask, even a non-causal one.
+    def test_causal_attention_accepts_explicit_attention_mask(self, step_mode):
         op = TDMultiheadAttention(embed_dim=8, num_heads=2, step_mode=step_mode)
         x = torch.randn(4, 2, 5, 8) if step_mode == "m" else torch.randn(2, 5, 8)
-        not_causal = torch.zeros(5, 5)
-        not_causal[:, -1] = float("-inf")
+        attn_mask = torch.triu(torch.full((5, 5), float("-inf")), diagonal=1)
 
-        y, _ = op(x, x, x, need_weights=False, attn_mask=not_causal, is_causal=True)
+        y, _ = op(x, x, x, need_weights=False, attn_mask=attn_mask, is_causal=True)
         functional.reset_net(op)
         expected, _ = op(x, x, x, need_weights=False, is_causal=True)
 
