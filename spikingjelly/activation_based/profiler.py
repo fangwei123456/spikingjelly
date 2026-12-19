@@ -923,7 +923,7 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
             with LayerWiseFPCUDATimeProfiler((net,)) as prof:
                 net.eval()
                 with torch.no_grad():
-                    for _ in range(10):
+                    for _ in range(20):
                         x = torch.randn(32, 10)
                         _ = net(x)
             results = prof.export()
@@ -1126,7 +1126,7 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
         .. code-block:: python
 
             with LayerWiseBPCUDATimeProfiler((net,)) as prof:
-                for _ in range(10):
+                for _ in range(20):
                     x = torch.randn(32, 10, requires_grad=True)
                     y = net(x)
                     loss = y.sum()
