@@ -34,7 +34,8 @@ class STBIFNode(base.MemoryModule):
         QANN quantizer 的尺度 ``q_threshold`` 和量化边界构造状态动力学。
         每步返回 ``-q_threshold``、``0`` 或 ``q_threshold``，因此通常不是二值
         ``0/1`` spike。仅保留 ``q`` 和 ``acc_q`` 两个跨步状态；``reset()``
-        清空它们，下一次输入时重新初始化。``acc_q`` 记录已累计释放的量化整数，
+        清空它们，下一次输入时重新初始化；改变输入形状前须调用 ``reset()``，
+        否则抛出 ``ValueError``。``acc_q`` 记录已累计释放的量化整数，
         并被限制在
         ``[neg_min, pos_max]`` 内；``q`` 是量化残差，初始化为 ``0.5`` 以对应
         round-to-nearest 的量化偏置。
@@ -69,7 +70,9 @@ class STBIFNode(base.MemoryModule):
         ``q_threshold`` and quantization bounds. Each step returns
         ``-q_threshold``, ``0`` or ``q_threshold``, so it is generally not a binary
         ``0/1`` spike. Only ``q`` and ``acc_q`` persist across steps; ``reset()``
-        clears both, and the next input initializes them again. ``acc_q`` stores
+        clears both, and the next input initializes them again. Call
+        ``reset()`` before changing the input shape; otherwise ``ValueError``
+        is raised. ``acc_q`` stores
         the accumulated released quantized integer and
         is clamped by the effective ``[neg_min, pos_max]`` bounds. ``q`` is the
         quantized residual and starts from ``0.5`` to match round-to-nearest
@@ -142,9 +145,15 @@ class STBIFNode(base.MemoryModule):
     ) -> tuple[object, ...]:
         x = inputs[0] if step_mode == "s" else inputs[0][0]
         q, acc_q = states
-        if q is None or q.shape != x.shape:
+        if q is None:
             q = torch.full_like(x, 0.5)
             acc_q = torch.zeros_like(x)
+        elif q.shape != x.shape:
+            raise ValueError(
+                f"{type(self).__name__} state shape {tuple(q.shape)} does not "
+                f"match input {tuple(x.shape)}; call reset_net(node) before "
+                "changing input shape, or supply matching explicit states."
+            )
         else:
             q = q.to(x)
             acc_q = acc_q.to(x)

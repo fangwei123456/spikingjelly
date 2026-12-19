@@ -489,7 +489,8 @@ class ActivationAwareIFNode(base.MemoryModule):
             模式下保存 ``v_seq`` ，单步模式下不会累积。
         :type store_v_seq: bool
         :raises ValueError: 当 step_mode、channel_dim、threshold、offset、多步输入形状
-            或逐通道参数长度非法时抛出。
+            或逐通道参数长度非法时抛出；已保存的膜电位形状与输入不匹配时也会抛出，
+            改变输入形状前须调用 ``reset()``。
 
         ----
 
@@ -555,7 +556,9 @@ class ActivationAwareIFNode(base.MemoryModule):
             mode and does not accumulate it in single-step mode.
         :type store_v_seq: bool
         :raises ValueError: If step_mode, channel_dim, threshold, offset,
-            multi-step input shape, or channel-wise parameter length is invalid.
+            multi-step input shape, or channel-wise parameter length is invalid,
+            or if the stored membrane voltage does not match the input shape;
+            call ``reset()`` before changing the input shape.
         """
         super().__init__()
         if step_mode not in ("s", "m"):
@@ -723,8 +726,11 @@ class ActivationAwareIFNode(base.MemoryModule):
             v = torch.full_like(x, v, requires_grad=False)
         elif isinstance(v, torch.Tensor):
             if v.shape != x.shape:
-                fill_value = self.v_reset if self.v_reset is not None else 0.0
-                v = torch.full_like(x, fill_value, requires_grad=False)
+                raise ValueError(
+                    f"{type(self).__name__} state shape {tuple(v.shape)} does not "
+                    f"match input {tuple(x.shape)}; call reset_net(node) before "
+                    "changing input shape, or supply matching explicit states."
+                )
             elif v.dtype != x.dtype or v.device != x.device:
                 v = v.to(dtype=x.dtype, device=x.device)
         return (v, *states[1:])

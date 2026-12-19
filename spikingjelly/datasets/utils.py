@@ -1189,7 +1189,8 @@ def create_sub_dataset(
     :param ratio: 子数据集从原始数据集中复制的样本比例
     :type ratio: float
 
-    :param use_soft_link: 若为 ``True``，则使用软链接；否则直接复制文件
+    :param use_soft_link: 若为 ``True``，则使用软链接；否则直接复制文件。在没有符号链接权限的
+        Windows 上，``True`` 会退化为复制文件：副本占用额外磁盘空间，且不会随源文件更新
     :type use_soft_link: bool
 
     :param randomly: 若为 ``True``，则随机选择复制的文件。随机性由 ``numpy.random.seed`` 控制
@@ -1215,7 +1216,9 @@ def create_sub_dataset(
     :type ratio: float
 
     :param use_soft_link: if ``True``, the sub dataset will use soft links;
-        otherwise, it will copy files
+        otherwise, it will copy files. On Windows without the symlink privilege,
+        ``True`` falls back to copies, which use extra disk space and do not
+        follow later changes to the source files
     :type use_soft_link: bool
 
     :param randomly: if ``True``, the files copied from the origin dataset will
@@ -1246,7 +1249,7 @@ def create_sub_dataset(
                 source_file = os.path.join(e_root, e_file)
                 target_file = os.path.join(output_dir, os.path.basename(source_file))
                 if use_soft_link:
-                    os.symlink(source_file, target_file)
+                    _link_or_copy(Path(source_file), Path(target_file))
                 else:
                     shutil.copyfile(source_file, target_file)
             operation = "linked" if use_soft_link else "copied"

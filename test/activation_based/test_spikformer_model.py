@@ -114,7 +114,7 @@ def test_spiking_resnet_family_runs_multistep_forward_and_backward():
 
 
 def test_ottt_vgg_family_factory_runs_forward_and_backward():
-    model = ottt_spiking_vggws(num_classes=5).train()
+    model = ottt_spiking_vggws(num_classes=5, fc_hw=2).train()
     x = torch.randn(1, 3, 32, 32)
 
     output = model(x)
