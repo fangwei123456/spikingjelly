@@ -269,12 +269,48 @@ class NoisyBaseNode(nn.Module, base.MultiStepModule):
             self.v = (1.0 - spike) * self.v + spike * self.v_reset
 
     def init_tensor(self, data: torch.Tensor):
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        r"""
+        **API Language** - :ref:`中文 <NoisyBaseNode.init_tensor-cn>` | :ref:`English <NoisyBaseNode.init_tensor-en>`
+
+        ----
+
+        .. _NoisyBaseNode.init_tensor-cn:
+
+        * **中文**
+
+        在每次 :meth:`forward` 开始时初始化状态，因此状态不会跨调用保留。膜电位 ``v`` 的形状、
+        数据类型和设备与 ``data`` 相同，所有元素为 ``v_reset``；软重置（``v_reset`` 为 ``None``）
+        时所有元素为 0。
+
+        :param data: 用于确定形状、数据类型和设备的参考张量
+        :type data: torch.Tensor
+
+        ----
+
+        .. _NoisyBaseNode.init_tensor-en:
+
+        * **English**
+
+        Initialize the state at the start of every :meth:`forward`, so no state is kept
+        between calls. The membrane potential ``v`` has the shape, dtype and device of
+        ``data`` and is filled with ``v_reset``, or with 0 under soft reset
+        (``v_reset`` is ``None``).
+
+        :param data: Reference tensor that determines shape, dtype and device
+        :type data: torch.Tensor
+        """
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
 
     def _after_spike(self, t: int, spike: torch.Tensor):
         return None
 
     def forward(self, x_seq: torch.Tensor):
+        if x_seq.shape[0] < self.T:
+            raise ValueError(
+                f"{type(self).__name__} needs at least T={self.T} time-steps, "
+                f"but the input has {x_seq.shape[0]}."
+            )
         self.init_tensor(x_seq[0])
         y = []
         if self.is_training:
@@ -370,8 +406,41 @@ class NoisyCUBALIFNode(NoisyBaseNode):
         self.v = self.v * self.v_decay + self.c
 
     def init_tensor(self, data: torch.Tensor):
+        r"""
+        **API Language** - :ref:`中文 <NoisyCUBALIFNode.init_tensor-cn>` | :ref:`English <NoisyCUBALIFNode.init_tensor-en>`
+
+        ----
+
+        .. _NoisyCUBALIFNode.init_tensor-cn:
+
+        * **中文**
+
+        在每次 :meth:`forward` 开始时初始化状态，因此状态不会跨调用保留。膜电位 ``v`` 的形状、
+        数据类型和设备与 ``data`` 相同，所有元素为 ``v_reset``；软重置（``v_reset`` 为 ``None``）
+        时所有元素为 0。
+        突触电流 ``c`` 初始化为全零。
+
+        :param data: 用于确定形状、数据类型和设备的参考张量
+        :type data: torch.Tensor
+
+        ----
+
+        .. _NoisyCUBALIFNode.init_tensor-en:
+
+        * **English**
+
+        Initialize the state at the start of every :meth:`forward`, so no state is kept
+        between calls. The membrane potential ``v`` has the shape, dtype and device of
+        ``data`` and is filled with ``v_reset``, or with 0 under soft reset
+        (``v_reset`` is ``None``).
+        The synaptic current ``c`` starts from 0.
+
+        :param data: Reference tensor that determines shape, dtype and device
+        :type data: torch.Tensor
+        """
         self.c = torch.full_like(data, fill_value=0.0)
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
 
 
 class NoisyILCBaseNode(NoisyBaseNode):
@@ -445,8 +514,41 @@ class NoisyILCCUBALIFNode(NoisyILCBaseNode):
         self.v = self.v * self.v_decay + self.c
 
     def init_tensor(self, data: torch.Tensor):
+        r"""
+        **API Language** - :ref:`中文 <NoisyILCCUBALIFNode.init_tensor-cn>` | :ref:`English <NoisyILCCUBALIFNode.init_tensor-en>`
+
+        ----
+
+        .. _NoisyILCCUBALIFNode.init_tensor-cn:
+
+        * **中文**
+
+        在每次 :meth:`forward` 开始时初始化状态，因此状态不会跨调用保留。膜电位 ``v`` 的形状、
+        数据类型和设备与 ``data`` 相同，所有元素为 ``v_reset``；软重置（``v_reset`` 为 ``None``）
+        时所有元素为 0。
+        突触电流 ``c`` 初始化为全零。
+
+        :param data: 用于确定形状、数据类型和设备的参考张量
+        :type data: torch.Tensor
+
+        ----
+
+        .. _NoisyILCCUBALIFNode.init_tensor-en:
+
+        * **English**
+
+        Initialize the state at the start of every :meth:`forward`, so no state is kept
+        between calls. The membrane potential ``v`` has the shape, dtype and device of
+        ``data`` and is filled with ``v_reset``, or with 0 under soft reset
+        (``v_reset`` is ``None``).
+        The synaptic current ``c`` starts from 0.
+
+        :param data: Reference tensor that determines shape, dtype and device
+        :type data: torch.Tensor
+        """
         self.c = torch.full_like(data, fill_value=0.0)
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
 
 
 class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):
@@ -470,7 +572,7 @@ class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):
     :type num_node: int
     :param is_training: 为 ``True`` 时在输入上叠加噪声；为 ``False`` 时不加噪声。
     :type is_training: bool
-    :param T: ``forward`` 处理的仿真步数，输入的首维至少为 ``T``。
+    :param T: ``forward`` 处理的仿真步数，输入的首维至少为 ``T``，否则引发 ``ValueError``。
     :type T: int
     :param sigma_init: 可学习噪声幅值 ``sigma`` 的初始值，每个元素初始化为
         ``sigma_init / sqrt(num_node)``。
@@ -507,7 +609,7 @@ class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):
         noise is added.
     :type is_training: bool
     :param T: Number of simulation steps processed by ``forward``. The first input
-        dimension must be at least ``T``.
+        dimension must be at least ``T``; otherwise ``ValueError`` is raised.
     :type T: int
     :param sigma_init: Initial value of the learnable noise amplitude ``sigma``. Each
         element is initialized to ``sigma_init / sqrt(num_node)``.
@@ -560,6 +662,11 @@ class NoisyNonSpikingBaseNode(nn.Module, base.MultiStepModule):
         self.v = torch.full_like(data, fill_value=0.0)
 
     def forward(self, x_seq: torch.Tensor):
+        if x_seq.shape[0] < self.T:
+            raise ValueError(
+                f"{type(self).__name__} needs at least T={self.T} time-steps, "
+                f"but the input has {x_seq.shape[0]}."
+            )
         self.init_tensor(x_seq[0])
         v_seq = []
         if self.is_training:

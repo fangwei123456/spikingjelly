@@ -1467,6 +1467,17 @@ def test_sta_sequence_spike_encoder_clamps_zero_threshold():
     assert torch.count_nonzero(y_seq) == 0
 
 
+def test_sta_sequence_spike_encoder_converts_state_dtype_instead_of_resetting():
+    encoder = _STASpikeEncoder(torch.full((3,), 0.25), step_mode="s")
+    encoder(torch.full((2, 3), 0.1))
+    mem = encoder.mem.clone()
+
+    encoder(torch.zeros(2, 3, dtype=torch.float64))
+
+    assert encoder.mem.dtype == torch.float64
+    assert torch.allclose(encoder.mem, mem.double())
+
+
 class TinyUnsupportedSequenceOpClassifier(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x.permute(1, 0, 2)

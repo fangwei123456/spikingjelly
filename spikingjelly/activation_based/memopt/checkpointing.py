@@ -310,6 +310,9 @@ def checkpoint_module(
     tensor 沿 ``time_dim`` 分块，tensor 输出沿同一维拼接，非 tensor 输出必须在各
     分块中相同。输入的 device、dtype 和 backend 支持范围由被包装模块和压缩器决定。
 
+    多步 BatchNorm 使用当前批次统计量时，建议设为 ``chunks=1``。时间分块会让各块分别
+    计算统计量，结果可能与整段计算不同。
+
     :param module: 需要包装的模块。
     :type module: nn.Module
     :param compressor: 可选的首个位置 tensor 输入压缩器。``None`` 表示不压缩。
@@ -342,6 +345,10 @@ def checkpoint_module(
     ``time_dim``. Tensor outputs are concatenated along the same dimension, while
     non-tensor outputs must be identical across chunks. Supported devices, dtypes,
     and backends are determined by the wrapped module and compressor.
+
+    When a multi-step BatchNorm uses current-batch statistics, prefer ``chunks=1``.
+    Temporal chunking makes each chunk compute its own statistics, so the result may
+    differ from computing over the whole sequence.
 
     :param module: Module to wrap.
     :type module: nn.Module
