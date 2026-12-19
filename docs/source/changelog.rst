@@ -94,6 +94,12 @@ spikingjelly.datasets
 - NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Delete ``events_np/`` and frame directories to rebuild them.
 - ``create_sub_dataset(use_soft_link=True)`` copies files when Windows denies the symlink privilege, like the dataset builders.
 
+spikingjelly.activation_based.model
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- OTTT VGG models accept ``fc_hw`` instead of passing it to the neuron constructor and raising ``TypeError``.
+- SpikeDHS ``newFeature.get_params`` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
+
 2.1.0 - 2026-11-26
 ------------------
 
