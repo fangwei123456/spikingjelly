@@ -1,10 +1,20 @@
 import copy
 import math
+import warnings
 
 import pytest
 import torch
 
-from spikingjelly.activation_based import functional, lava_exchange, neuron, surrogate
+from spikingjelly.activation_based import (
+    functional,
+    lava_exchange,
+    layer,
+    neuron,
+    surrogate,
+)
+from spikingjelly.activation_based.ann2snn.recipes.sta_transformer import (
+    _STASpikeEncoder,
+)
 
 
 def _surrogate():
@@ -337,7 +347,7 @@ def test_materialize_states_is_pure():
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
 @pytest.mark.parametrize(
-    "node_type",
+    "build_module",
     [
         neuron.IFNode,
         neuron.LIFNode,
@@ -347,10 +357,17 @@ def test_materialize_states_is_pure():
         neuron.CUBALIFNode,
         neuron.IzhikevichNode,
         neuron.RAFNode,
+        layer.SynapseFilter,
+        neuron.ActivationAwareIFNode,
+        pytest.param(lambda: neuron.STBIFNode(0.25, level=8, sym=True), id="STBIFNode"),
+        pytest.param(lambda: lava_exchange.CubaLIFNode(0.5, 0.5), id="CubaLIFNode"),
+        pytest.param(
+            lambda: _STASpikeEncoder(torch.full((3,), 0.25)), id="_STASpikeEncoder"
+        ),
     ],
 )
-def test_state_shape_change_requires_reset(node_type, step_mode):
-    node = node_type()
+def test_state_shape_change_requires_reset(build_module, step_mode):
+    node = build_module()
     node.step_mode = step_mode
     reference = copy.deepcopy(node)
     first = torch.ones(4, 3) if step_mode == "s" else torch.ones(2, 4, 3)
@@ -902,6 +919,19 @@ def test_lava_broadcast_decay_gradient_is_reduced_per_parameter():
     )
 
 
+def test_lava_cuba_tensor_decays_are_copied_without_warning():
+    current_decay = torch.tensor([0.125, 0.25])
+    voltage_decay = torch.tensor([0.25, 0.5])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        node = lava_exchange.CubaLIFNode(
+            current_decay=current_decay, voltage_decay=voltage_decay
+        )
+
+    torch.testing.assert_close(node.current_decay, current_decay * node.p_scale)
+    torch.testing.assert_close(node.voltage_decay, voltage_decay * node.p_scale)
+
+
 @pytest.mark.parametrize("step_mode", ["s", "m"])
 @pytest.mark.parametrize("tensor_decay", [False, True])
 def test_lava_cuba_decay_gradients_do_not_require_input_gradients(
@@ -991,6 +1021,9 @@ def test_cuba_store_v_seq_accumulates_across_single_steps_until_reset():
     torch.testing.assert_close(node_s.voltage_state, node_m.voltage_state)
     assert node_s.i_seq is None
 
+    with pytest.raises(ValueError, match="call reset_net"):
+        node_s(torch.rand(5, 3))
+    node_s.reset()
     node_s(torch.rand(5, 3))
     assert node_s.v_seq.shape == (1, 5, 3)
     torch.testing.assert_close(node_s.v_seq, node_s.voltage_state.unsqueeze(0))

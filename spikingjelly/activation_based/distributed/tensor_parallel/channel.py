@@ -326,7 +326,8 @@ class _ChannelShardBatchNorm(nn.Module, base.StepModule):
         return f"step_mode={self.step_mode}, num_features={self.num_features}"
 
     def _batch_norm(self, x: torch.Tensor) -> torch.Tensor:
-        exponential_average_factor = self.momentum
+        # F.batch_norm needs a float; None (cumulative average) is set below.
+        exponential_average_factor = 0.0 if self.momentum is None else self.momentum
         if self.training and self.track_running_stats:
             self.num_batches_tracked.add_(1)
             if self.momentum is None:

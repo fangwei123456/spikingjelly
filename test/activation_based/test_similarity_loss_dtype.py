@@ -64,6 +64,42 @@ def test_gaussian_kernel_roundoff_matches_pairwise_distance(
     )
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA required"
+            ),
+        ),
+    ],
+)
+def test_gaussian_kernel_keeps_small_distances_between_large_inputs(device) -> None:
+    x = torch.tensor([[10000.0], [10002.0]], device=device, requires_grad=True)
+    y = torch.tensor(
+        [[10001.0], [10003.0], [10005.0]], device=device, requires_grad=True
+    )
+    reference_x = x.detach().double().requires_grad_()
+    reference_y = y.detach().double().requires_grad_()
+    difference = reference_x[:, None] - reference_y[None]
+    expected = (-difference.square().sum(-1) / 2).exp()
+    # Distinct weights keep opposite gradients from cancelling in the sum.
+    weight = torch.arange(1.0, expected.numel() + 1, device=device).view_as(expected)
+
+    actual = kernel_dot_product(x, y, "gaussian", 1.0)
+
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, expected.float())
+    gradients = torch.autograd.grad((actual * weight).sum(), (x, y))
+    expected_gradients = torch.autograd.grad(
+        (expected * weight).sum(), (reference_x, reference_y)
+    )
+    for gradient, expected_gradient in zip(gradients, expected_gradients):
+        torch.testing.assert_close(gradient, expected_gradient.float())
+
+
 def test_gaussian_spike_similarity_bce_roundoff() -> None:
     """Check a finite BCE and gradient for continuous spike representations."""
     spikes = torch.rand((2, 4, 8), generator=torch.Generator().manual_seed(0))

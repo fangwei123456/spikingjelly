@@ -66,7 +66,7 @@ class OTTTSpikingVGG(nn.Module):
         :type light_classifier: bool
         :param drop_rate: Dropout 比率
         :type drop_rate: float
-        :param kwargs: 传递给父类的额外参数
+        :param kwargs: 传给 ``spiking_neuron`` 的关键字参数和分类器的 ``fc_hw``
         :type kwargs: dict
 
         ----
@@ -91,11 +91,13 @@ class OTTTSpikingVGG(nn.Module):
         :type light_classifier: bool
         :param drop_rate: Dropout rate
         :type drop_rate: float
-        :param kwargs: Extra arguments for the parent class
+        :param kwargs: Keyword arguments for ``spiking_neuron`` and ``fc_hw`` for
+            the classifier
         :type kwargs: dict
         """
         super().__init__()
-        self.fc_hw = kwargs.get("fc_hw", 1)
+        # fc_hw sizes the classifier only; keep it out of the neuron kwargs.
+        self.fc_hw = kwargs.pop("fc_hw", 1)
         if weight_standardization:
             ws_scale = 2.74
         else:
@@ -251,7 +253,7 @@ def ottt_spiking_vggws(spiking_neuron: callable = neuron.OTTTLIFNode, **kwargs):
 
     :param spiking_neuron: 脉冲神经元层
     :type spiking_neuron: callable
-    :param kwargs: 传给 ``spiking_neuron`` 的关键字参数
+    :param kwargs: 传给 ``spiking_neuron`` 的关键字参数和分类器的 ``fc_hw``
     :type kwargs: dict
     :return: Spiking VGG（带权重标准化），用于 OTTT 训练
     :rtype: torch.nn.Module
@@ -266,7 +268,8 @@ def ottt_spiking_vggws(spiking_neuron: callable = neuron.OTTTLIFNode, **kwargs):
 
     :param spiking_neuron: Spiking neuron layer
     :type spiking_neuron: callable
-    :param kwargs: Keyword arguments for ``spiking_neuron``
+    :param kwargs: Keyword arguments for ``spiking_neuron`` and ``fc_hw`` for
+        the classifier
     :type kwargs: dict
     :return: Weight-standardized Spiking VGG for OTTT
     :rtype: torch.nn.Module

@@ -119,6 +119,61 @@ class TwoConvBN(nn.Module):
         return self.bn1(self.conv1(x))
 
 
+def _bn_with_stats(channels, offset):
+    bn = nn.BatchNorm2d(channels)
+    with torch.no_grad():
+        bn.running_mean.copy_(torch.linspace(-1.0, 1.0, channels) + offset)
+        bn.running_var.copy_(torch.linspace(0.5, 2.0, channels) + offset)
+        bn.weight.copy_(torch.linspace(2.0, 0.5, channels))
+        bn.bias.copy_(torch.linspace(-0.5, 0.5, channels) - offset)
+    return bn
+
+
+class SharedConvTwoBN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv2d(3, 3, 3, padding=1)
+        self.bn0 = _bn_with_stats(3, 0.0)
+        self.bn1 = _bn_with_stats(3, 1.0)
+
+    def forward(self, x):
+        x = F.relu(self.bn0(self.conv(x)))
+        return F.relu(self.bn1(self.conv(x)))
+
+
+class SharedConvSameBN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv2d(3, 3, 3, padding=1)
+        self.bn = _bn_with_stats(3, 0.5)
+
+    def forward(self, x):
+        x = F.relu(self.bn(self.conv(x)))
+        return F.relu(self.bn(self.conv(x)))
+
+
+class SharedConvOneBN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv2d(3, 3, 3, padding=1)
+        self.bn = _bn_with_stats(3, 0.5)
+
+    def forward(self, x):
+        return self.conv(F.relu(self.bn(self.conv(x))))
+
+
+class TwoConvSharedBN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv0 = nn.Conv2d(3, 3, 3, padding=1)
+        self.conv1 = nn.Conv2d(3, 3, 3, padding=1)
+        self.bn = _bn_with_stats(3, 0.5)
+
+    def forward(self, x):
+        x = F.relu(self.bn(self.conv0(x)))
+        return self.bn(self.conv1(x))
+
+
 class SimpleCNNNoBN(nn.Module):
     def __init__(self):
         super().__init__()
@@ -1643,14 +1698,16 @@ class TestConverterTDOperatorReplacement:
         with pytest.raises(ValueError, match="average_attn_weights=False"):
             _td_converter().convert(MHAWithAverageWeightsFalse())
 
-    def test_mha_causal_attention_rejects_explicit_mask_at_runtime(self):
-        model = MHAWithCausalMask()
+    def test_mha_causal_attention_with_explicit_mask_matches_ann_reference(self):
+        model = MHAWithCausalMask().eval()
         converted = _td_converter().convert(model)
         x_seq = torch.randn(4, 2, 5, 8)
-        mask = torch.zeros(5, 5)
+        mask = torch.triu(torch.full((5, 5), float("-inf")), diagonal=1)
 
-        with pytest.raises(ValueError, match="attn_mask"):
-            converted(x_seq, mask)
+        y_seq = converted(x_seq, mask)
+        expected = _apply_cumulative(model, x_seq, attn_mask=mask)
+
+        assert torch.allclose(y_seq.cumsum(dim=0), expected, atol=1e-5, rtol=1e-5)
 
 
 class TestFuse:
@@ -1729,6 +1786,31 @@ if any(isinstance(module, nn.BatchNorm2d) for module in fused.modules()):
 
         torch.testing.assert_close(unfused(x), expected)
         assert any(isinstance(module, nn.BatchNorm2d) for module in unfused.modules())
+
+    @pytest.mark.parametrize(
+        "model_cls", [SharedConvTwoBN, SharedConvSameBN, SharedConvOneBN]
+    )
+    def test_conv_bn_fusion_skips_convolutions_called_more_than_once(self, model_cls):
+        model = model_cls().eval()
+        fx_model = torch.fx.symbolic_trace(model)
+        x = torch.randn(2, 3, 8, 8)
+        expected = model(x)
+
+        fused = _fuse_conv_bn(fx_model, fuse_flag=True)
+
+        torch.testing.assert_close(fused(x), expected)
+        assert any(isinstance(module, nn.BatchNorm2d) for module in fused.modules())
+
+    def test_conv_bn_fusion_folds_a_shared_batch_norm_into_each_convolution(self):
+        model = TwoConvSharedBN().eval()
+        fx_model = torch.fx.symbolic_trace(model)
+        x = torch.randn(2, 3, 8, 8)
+        expected = model(x)
+
+        fused = _fuse_conv_bn(fx_model, fuse_flag=True)
+
+        torch.testing.assert_close(fused(x), expected, atol=1e-5, rtol=1e-5)
+        assert not any(isinstance(m, nn.BatchNorm2d) for m in fused.modules())
 
 
 class TestRateCodingConversion:

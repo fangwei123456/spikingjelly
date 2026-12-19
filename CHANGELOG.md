@@ -20,9 +20,16 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.functional
+
+- `t_last_seq_to_ann_forward` and `TLastSeqToANNContainer` accept random modules such as `nn.Dropout` in training mode, drawing independent values at each time-step.
+
 #### spikingjelly.activation_based.layer
 
 - `BatchNormThroughTime1d/2d/3d` raise `ValueError` naming `T` when more than `T` time-steps arrive without `reset()`, instead of `IndexError`.
+- `VotingLayer` raises `ValueError` when the last dimension is not a multiple of `voting_size` instead of silently ignoring the remaining inputs.
+- `DropConnectLinear` raises a clear `ValueError` for training inputs that are not `[B, in_features]`.
+- `ConvTranspose1d`, `ConvTranspose2d` and `ConvTranspose3d` accept the `output_size` argument of their `torch.nn` counterparts in single-step and multi-step modes.
 
 #### spikingjelly.activation_based.lynxi_exchange
 
@@ -43,9 +50,17 @@ Changes since `2.0.0.dev0`. For older releases, see
 - ILC neurons no longer modify their input sequence in place, and ILC and noisy neurons accept `v_reset=None` (soft reset) instead of failing at initialization.
 - `DSRIFNode`, `DSRLIFNode` and `GatedLIFNode` raise `ValueError` for input sequences whose length differs from `T`, instead of failing in backward, raising `IndexError` or truncating the output.
 - Noisy neurons raise `ValueError` for input sequences shorter than `T` instead of `IndexError`.
+- `ActivationAwareIFNode`, `STBIFNode`, `SynapseFilter`, `CubaLIFNode` and the STA Transformer’s spike encoder now raise `ValueError` on shape changes without reset; the encoder preserves state across dtype or device changes.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate `tau`, thresholds and the surrogate `alpha` like CUDA, and explicit `neuron_storage` training rejects a non-positive `alpha`.
 - CUDA `FlexSN` modules can be first called under `torch.compile` instead of failing on fake tensors; with Torch 2.11 and later this includes `fullgraph=True`.
 - CUDA `FlexSN` Triton kernels round halves to even like `torch.round`, and cores with infinite or NaN constants compile instead of failing with `NameError`.
+- `GatedLIFNode` draws its initial gates from Torch's generator, so `torch.manual_seed` makes them reproducible; seeded values differ from earlier releases.
+- `SimpleLIFNode` accepts `v_reset=None` (soft reset) like `LIFNode` instead of raising `TypeError`.
+- `DSRIFNode`, `DSRLIFNode` and `PSN` print their settings without stray commas; the DSR nodes also show `step_mode`.
+
+#### spikingjelly.activation_based.layer
+
+- `LinearRecurrentContainer` prints its settings without a leading comma.
 
 #### spikingjelly.activation_based.examples
 
@@ -57,6 +72,36 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `spiking_lstm_text` saves a `state_dict`, so its test mode loads the trained model; retrain models saved by earlier versions.
 - `spiking_lstm_text` normalizes each confusion-matrix row and saves figures before showing them.
 - `cifar10_r11_enabling_spikebased_backpropagation` samples Poisson input at every time-step, supports `-T 1`, and `--pretrained` loads both the authors' checkpoint and its own saved best model.
+
+#### spikingjelly.activation_based.ann2snn
+
+- `RateCodingRecipe` and `LocalThresholdBalancingRecipe` with `fuse_flag=True` skip Conv-BatchNorm fusion for convolution modules called more than once, which changed the outputs of the other calls.
+- `TDMultiheadAttention` now accepts both arguments and ignores `attn_mask` when `is_causal=True`.
+
+#### spikingjelly.datasets
+
+- `SpeechCommands` builds training sample weights when labels are not `0..K-1`, such as `_silence_` mapped to 0, instead of raising `IndexError`.
+- `Bullying10kClassification` sorts categories and files before its every-fifth-file test split, so the split no longer depends on the file system. Delete `events_np/` and frame directories to rebuild it.
+- NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Delete `events_np/` and frame directories to rebuild them.
+- `create_sub_dataset(use_soft_link=True)` copies files when Windows denies the symlink privilege, like the dataset builders.
+
+#### spikingjelly.activation_based.model
+
+- OTTT VGG models accept `fc_hw` instead of passing it to the neuron constructor and raising `TypeError`.
+- SpikeDHS `newFeature.get_params` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
+
+#### spikingjelly.activation_based.functional
+
+- `kernel_dot_product(kernel="gaussian")` accepts `x` and `y` with different numbers of rows, like the other kernels.
+- `kernel_dot_product(kernel="gaussian")` computes float32 distances in float64 on CPU and CUDA, which reduces cancellation for large, close inputs.
+
+#### spikingjelly.activation_based.lava_exchange
+
+- `CubaLIFNode` copies tensor decays without a `UserWarning`.
+
+#### spikingjelly.activation_based.distributed
+
+- `ChannelShardBatchNorm1d` and `ChannelShardBatchNorm2d` accept `momentum=None` in evaluation and without running statistics, like `torch.nn.BatchNorm2d`.
 
 ## 2.1.0 - 2026-11-26
 
