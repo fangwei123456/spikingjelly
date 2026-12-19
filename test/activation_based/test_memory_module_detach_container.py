@@ -94,6 +94,7 @@ def test_detach_handles_self_reference_shared_containers_and_tensor_keys():
             self.register_memory("shared", None)
             self.register_memory("keyed", None)
             self.register_memory("stamp", None)
+            self.register_memory("ring", None)
 
     m = M()
     x = torch.tensor([1.0], requires_grad=True)
@@ -106,8 +107,13 @@ def test_detach_handles_self_reference_shared_containers_and_tensor_keys():
     m.keyed = {key: 1}
     stamp = time.gmtime(0)
     m.stamp = stamp
+    holder = [x * 5]
+    ring = (holder,)
+    holder.append(ring)
+    m.ring = ring
     m.detach()
     assert m.loop[1] is m.loop and not m.loop[0].requires_grad
     assert m.shared[0] is m.shared[1] and not m.shared[0][0].requires_grad
     assert not next(iter(m.keyed)).requires_grad and key.requires_grad
     assert m.stamp is stamp
+    assert m.ring[0][1] is m.ring and not m.ring[0][0].requires_grad

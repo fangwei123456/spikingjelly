@@ -241,6 +241,8 @@ def _detach_state(value, memo=None):
         return memo[id(value)]
     if isinstance(value, tuple):
         items = [_detach_state(v, memo) for v in value]
+        if id(value) in memo:  # reached again through a container it holds
+            return memo[id(value)]
         if all(new is old for new, old in zip(items, value)):
             out = value
         elif hasattr(value, "_fields"):  # namedtuple
