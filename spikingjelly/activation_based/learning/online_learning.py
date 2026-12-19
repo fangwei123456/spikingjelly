@@ -1,3 +1,4 @@
+import collections
 import copy
 from typing import Callable, Tuple
 
@@ -58,6 +59,57 @@ def fptt_online_training_init_w_ra(optimizer: torch.optim.Optimizer) -> list:
     ]
 
 
+# Dropout and DropConnect masks sampled once for the whole sequence: the auxiliary forward
+# must reuse the main forward's mask instead of drawing a new subnetwork.
+_SEQUENCE_MASKS = ("mask", "weight_mask", "bias_mask")
+
+
+def _detached_copy(value):
+    """Deep copy of a memory value whose tensors are detached clones.
+
+    ``copy.deepcopy`` keeps every container type (dict subclasses, namedtuples, custom
+    objects) but refuses tensors that are still part of an autograd graph, so each tensor
+    reachable from ``value`` is entered in the memo as its detached clone first.
+    """
+    memo: dict = {}
+    seen: set = set()
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, torch.Tensor):
+            memo[id(item)] = item.detach().clone()
+            continue
+        if isinstance(item, type):
+            continue
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset, collections.deque)):
+            stack.extend(item)
+        # Instance attributes, also of dict and list subclasses.
+        if hasattr(item, "__dict__"):
+            stack.extend(vars(item).values())
+        for klass in type(item).__mro__:
+            for slot in getattr(klass, "__slots__", ()):
+                if isinstance(slot, str) and hasattr(item, slot):
+                    stack.append(getattr(item, slot))
+    return copy.deepcopy(value, memo)
+
+
+def _replay_state(module: nn.Module, incoming: dict, after_main: dict) -> dict:
+    from ..layer.dropout import DropConnectLinear, Dropout
+
+    if not isinstance(module, (Dropout, DropConnectLinear)):
+        return incoming
+    state = dict(incoming)
+    for name in _SEQUENCE_MASKS:
+        if state.get(name) is None and after_main.get(name) is not None:
+            state[name] = after_main[name]
+    return state
+
+
 def fptt_online_training(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -84,6 +136,21 @@ def fptt_online_training(
     ``w_ra`` 应由 :func:`fptt_online_training_init_w_ra` 初始化，并与 ``optimizer``
     当前参数顺序保持一致。优化器中冻结的参数保留其 ``w_ra`` 槽位，
     不更新对应的运行平均值。
+
+    除最后一步外，每个时间步在主前向之后还会用该步开始时的入站状态重放一次辅助前向，
+    用于计算本步的 FPTT 梯度，并在重放结束后恢复主前向的出站状态。
+    状态快照中的张量是 detached 副本，因此仍挂在调用方计算图上的记忆不会使快照失败。
+
+    重放会复用主前向采样得到的序列掩码，该行为仅对
+    :class:`spikingjelly.activation_based.layer.Dropout`（含
+    :class:`spikingjelly.activation_based.layer.Dropout2d`）和 ``invariant=True`` 的
+    :class:`spikingjelly.activation_based.layer.DropConnectLinear` 生效；
+    普通 ``nn.Dropout`` 与 ``invariant=False`` 的 ``DropConnectLinear`` 在重放时仍重新采样。
+
+    辅助前向的梯度以副本保存，``optimizer.zero_grad(set_to_none=False)``
+    的就地清零不会改变后续更新。重放步未使用某个参数时，该参数的梯度按零处理；
+    重放输出不依赖任何参数时，重放损失没有计算图，此时跳过 ``backward``，
+    所有参数的梯度都按零处理。
 
     :param model: 神经网络
     :type model: nn.Module
@@ -128,6 +195,26 @@ def fptt_online_training(
     be initialized by :func:`fptt_online_training_init_w_ra` and remain aligned
     with the current parameter order of ``optimizer``. Frozen parameters retained
     in the optimizer keep their slots and their running averages unchanged.
+
+    Except for the last step, each time step replays an auxiliary forward from
+    the step's incoming state after the main forward to compute that step's FPTT
+    gradient, and restores the main forward's outgoing state afterwards. Tensors
+    in a state snapshot are detached copies, so a memory still attached to a
+    caller's graph does not make the snapshot fail.
+
+    The replay reuses the sequence mask sampled by the main forward, which
+    applies only to :class:`spikingjelly.activation_based.layer.Dropout`
+    (including :class:`spikingjelly.activation_based.layer.Dropout2d`) and
+    :class:`spikingjelly.activation_based.layer.DropConnectLinear` with
+    ``invariant=True``; plain ``nn.Dropout`` and ``DropConnectLinear`` with
+    ``invariant=False`` still sample fresh masks during the replay.
+
+    The gradient of the auxiliary forward is stored as a copy, so clearing it in
+    place with ``optimizer.zero_grad(set_to_none=False)`` does not change later
+    updates. A parameter that the replayed step does not use contributes a zero
+    gradient; when the replayed output does not depend on any parameter, the
+    replayed loss has no graph, ``backward`` is skipped and every parameter
+    contributes a zero gradient.
 
     :param model: the neural network
     :type model: nn.Module
@@ -209,6 +296,10 @@ def fptt_online_training(
         target_t = target_seq[t]
         optimizer.zero_grad()
 
+        # Detached copies: the incoming state may still be part of a caller's graph.
+        incoming_states = [
+            _detached_copy(module._memories) for module in memory_modules
+        ]
         y_t = model(x_t)
         loss = f_loss_t(y_t, target_t)
         loss += (alpha / 2.0) * sum(
@@ -223,21 +314,32 @@ def fptt_online_training(
         optimizer.step()
         detach_net(model)
 
-        states = [copy.deepcopy(module._memories) for module in memory_modules]
+        states = [_detached_copy(module._memories) for module in memory_modules]
 
         optimizer.zero_grad()
         if t < x_seq.shape[0] - 1:
+            for module, state, after_main in zip(
+                memory_modules, incoming_states, states
+            ):
+                module._memories = _replay_state(module, state, after_main)
             y_t = model(x_t)
             loss_t = f_loss_t(y_t, target_t)
-            loss_t.backward()
+            # A replayed step whose output does not depend on the parameters has no graph:
+            # every parameter then gets the zero gradient below.
+            if loss_t.requires_grad:
+                loss_t.backward()
             with torch.no_grad():
                 for i, parameter in enumerate(parameters):
                     if not parameter.requires_grad:
                         continue
-                    previous_gradients[i] = parameter.grad
-                    w_ra[i] = (w_ra[i] + parameter) / 2.0 - parameter.grad / (
-                        2.0 * alpha
+                    # A parameter the replayed step does not use has no gradient: it is zero.
+                    grad = (
+                        parameter.grad
+                        if parameter.grad is not None
+                        else torch.zeros_like(parameter)
                     )
+                    previous_gradients[i] = grad.clone()
+                    w_ra[i] = (w_ra[i] + parameter) / 2.0 - grad / (2.0 * alpha)
         optimizer.zero_grad()
 
         for module, state in zip(memory_modules, states):

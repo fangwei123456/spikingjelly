@@ -20,6 +20,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.learning
+
+- `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
+
 #### spikingjelly.activation_based.functional
 
 - `t_last_seq_to_ann_forward` and `TLastSeqToANNContainer` accept random modules such as `nn.Dropout` in training mode, drawing independent values at each time-step.
