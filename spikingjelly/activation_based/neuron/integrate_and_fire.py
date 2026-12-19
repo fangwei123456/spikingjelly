@@ -886,7 +886,6 @@ class ActivationAwareIFNode(base.MemoryModule):
         :raises ValueError: If the input shape, T, or channel-wise parameter
             length is invalid.
         """
-        base._check_time_steps(inputs, type(self).__name__)
         spikes, v, _ = self._sequence(inputs[0], states[0], False)
         return (spikes,), (v, *states[1:])
 
@@ -912,7 +911,6 @@ class ActivationAwareIFNode(base.MemoryModule):
         return torch.stack(spikes), v, torch.stack(voltages) if store_v_seq else None
 
     def multi_step_forward(self, x_seq: torch.Tensor, *args, **kwargs):
-        base._check_time_steps((x_seq, *args), type(self).__name__)
         states = self.materialize_states(
             (x_seq, *args), tuple(self._memories.values()), "m"
         )

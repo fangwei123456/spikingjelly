@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import lava_exchange, layer, neuron
+from spikingjelly.activation_based import layer
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
@@ -38,47 +38,6 @@ def test_drop_connect_linear_training_rejects_invalid_input_shape(invariant, sha
 
     with pytest.raises(ValueError, match=r"\[B, in_features=4\]"):
         module(torch.rand(shape))
-
-
-STATEFUL_MULTI_STEP = {
-    "IFNode": lambda: neuron.IFNode(step_mode="m"),
-    "LIFNode": lambda: neuron.LIFNode(step_mode="m"),
-    "ParametricLIFNode": lambda: neuron.ParametricLIFNode(step_mode="m"),
-    "SynapseFilter": lambda: layer.SynapseFilter(step_mode="m"),
-    "ActivationAwareIFNode": lambda: neuron.ActivationAwareIFNode(step_mode="m"),
-    "ComplementaryLIFNode": lambda: neuron.ComplementaryLIFNode(step_mode="m"),
-    "SimpleIFNode": lambda: neuron.SimpleIFNode(step_mode="m"),
-    "CubaLIFNode": lambda: lava_exchange.CubaLIFNode(0.5, 0.5, step_mode="m"),
-}
-
-
-@pytest.mark.parametrize("name", sorted(STATEFUL_MULTI_STEP))
-def test_multi_step_forward_rejects_empty_sequence(name):
-    module = STATEFUL_MULTI_STEP[name]()
-
-    with pytest.raises(
-        ValueError, match=f"{type(module).__name__} expects a non-empty time dimension"
-    ):
-        module(torch.rand(0, 2, 3))
-
-
-@pytest.mark.parametrize("name", sorted(STATEFUL_MULTI_STEP))
-def test_multi_step_functional_forward_rejects_empty_sequence(name):
-    module = STATEFUL_MULTI_STEP[name]()
-
-    with pytest.raises(
-        ValueError, match=f"{type(module).__name__} expects a non-empty time dimension"
-    ):
-        module.functional_forward(
-            (torch.rand(0, 2, 3),), tuple(module._memories.values())
-        )
-
-
-def test_activation_aware_direct_functional_forward_rejects_empty_sequence():
-    node = neuron.ActivationAwareIFNode(step_mode="m")
-
-    with pytest.raises(ValueError, match="expects a non-empty time dimension"):
-        node.multi_step_functional_forward((torch.rand(0, 2, 3),), (torch.zeros(2, 3),))
 
 
 @pytest.mark.parametrize(

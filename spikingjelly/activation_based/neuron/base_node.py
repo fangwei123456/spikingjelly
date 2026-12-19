@@ -132,7 +132,6 @@ class SimpleBaseNode(base.MemoryModule):
         :type x_seq: torch.Tensor
         :return: 沿时间维堆叠的输出脉冲序列
         :rtype: torch.Tensor
-        :raises ValueError: 输入序列长度为 0 时抛出
 
         ----
 
@@ -146,9 +145,7 @@ class SimpleBaseNode(base.MemoryModule):
         :type x_seq: torch.Tensor
         :return: Output spike sequence stacked along the time dimension
         :rtype: torch.Tensor
-        :raises ValueError: If the input sequence has zero time-steps
         """
-        base._check_time_steps((x_seq,), type(self).__name__)
         return torch.stack([self.single_step_forward(x) for x in x_seq])
 
     def neuronal_charge(self, x: torch.Tensor) -> None:
@@ -607,7 +604,6 @@ class BaseNode(base.MemoryModule):
 
     def multi_step_forward(self, x_seq: torch.Tensor, *args, **kwargs):
         inputs = (x_seq, *args)
-        base._check_time_steps(inputs, type(self).__name__)
         memories = self._memories
         states = self.materialize_states(inputs, tuple(memories.values()), "m")
         outputs, states, trace = self._multi_step(

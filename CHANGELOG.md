@@ -26,10 +26,6 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `DropConnectLinear` raises a clear `ValueError` for training inputs that are not `[B, in_features]`.
 - `ConvTranspose1d`, `ConvTranspose2d` and `ConvTranspose3d` accept the `output_size` argument of their `torch.nn` counterparts in single-step and multi-step modes.
 
-#### spikingjelly.activation_based.base
-
-- Memory modules and neurons raise `ValueError` for multi-step inputs with zero time-steps instead of an `IndexError` or an empty tuple.
-
 #### spikingjelly.activation_based.neuron
 
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate `tau`, thresholds and the surrogate `alpha` like CUDA, and explicit `neuron_storage` training rejects a non-positive `alpha`.
