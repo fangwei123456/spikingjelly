@@ -43,3 +43,42 @@ def test_detach_nested_containers_leaves_caller_tensors_untouched():
     assert all(not t.requires_grad for t in leaves)
     assert isinstance(m.a[1], tuple) and isinstance(m.c, tuple)
     assert x.requires_grad
+
+
+def test_detach_keeps_namedtuple_and_defaultdict_memories():
+    from collections import defaultdict, namedtuple
+
+    State = namedtuple("State", ["voltage", "trace"])
+
+    class M(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("state", State(None, 0.0))
+            self.register_memory("counts", defaultdict(float))
+
+    m = M()
+    x = torch.tensor([1.0], requires_grad=True)
+    m.state = State(x * 2, 1.0)
+    m.counts["seen"] = x * 3
+    m.detach()
+    assert isinstance(m.state, State) and not m.state.voltage.requires_grad
+    assert isinstance(m.counts, defaultdict) and m.counts["unseen"] == 0.0
+    assert not m.counts["seen"].requires_grad
+
+
+def test_detach_keeps_tuple_subclass_with_positional_constructor():
+    class Pair(tuple):
+        def __new__(cls, a, b):
+            return super().__new__(cls, (a, b))
+
+    class M(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("pair", None)
+
+    m = M()
+    x = torch.tensor([1.0], requires_grad=True)
+    m.pair = Pair(x * 2, x * 3)
+    m.detach()
+    assert type(m.pair) is Pair
+    assert not m.pair[0].requires_grad and not m.pair[1].requires_grad

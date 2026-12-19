@@ -223,17 +223,29 @@ def _detach_state(value):
     """Return ``value`` with every tensor detached from the autograd graph.
 
     Tensors are detached out of place, so tensors owned by the caller are never
-    modified. ``list``, ``tuple`` and ``dict`` are traversed recursively and rebuilt
-    as new containers; any other object is returned unchanged.
+    modified. ``list``, ``tuple`` and ``dict`` (and their subclasses, such as a
+    namedtuple or a ``defaultdict``) are traversed recursively and rebuilt as new
+    containers of the same type; any other object is returned unchanged.
     """
     if isinstance(value, torch.Tensor):
         return value.detach()
-    if isinstance(value, list):
-        return [_detach_state(v) for v in value]
     if isinstance(value, tuple):
-        return tuple(_detach_state(v) for v in value)
+        items = [_detach_state(v) for v in value]
+        if hasattr(value, "_fields"):  # namedtuple
+            return type(value)(*items)
+        if type(value) is tuple:
+            return tuple(items)
+        # Other tuple subclasses may take positional fields in ``__new__``.
+        return tuple.__new__(type(value), items)
+    if isinstance(value, list):
+        out = copy.copy(value)
+        out[:] = [_detach_state(v) for v in value]
+        return out
     if isinstance(value, dict):
-        return {k: _detach_state(v) for k, v in value.items()}
+        out = copy.copy(value)
+        for k, v in value.items():
+            out[k] = _detach_state(v)
+        return out
     return value
 
 
