@@ -252,7 +252,14 @@ def _detach_state(value, memo=None):
         else:
             try:
                 out = type(value)(items)
-            except TypeError:  # ``__new__`` takes positional fields
+            except TypeError:
+                out = None
+            # A constructor taking positional fields can fail or build different contents.
+            if (
+                out is None
+                or len(out) != len(items)
+                or any(a is not b for a, b in zip(out, items))
+            ):
                 out = tuple.__new__(type(value), items)
         memo[id(value)] = out
         return out

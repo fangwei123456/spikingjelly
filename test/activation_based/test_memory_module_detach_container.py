@@ -68,7 +68,7 @@ def test_detach_keeps_namedtuple_and_defaultdict_memories():
 
 def test_detach_keeps_tuple_subclass_with_positional_constructor():
     class Pair(tuple):
-        def __new__(cls, a, b):
+        def __new__(cls, a, b=None):
             return super().__new__(cls, (a, b))
 
     class M(base.MemoryModule):
