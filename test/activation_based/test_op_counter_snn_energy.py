@@ -369,10 +369,24 @@ def test_lemaire_energy_ignores_unsupported_functional_matmul():
 
 
 def test_lemaire_energy_strict_rejects_unknown_leaf_module():
+    class ScalingIdentity(nn.Identity):
+        def forward(self, x):
+            return x * 2.0
+
     with pytest.raises(ValueError, match="ReLU"):
         op_counter.estimate_lemaire_energy(nn.ReLU(), torch.rand(2, 4))
     with pytest.raises(ValueError, match="Dropout"):
         op_counter.estimate_lemaire_energy(nn.Dropout(0.5).train(), torch.rand(2, 4))
+    # A subclass of an exempt type that adds arithmetic is not exempt.
+    with pytest.raises(ValueError, match="ScalingIdentity"):
+        op_counter.estimate_lemaire_energy(ScalingIdentity(), torch.rand(2, 4))
+
+    report = op_counter.estimate_lemaire_energy(
+        ScalingIdentity(),
+        torch.rand(2, 4),
+        config=op_counter.LemaireEnergyConfig(strict=False),
+    )
+    assert any("ScalingIdentity" in message for message in report.warnings)
 
 
 def test_lemaire_energy_rejects_neurons_outside_paper_scope():
@@ -452,8 +466,20 @@ def test_training_related_legacy_arguments_are_rejected():
 
 @pytest.mark.parametrize(
     "stateless",
-    [nn.Flatten(), nn.Identity(), nn.Dropout(0.5), layer.Dropout(0.5)],
-    ids=["torch-flatten", "torch-identity", "torch-dropout", "sj-dropout"],
+    [
+        nn.Flatten(),
+        nn.Identity(),
+        nn.Dropout(0.5),
+        layer.Dropout(0.5),
+        layer.Dropout2d(0.5),
+    ],
+    ids=[
+        "torch-flatten",
+        "torch-identity",
+        "torch-dropout",
+        "sj-dropout",
+        "sj-dropout2d",
+    ],
 )
 def test_lemaire_strict_accepts_modules_without_arithmetic(stateless):
     model = nn.Sequential(
