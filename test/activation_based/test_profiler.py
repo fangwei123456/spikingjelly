@@ -163,23 +163,36 @@ def test_exception_safety(tmp_path):
 @pytest.mark.parametrize(
     "profiler_cls", [LayerWiseFPCUDATimeProfiler, LayerWiseBPCUDATimeProfiler]
 )
-def test_cuda_time_profiler_export_requires_calls_beyond_warmup(tmp_path, profiler_cls):
+def test_cuda_time_profiler_export_skips_modules_without_timed_calls(
+    tmp_path, profiler_cls
+):
     profiler = profiler_cls(
-        nn.Linear(2, 2),
-        instances=nn.Linear,
-        search_mode="self",
+        nn.Sequential(nn.Linear(2, 2), nn.ReLU()),
+        instances=nn.Module,
         warmup=2,
         log_path=tmp_path / "p.txt",
     )
-    assert [name for name, _ in profiler._selected_modules()] == ["net0's self"]
-    # Both recorded calls are discarded as warmup, so nothing is left to average.
-    profiler.result["net0's self"] = [1.0, 2.0]
+    assert [name for name, _ in profiler._selected_modules()] == [
+        "net0's 0",
+        "net0's 1",
+    ]
 
-    with pytest.raises(ValueError, match=r"net0's self \(2 calls\)"):
-        profiler.export(output=False)
+    # Nothing recorded, then only calls that warmup discards: no rows at all.
+    assert profiler.export(output=False) == []
+    profiler.result["net0's 0"] = [1.0, 2.0]
+    assert profiler.export(output=False) == []
 
-    profiler.result["net0's self"].append(6.0)
-    assert profiler.export(output=False) == [("net0's self", 6.0)]
+    # A module with a timed call left is exported; the short one is skipped.
+    profiler.result["net0's 0"].append(6.0)
+    profiler.result["net0's 1"] = [3.0, 4.0]
+    assert profiler.export(output=False) == [("net0's 0", 6.0)]
+    profiler.export(output=True)
+    log = (tmp_path / "p.txt").read_text()
+    assert "net0's 0" in log and "net0's 1" not in log
+
+    # warmup=0 keeps every recorded call.
+    profiler.warmup = 0
+    assert profiler.export(output=False) == [("net0's 1", 3.5), ("net0's 0", 3.0)]
 
 
 def test_hook_profiler_failed_constructor_does_not_warn_on_collection(tmp_path):

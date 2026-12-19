@@ -461,20 +461,6 @@ class HookProfiler(BaseProfiler):
     def close(self):
         self._remove_hooks()
 
-    def _check_timed_calls(self):
-        # Time profilers drop the first `warmup` calls of each module.
-        short = [
-            f"{name} ({len(times)} calls)"
-            for name, times in self.result.items()
-            if len(times) <= self.warmup
-        ]
-        if short:
-            raise ValueError(
-                f"No timed call left after warmup={self.warmup} for: "
-                + ", ".join(short)
-                + ". Run more iterations or lower `warmup`."
-            )
-
     def _selected_modules(self):
         for model, model_name, mode in zip(
             self.models, self.model_names, self.search_mode
@@ -996,9 +982,8 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
         :param output: 是否写入分析结果文件并记录摘要日志
         :type output: bool
 
-        :return: 时间统计结果
+        :return: 时间统计结果。预热后没有剩余计时的模块不会被导出
         :rtype: list
-        :raises ValueError: 某个模块的调用次数不超过 ``warmup`` 时抛出
 
         ----
 
@@ -1011,15 +996,16 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
         :param output: whether to write the report file and emit a summary log
         :type output: bool
 
-        :return: time statistics
+        :return: time statistics. Modules without a timed call left after warmup
+            are not exported
         :rtype: list
-        :raises ValueError: Raised when a module was called at most ``warmup``
-            times
         """
-        self._check_timed_calls()
         table = []
         for name in self.result.keys():
             forward_time = self.result[name][self.warmup :]
+            # No timed call left after warmup: do not export the module.
+            if not forward_time:
+                continue
             avg_t = sum(forward_time) / len(forward_time)
             table.append((name, avg_t))
 
@@ -1200,9 +1186,8 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
         :param output: 是否写入分析结果文件并记录摘要日志
         :type output: bool
 
-        :return: 时间统计结果
+        :return: 时间统计结果。预热后没有剩余计时的模块不会被导出
         :rtype: list
-        :raises ValueError: 某个模块的调用次数不超过 ``warmup`` 时抛出
 
         ----
 
@@ -1215,15 +1200,16 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
         :param output: whether to write the report file and emit a summary log
         :type output: bool
 
-        :return: time statistics
+        :return: time statistics. Modules without a timed call left after warmup
+            are not exported
         :rtype: list
-        :raises ValueError: Raised when a module was called at most ``warmup``
-            times
         """
-        self._check_timed_calls()
         table = []
         for name in self.result.keys():
             bp_times = self.result[name][self.warmup :]
+            # No timed call left after warmup: do not export the module.
+            if not bp_times:
+                continue
             avg_t = sum(bp_times) / len(bp_times)
             table.append((name, avg_t))
 

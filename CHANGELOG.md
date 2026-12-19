@@ -37,7 +37,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.profiler
 
-- Hook-based profilers accept a single model or module class, report modules called no more than `warmup` times instead of dividing by zero, and no longer print an `AttributeError` after a failed constructor.
+- Hook-based profilers accept a single model or module class, skip modules without a timed call left after `warmup` instead of dividing by zero, and no longer print an `AttributeError` after a failed constructor.
 
 #### spikingjelly.activation_based.op_counter
 
