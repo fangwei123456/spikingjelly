@@ -4,7 +4,16 @@ import math
 import pytest
 import torch
 
-from spikingjelly.activation_based import functional, lava_exchange, neuron, surrogate
+from spikingjelly.activation_based import (
+    functional,
+    lava_exchange,
+    layer,
+    neuron,
+    surrogate,
+)
+from spikingjelly.activation_based.ann2snn.recipes.sta_transformer import (
+    _STASpikeEncoder,
+)
 
 
 def _surrogate():
@@ -337,7 +346,7 @@ def test_materialize_states_is_pure():
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
 @pytest.mark.parametrize(
-    "node_type",
+    "build_module",
     [
         neuron.IFNode,
         neuron.LIFNode,
@@ -347,10 +356,17 @@ def test_materialize_states_is_pure():
         neuron.CUBALIFNode,
         neuron.IzhikevichNode,
         neuron.RAFNode,
+        layer.SynapseFilter,
+        neuron.ActivationAwareIFNode,
+        pytest.param(lambda: neuron.STBIFNode(0.25, level=8, sym=True), id="STBIFNode"),
+        pytest.param(lambda: lava_exchange.CubaLIFNode(0.5, 0.5), id="CubaLIFNode"),
+        pytest.param(
+            lambda: _STASpikeEncoder(torch.full((3,), 0.25)), id="_STASpikeEncoder"
+        ),
     ],
 )
-def test_state_shape_change_requires_reset(node_type, step_mode):
-    node = node_type()
+def test_state_shape_change_requires_reset(build_module, step_mode):
+    node = build_module()
     node.step_mode = step_mode
     reference = copy.deepcopy(node)
     first = torch.ones(4, 3) if step_mode == "s" else torch.ones(2, 4, 3)
