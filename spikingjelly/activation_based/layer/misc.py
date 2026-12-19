@@ -46,6 +46,7 @@ class SynapseFilter(base.MemoryModule):
             I(t) = I(t-1) - (1 - S(t)) \frac{1}{\tau} I(t-1) + S(t)
 
         输出电流不仅取决于当前时刻的输入，还取决于之前的输入，使得该突触具有了一定的记忆能力。
+        改变输入形状前须调用 ``reset()``，否则抛出 ``ValueError``，不会静默丢弃已有电流。
 
         这种突触偶有使用，例如：
 
@@ -90,7 +91,8 @@ class SynapseFilter(base.MemoryModule):
             I(t) = I(t-1) - (1 - S(t)) \frac{1}{\tau} I(t-1) + S(t)
 
         The output current is not only determined by the present input but also by the previous input, which makes this
-        synapse have memory.
+        synapse have memory. Call ``reset()`` before changing the input shape; otherwise ``ValueError`` is raised
+        instead of silently discarding the stored current.
 
         This synapse is sometimes used, e.g.:
 
@@ -177,7 +179,11 @@ class SynapseFilter(base.MemoryModule):
             out_i = torch.full_like(x, out_i)
         elif isinstance(out_i, Tensor):
             if out_i.shape != x.shape:
-                out_i = torch.zeros_like(x)
+                raise ValueError(
+                    f"{type(self).__name__} state shape {tuple(out_i.shape)} does not "
+                    f"match input {tuple(x.shape)}; call reset_net(node) before "
+                    "changing input shape, or supply matching explicit states."
+                )
             elif out_i.dtype != x.dtype or out_i.device != x.device:
                 out_i = out_i.to(dtype=x.dtype, device=x.device)
         return (out_i,)

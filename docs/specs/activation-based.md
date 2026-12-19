@@ -53,7 +53,9 @@ optimization through model builders.
   that snapshot without traversal. Callers must recollect after topology or reset
   eligibility changes. Both reset paths warn for non-`MemoryModule` objects and
   propagate reset exceptions unchanged, stopping before subsequent modules.
-- **State shape.** `BaseNode` and its built-in subclasses reject materialized
+- **State shape.** `BaseNode` and its built-in subclasses, as well as other
+  built-in stateful modules such as `SynapseFilter`, `ActivationAwareIFNode`,
+  `STBIFNode` and the STA spike encoder, reject materialized
   states with mismatched per-step shapes instead of discarding them. Reset managed
   networks before changing batch or feature shape; explicit-state calls must supply
   matching states. Scalar initialization and dtype/device conversion still apply.

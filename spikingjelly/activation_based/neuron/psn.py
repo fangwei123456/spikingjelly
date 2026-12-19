@@ -94,8 +94,8 @@ class PSN(nn.Module, base.MultiStepModule):
         spike_seq = self.surrogate_function(h_seq)
         return spike_seq.view(x_seq.shape)
 
-    def extra_repr(self):
-        return super().extra_repr() + f"T={self.T}, "
+    def extra_repr(self) -> str:
+        return f"T={self.T}"
 
 
 class MaskedPSN(base.MemoryModule):

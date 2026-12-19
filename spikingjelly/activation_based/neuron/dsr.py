@@ -33,7 +33,7 @@ class DSRIFNode(base.MemoryModule):
         <https://arxiv.org/pdf/2205.00459.pdf>`_ 提出。
         该模型基于对脉冲表示的可微建模，用于低时延、高性能脉冲神经网络训练。
 
-        :param T: 时间步数
+        :param T: 时间步数。输入序列的长度必须等于 ``T``，否则引发 ``ValueError``
         :type T: int
 
         :param v_threshold: 神经元阈值电压的初始值
@@ -66,7 +66,8 @@ class DSRIFNode(base.MemoryModule):
         <https://arxiv.org/pdf/2205.00459.pdf>`_.
         This model enables low-latency and high-performance SNN training via differentiable spike representations.
 
-        :param T: number of time-steps
+        :param T: number of time-steps. The input sequence must have exactly
+            ``T`` steps; otherwise ``ValueError`` is raised
         :type T: int
 
         :param v_threshold: initial membrane potential threshold
@@ -107,9 +108,10 @@ class DSRIFNode(base.MemoryModule):
         self.v_threshold_lower_bound = v_threshold_lower_bound
         self.v_threshold_grad_scaling = v_threshold_grad_scaling
 
-    def extra_repr(self):
+    def extra_repr(self) -> str:
         return (
-            f", T={self.T}"
+            super().extra_repr()
+            + f", T={self.T}"
             + f", init_vth={self.v_threshold}"
             + f", alpha={self.alpha}"
             + f", vth_bound={self.v_threshold_lower_bound}"
@@ -122,6 +124,11 @@ class DSRIFNode(base.MemoryModule):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        if inputs[0].shape[0] != self.T:
+            raise ValueError(
+                f"{type(self).__name__} expects T={self.T} time-steps, "
+                f"but the input has {inputs[0].shape[0]}."
+            )
         v_threshold = self.v_threshold.clamp(min=self.v_threshold_lower_bound)
         iffunc = self.DSRIFFunction.apply
         y_seq = iffunc(
@@ -204,7 +211,7 @@ class DSRLIFNode(base.MemoryModule):
         `Training High-Performance Low-Latency Spiking Neural Networks by Differentiation on Spike Representation
         <https://arxiv.org/pdf/2205.00459.pdf>`_ 提出。该模型通过对脉冲表示进行可微建模，实现低时延、高性能的脉冲神经网络训练。
 
-        :param T: 时间步数
+        :param T: 时间步数。输入序列的长度必须等于 ``T``，否则引发 ``ValueError``
         :type T: int
 
         :param v_threshold: 神经元阈值电压的初始值
@@ -243,7 +250,8 @@ class DSRLIFNode(base.MemoryModule):
         <https://arxiv.org/pdf/2205.00459.pdf>`_.
         This model enables low-latency and high-performance SNN training by differentiating spike representations.
 
-        :param T: number of time-steps
+        :param T: number of time-steps. The input sequence must have exactly
+            ``T`` steps; otherwise ``ValueError`` is raised
         :type T: int
 
         :param v_threshold: initial membrane potential threshold
@@ -292,9 +300,10 @@ class DSRLIFNode(base.MemoryModule):
         self.v_threshold_lower_bound = v_threshold_lower_bound
         self.v_threshold_grad_scaling = v_threshold_grad_scaling
 
-    def extra_repr(self):
+    def extra_repr(self) -> str:
         return (
-            f", T={self.T}"
+            super().extra_repr()
+            + f", T={self.T}"
             + f", init_vth={self.v_threshold}"
             + f", tau={self.tau}"
             + f", dt={self.delta_t}"
@@ -309,6 +318,11 @@ class DSRLIFNode(base.MemoryModule):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        if inputs[0].shape[0] != self.T:
+            raise ValueError(
+                f"{type(self).__name__} expects T={self.T} time-steps, "
+                f"but the input has {inputs[0].shape[0]}."
+            )
         v_threshold = self.v_threshold.clamp(min=self.v_threshold_lower_bound)
         liffunc = self.DSRLIFFunction.apply
         y_seq = liffunc(
