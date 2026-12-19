@@ -11,6 +11,11 @@ from spikingjelly.activation_based.functional.misc import (
 )
 from spikingjelly.activation_based.layer.container import StepModeContainer
 from spikingjelly.activation_based.layer.dropout import Dropout
+from spikingjelly.activation_based.neuron.inter_layer_connection import (
+    ILCCUBALIFNode,
+    ILCIFNode,
+    ILCLIFNode,
+)
 from spikingjelly.activation_based.neuron.lif_variants import (
     CUBALIFNode,
     GatedLIFNode,
@@ -66,6 +71,34 @@ def test_ilc_recurrence_does_not_modify_input_sequence():
 
     torch.testing.assert_close(node(x), torch.ones_like(x))
     assert torch.equal(x, original)
+
+
+@pytest.mark.parametrize("node_type", [ILCIFNode, ILCLIFNode, ILCCUBALIFNode])
+def test_ilc_node_recurrence_does_not_modify_input_sequence(node_type):
+    node = node_type(act_dim=1, dec_pop_dim=1, v_threshold=0.5)
+    with torch.no_grad():
+        node.conn.weight.fill_(2.0)
+        node.conn.bias.zero_()
+    x = torch.tensor([[[1.0]], [[0.0]]])
+    original = x.clone()
+
+    torch.testing.assert_close(node(x), torch.ones_like(x))
+    assert torch.equal(x, original)
+    torch.testing.assert_close(node(x), torch.ones_like(x))
+
+
+@pytest.mark.parametrize("node_type", [ILCIFNode, ILCLIFNode, ILCCUBALIFNode])
+def test_ilc_node_accepts_a_differentiable_leaf_input(node_type):
+    node = node_type(act_dim=2, dec_pop_dim=3)
+    x = torch.rand(4, 5, 6, requires_grad=True)
+
+    expected = node(x.detach().clone())
+    actual = node(x)
+    actual.sum().backward()
+
+    torch.testing.assert_close(actual, expected)
+    assert x.grad is not None
+    assert torch.isfinite(x.grad).all()
 
 
 def test_nonspiking_max_abs_decode_selects_the_largest_magnitude_membrane():
@@ -139,6 +172,29 @@ def test_gated_lif_output_and_state_follow_the_input_dtype(dtype):
 
     assert out.dtype == dtype
     assert node.v.dtype == dtype
+
+
+@pytest.mark.parametrize("steps", [0, 2, 4])
+def test_gated_lif_rejects_a_sequence_length_different_from_t(steps):
+    node = GatedLIFNode(T=3, inplane=2)
+    x_seq = torch.rand(steps, 2, 2)
+    pattern = f"T=3.*{steps}"
+
+    with pytest.raises(ValueError, match=pattern):
+        node(x_seq)
+    with pytest.raises(ValueError, match=pattern):
+        node.functional_forward((x_seq,), (0.0, 0.0))
+    with pytest.raises(ValueError, match=pattern):
+        node.multi_step_functional_forward((x_seq,), (torch.zeros(2, 2), 0.0))
+
+
+@pytest.mark.parametrize("node_type", [NoisyCUBALIFNode, NoisyNonSpikingIFNode])
+@pytest.mark.parametrize("steps", [0, 3])
+def test_noisy_nodes_reject_sequences_shorter_than_t(node_type, steps):
+    node = node_type(num_node=3, is_training=False, T=4)
+
+    with pytest.raises(ValueError, match=f"T=4.*{steps}"):
+        node(torch.randn(steps, 2, 3))
 
 
 @pytest.mark.parametrize("spatial_shape", [(), (5,)])

@@ -188,6 +188,27 @@ def test_create_sub_dataset_preserves_leaf_structure_and_ratio(tmp_path):
         assert all(path.is_file() and not path.is_symlink() for path in copied_files)
 
 
+def test_create_sub_dataset_soft_link_falls_back_to_copy(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    (source / "a").mkdir(parents=True)
+    (source / "a" / "0.dat").write_text("0")
+    error = OSError("privilege not held")
+    error.winerror = 1314
+
+    def fail_link(*_):
+        raise error
+
+    monkeypatch.setattr(Path, "symlink_to", fail_link)
+    monkeypatch.setattr(utils.os, "symlink", fail_link)
+
+    utils.create_sub_dataset(str(source), str(target), ratio=1.0, use_soft_link=True)
+
+    copied = target / "a" / "0.dat"
+    assert copied.read_text() == "0"
+    assert not copied.is_symlink()
+
+
 @pytest.mark.parametrize("batch_first", [False, True])
 @pytest.mark.parametrize("as_array", [np.asarray, torch.as_tensor])
 def test_random_temporal_delete_preserves_type_order_and_layout(

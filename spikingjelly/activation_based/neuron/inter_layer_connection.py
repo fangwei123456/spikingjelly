@@ -247,7 +247,8 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
         初始化膜电位张量。根据输入数据 ``data`` 的形状创建初始膜电位。
 
         将膜电位 :attr:`self.v` 初始化为形状与 ``data`` 相同、所有元素为
-        :attr:`self.v_reset` 的张量。在 :meth:`forward` 开始时调用。
+        :attr:`self.v_reset` 的张量；软重置（``v_reset`` 为 ``None``）时所有元素为 0。
+        在 :meth:`forward` 开始时调用。
 
         :param data: 用于确定形状的参考张量
         :type data: torch.Tensor
@@ -262,13 +263,15 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
         potential based on the shape of the input ``data``.
 
         Initializes :attr:`self.v` to a tensor with the same shape as ``data``,
-        filled with :attr:`self.v_reset`. Called at the beginning of :meth:`forward`.
+        filled with :attr:`self.v_reset`, or with 0 under soft reset
+        (``v_reset`` is ``None``). Called at the beginning of :meth:`forward`.
 
         :param data: Reference tensor used to determine shape
         :type data: torch.Tensor
         """
 
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
 
     def forward(self, x_seq: torch.Tensor):
         r"""
@@ -289,7 +292,8 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
         3. 调用 :meth:`neuronal_reset` 重置膜电位
         4. 将当前步输出的脉冲通过可学习卷积连接 :attr:`self.conn` 传递到下一时间步的输入
 
-        :param x_seq: 输入序列，形状 ``[T, N, *]``，其中 ``T`` 为时间步数，``N`` 为 batch 大小
+        :param x_seq: 输入序列，形状 ``[T, N, *]``，其中 ``T`` 为时间步数，``N`` 为 batch 大小。
+            不会被原地修改
         :type x_seq: torch.Tensor
         :return: 脉冲序列，形状与 ``x_seq`` 相同
         :rtype: torch.Tensor
@@ -312,7 +316,8 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
            connection :attr:`self.conn` to the next time step's input
 
         :param x_seq: Input sequence, shape ``[T, N, *]``, where ``T`` is the
-            number of time steps and ``N`` is the batch size
+            number of time steps and ``N`` is the batch size. It is not modified
+            in place
         :type x_seq: torch.Tensor
         :return: Spike sequence with the same shape as ``x_seq``
         :rtype: torch.Tensor
@@ -322,14 +327,16 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
 
         T = x_seq.shape[0]
         spike_seq = []
+        recurrent = None
 
         for t in range(T):
-            self.neuronal_charge(x_seq[t])
+            x = x_seq[t] if recurrent is None else x_seq[t] + recurrent
+            self.neuronal_charge(x)
             spike = self.neuronal_fire()
             self.neuronal_reset(spike)
             spike_seq.append(spike)
             if t < T - 1:
-                x_seq[t + 1] = x_seq[t + 1] + self.conn(
+                recurrent = self.conn(
                     spike.view(-1, self.act_dim, self.dec_pop_dim)
                 ).view(-1, self.out_pop_dim)
 
@@ -603,7 +610,8 @@ class ILCCUBALIFNode(ILCBaseNode):
 
         与基类的 :meth:`ILCBaseNode.init_tensor` 不同，此处还需要额外初始化
         突触电流 :attr:`self.c` 为全零张量。这是因为 CUBALIF 维护了独立的
-        电流状态，而不仅仅是膜电位。
+        电流状态，而不仅仅是膜电位。膜电位 :attr:`self.v` 的初始值与基类相同：
+        ``v_reset``，软重置（``v_reset`` 为 ``None``）时为 0。
 
         :param data: 用于确定形状的参考张量
         :type data: torch.Tensor
@@ -619,11 +627,13 @@ class ILCCUBALIFNode(ILCBaseNode):
         Unlike the base class :meth:`ILCBaseNode.init_tensor`, this also
         initializes the synaptic current :attr:`self.c` to zero, because
         CUBALIF maintains an independent current state in addition to the
-        membrane potential.
+        membrane potential. :attr:`self.v` starts as in the base class: from
+        ``v_reset``, or from 0 under soft reset (``v_reset`` is ``None``).
 
         :param data: Reference tensor used to determine shape
         :type data: torch.Tensor
         """
 
         self.c = torch.full_like(data, fill_value=0.0)
-        self.v = torch.full_like(data, fill_value=self.v_reset)
+        v_init = 0.0 if self.v_reset is None else self.v_reset
+        self.v = torch.full_like(data, fill_value=v_init)
