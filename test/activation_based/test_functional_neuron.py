@@ -1,5 +1,6 @@
 import copy
 import math
+import warnings
 
 import pytest
 import torch
@@ -916,6 +917,19 @@ def test_lava_broadcast_decay_gradient_is_reduced_per_parameter():
     torch.testing.assert_close(
         decay.grad, torch.tensor([-7.0, 6.0]) / 4096, rtol=0, atol=0
     )
+
+
+def test_lava_cuba_tensor_decays_are_copied_without_warning():
+    current_decay = torch.tensor([0.125, 0.25])
+    voltage_decay = torch.tensor([0.25, 0.5])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        node = lava_exchange.CubaLIFNode(
+            current_decay=current_decay, voltage_decay=voltage_decay
+        )
+
+    torch.testing.assert_close(node.current_decay, current_decay * node.p_scale)
+    torch.testing.assert_close(node.voltage_decay, voltage_decay * node.p_scale)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])

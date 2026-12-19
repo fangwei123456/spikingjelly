@@ -255,7 +255,8 @@ def test_chunk_multi_step_forward_matches_unsplit_forward():
 )
 def test_kernel_dot_product_matches_direct_reference(kernel, args):
     x = torch.tensor([[1.0, 2.0], [-1.0, 0.5]])
-    y = torch.tensor([[0.5, -2.0], [3.0, 1.0]])
+    # y has more rows than x: every kernel returns an [N, K] matrix.
+    y = torch.tensor([[0.5, -2.0], [3.0, 1.0], [0.0, -1.5]])
     dot = x @ y.T
     if kernel == "linear":
         expected = dot

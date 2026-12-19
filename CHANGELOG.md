@@ -84,6 +84,19 @@ Changes since `2.0.0.dev0`. For older releases, see
 - OTTT VGG models accept `fc_hw` instead of passing it to the neuron constructor and raising `TypeError`.
 - SpikeDHS `newFeature.get_params` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
 
+#### spikingjelly.activation_based.functional
+
+- `kernel_dot_product(kernel="gaussian")` accepts `x` and `y` with different numbers of rows, like the other kernels.
+- `kernel_dot_product(kernel="gaussian")` computes float32 distances in float64 on CPU and CUDA, which reduces cancellation for large, close inputs.
+
+#### spikingjelly.activation_based.lava_exchange
+
+- `CubaLIFNode` copies tensor decays without a `UserWarning`.
+
+#### spikingjelly.activation_based.distributed
+
+- `ChannelShardBatchNorm1d` and `ChannelShardBatchNorm2d` accept `momentum=None` in evaluation and without running statistics, like `torch.nn.BatchNorm2d`.
+
 ## 2.1.0 - 2026-11-26
 
 ### Neuron interfaces
