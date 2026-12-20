@@ -110,11 +110,12 @@ class _ExportTracer(NIRTorchTracer):
         message = f"NIR exchange does not support these modules: {modules}."
         if any(isinstance(module, _BatchNorm) for module in self.unsupported.values()):
             message += (
-                " For a BatchNorm that directly follows a Conv, call net.eval() and "
-                "export fuse_conv_bn_eval_modules(net) from "
-                "spikingjelly.activation_based.functional.conv_bn_fusion instead; "
-                "other BatchNorm placements, such as after a Linear, stay "
-                "unsupported."
+                " For a BatchNorm that directly follows a Conv1d or Conv2d, call "
+                "net.eval() and export fuse_conv_bn_eval_modules(net) from "
+                "spikingjelly.activation_based.functional.conv_bn_fusion; the "
+                "BatchNorm must track running statistics, and fusing does not lift "
+                "other restrictions such as grouped convolutions or Conv3d. Other "
+                "BatchNorm placements, such as after a Linear, stay unsupported."
             )
         raise NotImplementedError(message) from cause
 
@@ -365,9 +366,9 @@ def export_to_nir(
     ``BatchNorm1d`` / ``BatchNorm2d``）时，可以先调用 ``net.eval()`` ，再用
     ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``
     显式融合，并导出它返回的 ``fx.GraphModule`` 。该函数要求模型处于 ``eval()`` 模式、
-    ``BatchNorm`` 跟踪运行统计量，且不修改传入的模型。 ``Linear`` 后接 ``BatchNorm`` 等其它
-    组合仍不受支持；本函数不会自动融合或修改 ``net`` 。报告的不支持层中包含 ``BatchNorm``
-    时，错误信息会给出上述提示。
+    ``BatchNorm`` 跟踪运行统计量，且不修改传入的模型；融合不会解除其它导出限制（例如分组卷积
+    或 ``Conv3d``）。 ``Linear`` 后接 ``BatchNorm`` 等其它组合仍不受支持；本函数不会自动融合
+    或修改 ``net`` 。报告的不支持层中包含 ``BatchNorm`` 时，错误信息会给出上述提示。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -417,10 +418,11 @@ def export_to_nir(
     ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``,
     and export the ``fx.GraphModule`` it returns. That function requires an
     ``eval()`` model whose ``BatchNorm`` tracks running statistics, and it leaves
-    the input model unchanged. Other combinations, such as ``BatchNorm`` after a
-    ``Linear``, stay unsupported; this function never fuses or modifies ``net``
-    itself. The error message points to this workaround when a reported
-    unsupported layer is a ``BatchNorm``.
+    the input model unchanged; fusing does not lift other export restrictions,
+    such as grouped convolutions or ``Conv3d``. Other combinations, such as
+    ``BatchNorm`` after a ``Linear``, stay unsupported; this function never fuses
+    or modifies ``net`` itself. The error message points to this workaround when
+    a reported unsupported layer is a ``BatchNorm``.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
