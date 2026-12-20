@@ -111,13 +111,13 @@ def test_level_without_a_matching_rule_skips_profiling(level, monkeypatch):
 
 @pytest.mark.parametrize("fail", [False, True])
 def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
-    class LazyHistory(base.MemoryModule):
+    class LazyTensor(base.MemoryModule):
         def forward(self, x):
-            self.queue = base.TensorQueue([x])
+            self.value = x
             return x
 
-    lazy = LazyHistory()
-    lazy.register_memory("queue", None)
+    lazy = LazyTensor()
+    lazy.register_memory("value", None)
     bn = nn.BatchNorm1d(4).eval()
     delay = layer.Delay(1)
     source = torch.ones(3, 4, requires_grad=True)
@@ -144,7 +144,7 @@ def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
         memopt.optimize_memory(model, Target, example, level=1)
 
     assert not model.training
-    assert lazy.queue is None
+    assert lazy.value is None
     assert delay.queue[0] is history
     assert torch.equal(torch.get_rng_state(), rng)
     assert torch.equal(parameter.grad, torch.ones_like(parameter))

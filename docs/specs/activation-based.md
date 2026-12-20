@@ -44,7 +44,9 @@ optimization through model builders.
 - **Step modes.** `'s'` processes one step, `[N, *]`; `'m'` processes a time-major
   sequence, `[T, N, *]`.
 - **Memory.** `MemoryModule` registers tensors and `base.TensorQueue` histories.
-  `None`, Python integers and floats support lazy initialization and counters.
+  `None` supports lazy tensor initialization. Python integers and floats support
+  scalar initial values and counters. Registration fixes whether a memory is a
+  queue. Register `base.TensorQueue()` for a history that starts empty.
   Registration, assignment, reset values and managed state commits reject
   arbitrary containers. `reset` restores the registered reset values.
   `functional.reset_net` and `functional.detach_net` apply across a network.

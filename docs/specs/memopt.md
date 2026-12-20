@@ -23,7 +23,7 @@ parent: activation-based
 - `optimize_memory` changes the model in place and must run before DDP or FSDP
   wrapping. Each probe runs on copies of registered memories and buffers.
   Names bound to the same buffer share one copy. Even if a probe raises, it
-  restores the original bindings, including lazy `None` slots, without writing
+  restores the original bindings, including lazy tensor slots, without writing
   to buffers saved for backward.
 - Levels are cumulative: 1 selective checkpointing, 2 spatial split, 3 temporal split,
   4 greedy unwrapping.

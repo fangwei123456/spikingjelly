@@ -68,7 +68,6 @@ def _restore_runtime(model: nn.Module, state) -> None:
     # Even a same-value copy_ invalidates buffers saved for backward.
     for module, buffers in state["buffers"]:
         module._buffers.update(buffers)
-    # A probe can turn a lazy None into a queue that rejects loading None.
     for module, memories in state["memories"]:
         module._memories.update(memories)
     for parameter, grad in zip(model.parameters(), state["grads"]):

@@ -19,6 +19,7 @@ spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
+- Registration fixes whether a memory is a queue. Register ``base.TensorQueue()`` for an empty history and reserve ``None`` for lazy tensor initialization.
 - ``extract_memories`` and ``load_memories`` copy queue containers while retaining tensor references. Use ``module.queue`` for live edits.
 
 spikingjelly.activation_based.ann2snn
@@ -51,7 +52,7 @@ spikingjelly.activation_based.base
 spikingjelly.activation_based.memopt
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``optimize_memory`` probes isolate shared buffers, restore lazy ``None`` memories and preserve gradients through tensor and queue histories, even when the example forward raises.
+- ``optimize_memory`` probes isolate shared buffers, restore lazy tensor states and preserve gradients through tensor and queue histories, even when the example forward raises.
 
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

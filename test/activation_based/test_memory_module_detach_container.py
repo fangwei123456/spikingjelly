@@ -55,18 +55,36 @@ def test_memory_rejects_unsupported_values_without_partial_updates(invalid):
     assert module.second.item() == 2.0
 
 
-def test_functional_commit_rejects_nested_memory():
+@pytest.mark.parametrize("initial", [None, 0, 0.0, torch.ones(1)])
+def test_nonqueue_memory_rejects_queue_without_partial_updates(initial):
+    module = base.MemoryModule()
+    first = torch.ones(1)
+    module.register_memory("first", first)
+    module.register_memory("second", initial)
+    queue = base.TensorQueue()
+    with pytest.raises(TypeError, match="TensorQueue"):
+        base.load_memories(module, [torch.zeros(1), queue])
+    assert module.first is first and module.second is initial
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module.second = queue
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module.set_reset_value("second", queue)
+    assert module.second is initial
+
+
+@pytest.mark.parametrize("invalid", [{"previous": None}, base.TensorQueue()])
+def test_functional_commit_rejects_invalid_memory(invalid):
     class InvalidUpdate(base.MemoryModule):
         def single_step_functional_forward(self, inputs, states):
-            return inputs, (inputs[0], {"previous": states[1]})
+            return inputs, (inputs[0], invalid)
 
     module = InvalidUpdate()
     original = torch.ones(1)
     module.register_memory("first", original)
-    module.register_memory("second", torch.ones(1))
+    module.register_memory("second", None)
     with pytest.raises(TypeError, match="TensorQueue"):
         module(torch.zeros(1))
-    assert module.first is original
+    assert module.first is original and module.second is None
 
 
 def test_tensor_queue_checks_all_writes_before_mutating():
@@ -95,7 +113,7 @@ def test_registered_queue_rejects_nested_state_on_restore_and_reset():
     x = torch.ones(1, requires_grad=True)
     module = base.MemoryModule()
     module.register_memory("history", base.TensorQueue([x]))
-    for invalid in ([[x]], ({"x": x},), {"x": x}, x):
+    for invalid in ([[x]], ({"x": x},), {"x": x}, x, None):
         with pytest.raises(TypeError, match="TensorQueue"):
             base.load_memories(module, [invalid])
         with pytest.raises(TypeError, match="TensorQueue"):

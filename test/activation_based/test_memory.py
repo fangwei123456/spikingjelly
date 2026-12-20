@@ -568,18 +568,21 @@ def test_to_functional_forward_fallback_restores_state_after_error():
         def __init__(self):
             super().__init__()
             self.register_memory("state", torch.tensor(7.0))
+            self.register_memory("history", base.TensorQueue())
 
         def single_step_forward(self, x):
             self.state = self.state + x
+            self.history.append(x)
             raise RuntimeError("expected failure")
 
     module = FailingModule()
     functional_forward = base.to_functional_forward(module)
 
     with pytest.raises(RuntimeError, match="expected failure"):
-        functional_forward((torch.tensor(1.0),), (torch.tensor(3.0),))
+        functional_forward((torch.tensor(1.0),), (torch.tensor(3.0), []))
 
     torch.testing.assert_close(module.state, torch.tensor(7.0))
+    assert not module.history
 
 
 def test_apply_moves_tensor_reset_values_dtype():
@@ -741,12 +744,17 @@ def test_deepcopy_of_live_queue_clones_shared_tensors_once():
 def test_loading_delay_queue_isolates_explicit_state():
     module = layer.Delay(1)
     previous, current = torch.randn(2, 3)
-    supplied = [previous]
-    base.load_memories(module, [supplied])
     forward = base.to_functional_forward(module, fn=module.forward)
-    states = tuple(base.extract_memories(module))
-    (output,), (updated,) = forward((current,), states)
+    _, (supplied,) = forward((previous,), ([],))
+    assert not module.queue
+    (output,), (updated,) = forward((current,), (supplied,))
     assert output is previous and updated[0] is current
+    assert not module.queue
+    base.load_memories(module, [supplied])
+    states = base.extract_memories(module)
+    module.reset()
+    assert not module.queue
+    base.load_memories(module, states)
     assert supplied[0] is states[0][0] is module.queue[0] is previous
     module.step_mode = "m"
     torch.testing.assert_close(module(current[None])[0], previous)
@@ -761,15 +769,15 @@ def test_loading_queues_copies_containers_and_preserves_tensor_history():
 
     module = base.MemoryModule()
     module.register_memory("queue", base.TensorQueue())
-    module.register_memory("lazy", None)
+    module.register_memory("other", base.TensorQueue())
     x = torch.ones(2, requires_grad=True)
     history = x * 2
     supplied = [History([history]), base.TensorQueue([history])]
     base.load_memories(module, supplied)
     for queue in supplied:
         queue.clear()
-    assert module.queue[0] is module.lazy[0] is history
-    module.lazy[0].sum().backward()
+    assert module.queue[0] is module.other[0] is history
+    module.other[0].sum().backward()
     torch.testing.assert_close(x.grad, torch.full_like(x, 2))
 
 

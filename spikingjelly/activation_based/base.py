@@ -431,18 +431,18 @@ def _check_memory(name: str, value: object, current: object = None) -> None:
     elif (
         value is not None
         and type(value) not in (int, float)
-        and not isinstance(value, (torch.Tensor, TensorQueue))
+        and not isinstance(value, torch.Tensor)
     ):
         raise TypeError(
-            f"Memory {name!r} must be a tensor, TensorQueue, int, float or None, "
-            f"got {type(value).__name__}."
+            f"Memory {name!r} must be a tensor, int, float or None, "
+            f"got {type(value).__name__}. Register tensor histories with TensorQueue()."
         )
 
 
 def _memory_from_state(name: str, current: object, state: object) -> object:
-    if (
-        type(state) in (list, tuple) and isinstance(current, TensorQueue)
-    ) or isinstance(state, TensorQueue):
+    if isinstance(current, TensorQueue) and (
+        type(state) in (list, tuple) or isinstance(state, TensorQueue)
+    ):
         return TensorQueue(state)
     _check_memory(name, state, current)
     return state
@@ -470,7 +470,7 @@ def _commit_states(memories: dict, states: tuple[object, ...]) -> None:
             value = _memory_from_state(name, current, value)
         updates.append((name, value))
     for name, value in updates:
-        if type(value) is TensorQueue and isinstance(memories[name], TensorQueue):
+        if type(value) is TensorQueue:
             memories[name][:] = value
         else:
             memories[name] = value
@@ -917,7 +917,10 @@ class MemoryModule(nn.Module, StepModule):
 
         将 ``value`` 注册为可通过属性访问的状态，并保存深拷贝作为重置值。
         :meth:`reset` 恢复该值。每个状态单独注册，张量历史使用
-        :class:`TensorQueue`。注册和后续赋值均不接受普通容器或自定义复合对象。
+        :class:`TensorQueue`。若首次前向时才加入张量，请注册空的
+        ``TensorQueue()``，用 ``if not self.history:`` 判断名为 ``history`` 的队列是否为空。
+        注册后，赋值、重置值和状态加载均不能在队列与非队列之间切换。
+        注册和后续赋值均不接受普通容器或自定义复合对象。
 
         .. warning::
 
@@ -925,8 +928,8 @@ class MemoryModule(nn.Module, StepModule):
 
         :param name: 状态变量的名字
         :type name: str
-        :param value: 张量或 :class:`TensorQueue`。延迟初始化和计数也支持
-            ``None``、Python ``int`` 和 ``float``。
+        :param value: 张量或 :class:`TensorQueue`。张量可用 ``None`` 延迟初始化，
+            标量初值或计数器可用 Python ``int`` 和 ``float``。
         :type value: object
         :raises AssertionError: 当 ``name`` 已经是模块现有成员属性时抛出。
         :raises TypeError: 状态类型不受支持时。
@@ -939,8 +942,12 @@ class MemoryModule(nn.Module, StepModule):
 
         Register ``value`` as an attribute and store a deep copy for :meth:`reset`.
         Register independent states separately and use :class:`TensorQueue` for
-        tensor histories. Registration and subsequent assignment reject ordinary
-        containers and custom composite objects.
+        tensor histories. To add tensors on the first forward pass, register
+        an empty ``TensorQueue()``. For a queue named ``history``, test
+        ``if not self.history:`` for emptiness. Assignment, reset values and
+        state loading cannot switch a registered memory between queue and
+        non-queue values. Registration and subsequent assignment reject
+        ordinary containers and custom composite objects.
 
         .. warning::
 
@@ -948,8 +955,9 @@ class MemoryModule(nn.Module, StepModule):
 
         :param name: state variable's name
         :type name: str
-        :param value: A tensor or :class:`TensorQueue`. Lazy initialization and
-            counters also support ``None``, Python ``int`` and ``float``.
+        :param value: A tensor or :class:`TensorQueue`. Use ``None`` for lazy
+            tensor initialization and Python ``int`` or ``float`` for scalar
+            initial values or counters.
         :type value: object
         :raises AssertionError: If the module already has an attribute called ``name``.
         :raises TypeError: If the state type is unsupported.
@@ -1028,7 +1036,7 @@ class MemoryModule(nn.Module, StepModule):
         :param value: 新的重置值。队列状态须传入 :class:`TensorQueue`。
             深拷贝的队列保留 ``requires_grad``，其中的张量是独立的叶张量。
         :type value: object
-        :raises TypeError: 重置值类型不受支持，或为队列状态传入非队列时。
+        :raises TypeError: 重置值类型不受支持，或在队列与非队列之间切换时。
 
         ----
 
@@ -1044,10 +1052,11 @@ class MemoryModule(nn.Module, StepModule):
             Deep copies of queues preserve ``requires_grad`` and contain
             independent leaf tensors.
         :type value: object
-        :raises TypeError: If the type is unsupported or a queue state receives
-            a non-queue value.
+        :raises TypeError: If the type is unsupported or the reset value switches
+            between queue and non-queue states.
         """
-        _check_memory(name, value, self._memories.get(name))
+        # The initial value determines whether this memory is a queue.
+        _check_memory(name, value, self._memories.get(name, value))
         self._memories_rv[name] = copy.deepcopy(value)
 
     def get_reset_value(self, name: str) -> object:
@@ -1389,7 +1398,7 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
 
     * **中文**
 
-    将状态变量列表加载到模块中。已注册的队列接受 :class:`TensorQueue`
+    将状态变量列表加载到模块中。只有注册为队列的状态才接受 :class:`TensorQueue`
     或由张量组成的列表或元组。模块复制队列容器，保留张量引用及其计算图。
 
     :param module: 目标模块
@@ -1399,7 +1408,7 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     :type memory_list: list
 
     :raises ValueError: 状态数量与模块不一致时。
-    :raises TypeError: 状态类型不受支持或队列含非张量元素时。
+    :raises TypeError: 状态类型不受支持、与注册的队列类型不匹配或队列含非张量元素时。
 
     ----
 
@@ -1407,7 +1416,7 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
 
     * **English**
 
-    Load memory values from a list. Registered queues accept a
+    Load memory values from a list. Only memories registered as queues accept a
     :class:`TensorQueue`, list or tuple of tensors. The module copies the
     queue container and preserves tensor references and their autograd history.
 
@@ -1418,8 +1427,8 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     :type memory_list: list
 
     :raises ValueError: If the number of states differs from the module's.
-    :raises TypeError: If a state type is unsupported or a queue contains a
-        non-tensor item.
+    :raises TypeError: If a state type is unsupported, a queue and a non-queue
+        are interchanged, or a queue contains a non-tensor item.
     """
 
     def _assign_memory_by_name(module: nn.Module, name: str, value):
