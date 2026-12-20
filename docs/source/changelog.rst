@@ -42,6 +42,11 @@ spikingjelly.activation_based.encoding
 - Added the I2EEncoder image-to-event encoder with directional difference kernels and
   separate positive and negative spike channels.
 
+spikingjelly.activation_based.nir_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``export_to_nir`` documents and reports how to export a BatchNorm that directly follows a Conv: call ``net.eval()`` and export ``fuse_conv_bn_eval_modules(net)``. Other BatchNorm placements stay unsupported.
+
 Fixes
 ~~~~~
 

@@ -12,6 +12,9 @@ import torch
 import torch.nn as nn
 
 from spikingjelly.activation_based import base, functional, layer, neuron, nir_exchange
+from spikingjelly.activation_based.functional.conv_bn_fusion import (
+    fuse_conv_bn_eval_modules,
+)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
@@ -443,6 +446,24 @@ def test_rejects_invalid_lif_time_constants(tau: float, r: float, match: str):
     )
     with pytest.raises(ValueError, match=match):
         nir_exchange.import_from_nir(graph)
+
+
+def test_batch_norm_error_points_to_eval_fusion():
+    net = nn.Sequential(
+        layer.Conv2d(2, 2, 3, padding=1, bias=False),
+        layer.BatchNorm2d(2),
+        neuron.LIFNode(tau=2.0),
+    ).eval()
+    x = torch.rand(1, 2, 8, 8)
+
+    with pytest.raises(NotImplementedError, match="fuse_conv_bn_eval_modules"):
+        nir_exchange.export_to_nir(net, x)
+    with pytest.raises(NotImplementedError) as error:
+        nir_exchange.export_to_nir(nn.Sequential(nn.ReLU()).eval(), torch.rand(1, 2))
+    assert "fuse_conv_bn_eval_modules" not in str(error.value)
+
+    graph = nir_exchange.export_to_nir(fuse_conv_bn_eval_modules(net), x)
+    assert sum(isinstance(node, nir.Conv2d) for node in graph.nodes.values()) == 1
 
 
 def test_rejects_invalid_public_arguments():

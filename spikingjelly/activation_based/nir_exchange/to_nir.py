@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 from torch import fx
 from torch.fx.passes.shape_prop import ShapeProp
+from torch.nn.modules.batchnorm import _BatchNorm
 from torch.utils._pytree import tree_map
 
 from .. import base, layer, neuron
@@ -45,7 +46,7 @@ class _ExportTracer(NIRTorchTracer):
     def __init__(self, module_types: tuple[type[nn.Module], ...]):
         super().__init__(module_types)
         self.module_types = module_types
-        self.unsupported: dict[str, str] = {}
+        self.unsupported: dict[str, nn.Module] = {}
 
     def trace(self, root: nn.Module, *args: Any, **kwargs: Any) -> fx.Graph:
         # fx does not dispatch the root to call_module: check a library module as a
@@ -99,16 +100,23 @@ class _ExportTracer(NIRTorchTracer):
         return output
 
     def _record_unsupported(self, name: str, module: nn.Module) -> None:
-        cls = type(module)
-        self.unsupported[name] = f"{cls.__module__}.{cls.__qualname__}"
+        self.unsupported[name] = module
 
     def _raise_unsupported(self, cause: Optional[Exception]) -> None:
         modules = ", ".join(
-            f"'{name}' ({cls})" for name, cls in self.unsupported.items()
+            f"'{name}' ({type(module).__module__}.{type(module).__qualname__})"
+            for name, module in self.unsupported.items()
         )
-        raise NotImplementedError(
-            f"NIR exchange does not support these modules: {modules}."
-        ) from cause
+        message = f"NIR exchange does not support these modules: {modules}."
+        if any(isinstance(module, _BatchNorm) for module in self.unsupported.values()):
+            message += (
+                " For a BatchNorm that directly follows a Conv, call net.eval() and "
+                "export fuse_conv_bn_eval_modules(net) from "
+                "spikingjelly.activation_based.functional.conv_bn_fusion instead; "
+                "other BatchNorm placements, such as after a Linear, stay "
+                "unsupported."
+            )
+        raise NotImplementedError(message) from cause
 
 
 class _ModuleMapper:
@@ -352,6 +360,15 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
+    ``BatchNorm`` 不在支持范围内。当 ``BatchNorm`` 直接跟在卷积之后（``torch.nn`` 或
+    :mod:`spikingjelly.activation_based.layer` 的 ``Conv1d`` / ``Conv2d`` 与对应的
+    ``BatchNorm1d`` / ``BatchNorm2d``）时，可以先调用 ``net.eval()`` ，再用
+    ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``
+    显式融合，并导出它返回的 ``fx.GraphModule`` 。该函数要求模型处于 ``eval()`` 模式、
+    ``BatchNorm`` 跟踪运行统计量，且不修改传入的模型。 ``Linear`` 后接 ``BatchNorm`` 等其它
+    组合仍不受支持；本函数不会自动融合或修改 ``net`` 。报告的不支持层中包含 ``BatchNorm``
+    时，错误信息会给出上述提示。
+
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
 
@@ -392,6 +409,18 @@ def export_to_nir(
     Tracing errors from models, custom modules, and composition containers
     propagate unchanged. Unused modules do not prevent export; these diagnostics
     do not validate support for arbitrary FX operations.
+
+    ``BatchNorm`` is not supported. When a ``BatchNorm`` directly follows a
+    convolution (``Conv1d`` / ``Conv2d`` with the matching ``BatchNorm1d`` /
+    ``BatchNorm2d``, from ``torch.nn`` or :mod:`spikingjelly.activation_based.layer`),
+    call ``net.eval()`` first, fuse them explicitly with
+    ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``,
+    and export the ``fx.GraphModule`` it returns. That function requires an
+    ``eval()`` model whose ``BatchNorm`` tracks running statistics, and it leaves
+    the input model unchanged. Other combinations, such as ``BatchNorm`` after a
+    ``Linear``, stay unsupported; this function never fuses or modifies ``net``
+    itself. The error message points to this workaround when a reported
+    unsupported layer is a ``BatchNorm``.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
