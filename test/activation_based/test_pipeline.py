@@ -1,4 +1,5 @@
 import copy
+from contextlib import nullcontext
 
 import pytest
 import torch
@@ -7,7 +8,7 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     CheckpointWrapper,
 )
 
-from spikingjelly.activation_based import memopt
+from spikingjelly.activation_based import base, layer, memopt
 from spikingjelly.activation_based.memopt import pipeline
 
 
@@ -108,27 +109,79 @@ def test_level_without_a_matching_rule_skips_profiling(level, monkeypatch):
     )
 
 
-def test_probe_preserves_mode_rng_buffers_memories_and_grads():
-    model = nn.Sequential(nn.BatchNorm1d(4), Target())
+@pytest.mark.parametrize("fail", [False, True])
+def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
+    class LazyTensor(base.MemoryModule):
+        def forward(self, x):
+            self.value = x
+            return x
+
+    lazy = LazyTensor()
+    lazy.register_memory("value", None)
+    bn = nn.BatchNorm1d(4).eval()
+    delay = layer.Delay(1)
+    source = torch.ones(3, 4, requires_grad=True)
+    history = bn(source)
+    expected = history.detach().clone()
+    (expected_grad,) = torch.autograd.grad(history.sum(), source, retain_graph=True)
+    delay(history)
+    model = nn.Sequential(bn, lazy, delay, Target())
     model.eval()
     parameter = next(model.parameters())
     parameter.grad = torch.ones_like(parameter)
     rng = torch.get_rng_state().clone()
     state = copy.deepcopy(model.state_dict())
 
-    memopt.optimize_memory(
-        model,
-        Target,
-        lambda current: current(torch.randint(0, 2, (3, 4)).float()).sum(),
-        level=1,
-    )
+    def example(current):
+        parameter.grad = None
+        delay.queue[0].detach().zero_()
+        result = current(torch.randint(0, 2, (3, 4)).float()).sum()
+        if fail:
+            raise RuntimeError("probe failed")
+        return result
+
+    with pytest.raises(RuntimeError, match="probe failed") if fail else nullcontext():
+        memopt.optimize_memory(model, Target, example, level=1)
 
     assert not model.training
+    assert lazy.value is None
+    assert delay.queue[0] is history
     assert torch.equal(torch.get_rng_state(), rng)
     assert torch.equal(parameter.grad, torch.ones_like(parameter))
     assert all(
         torch.equal(model.state_dict()[key], value) for key, value in state.items()
     )
+    output = delay(torch.zeros_like(source))
+    torch.testing.assert_close(output, expected)
+    output.sum().backward()
+    torch.testing.assert_close(source.grad, expected_grad)
+
+
+def test_training_probes_isolate_shared_batch_norm_buffers():
+    bn = nn.BatchNorm1d(2)
+    model = nn.Sequential(bn)
+    model.register_buffer("mean", bn.running_mean, persistent=False)
+    original = tuple(bn.buffers())
+    saved = tuple(buffer.clone() for buffer in original)
+
+    def example(current):
+        output = current(torch.ones(3, 2))
+        assert current.mean is bn.running_mean
+        assert bn.num_batches_tracked.item() == 1
+        assert torch.all(current.mean > 0)
+        torch.testing.assert_close(original, saved)
+        if fail:
+            raise RuntimeError("probe failed")
+        return output
+
+    for fail in (True, False):
+        with (
+            pytest.raises(RuntimeError, match="probe failed") if fail else nullcontext()
+        ):
+            memopt.optimize_memory(model, nn.Linear, example, level=1)
+        assert model.mean is bn.running_mean
+        assert all(a is b for a, b in zip(bn.buffers(), original, strict=True))
+        torch.testing.assert_close(original, saved)
 
 
 class Splittable(Target):

@@ -29,6 +29,23 @@ The FX process runs under `no_grad` and restores training flags. A recipe for on
 raises `TypeError` on the other. `Converter` and `ConversionRecipe` are compatibility
 names for the FX path and never dispatch to the module-tree path.
 
+## Temporal-difference state
+
+`TDModule` registers one memory per name in the `input_memory_names` class
+attribute, followed by `y_cum`. The default is `("x_cum",)`. Custom multi-input
+subclasses declare their names in positional input order before construction.
+The local explicit state follows the same order as registration. Unary operators
+use `(x_cum, y_cum)`, products use `(a_cum, b_cum, y_cum)`, and attention uses
+`(q_cum, k_cum, v_cum, y_cum)`. Multi-head attention accumulates projected
+heads. Its projection modules own their separate unary states.
+
+On built-in multi-input operators, `x_cum` reads the inputs as a tuple and is
+`None` after reset. A change to any input's shape, dtype or device restarts
+the operator's local input and output accumulators together. In
+`TDMultiheadAttention`, projections whose input shapes stay the same can
+retain state. Call `reset()` before changing either the query length (Q) or
+the source length (K/V) to clear all projections and the attention state.
+
 ## Known limitations
 
 - Rate coding has no max-pooling rule.

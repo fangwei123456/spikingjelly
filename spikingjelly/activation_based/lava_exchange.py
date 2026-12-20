@@ -685,8 +685,7 @@ class CubaLIFNode(neuron.BaseNode):
         spikes, states, self.v_seq, self.i_seq = self._cuba_sequence(
             x_seq, states, self.store_v_seq, self.store_i_seq
         )
-        for name, value in zip(self._memories, states, strict=True):
-            self._memories[name] = value
+        base._commit_states(self._memories, states)
         return spikes
 
 

@@ -214,7 +214,7 @@ class MaskedPSN(base.MemoryModule):
 """
         super().__init__()
         self.register_memory("time_step", 0)
-        self.register_memory("queue", [])
+        self.register_memory("queue", base.TensorQueue())
         self.step_mode = step_mode
         self.k = k
         self.T = T
@@ -334,7 +334,7 @@ class MaskedPSN(base.MemoryModule):
         assert x_seq.shape[0] == self.T
         h_seq = torch.addmm(self.bias, self.masked_weight(), x_seq.flatten(1))
         spike_seq = self.surrogate_function(h_seq).view(x_seq.shape)
-        return (spike_seq,), states
+        return (spike_seq,), (states[0], list(states[1]))
 
     @property
     def lambda_(self):
@@ -433,7 +433,7 @@ class SlidingPSN(base.MemoryModule):
 """
 
         super().__init__()
-        self.register_memory("queue", [])
+        self.register_memory("queue", base.TensorQueue())
         self.step_mode = step_mode
         self.k = k
         self.surrogate_function = surrogate_function
@@ -485,7 +485,7 @@ class SlidingPSN(base.MemoryModule):
         weight = self.gen_gemm_weight(x_seq.shape[0])
         h_seq = torch.addmm(self.bias, weight, x_seq.flatten(1)).view(x_seq.shape)
         output = self.surrogate_function(h_seq)
-        return (output,), states
+        return (output,), (list(states[0]),)
 
     def extra_repr(self):
         return super().extra_repr() + f", order={self.k}"

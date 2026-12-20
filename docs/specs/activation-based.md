@@ -43,9 +43,22 @@ optimization through model builders.
 
 - **Step modes.** `'s'` processes one step, `[N, *]`; `'m'` processes a time-major
   sequence, `[T, N, *]`.
-- **Memory.** `MemoryModule` registers state with reset values. `reset` restores those
-  values, and `functional.reset_net` and `functional.detach_net` apply this across a
-  network.
+- **Memory.** `MemoryModule` registers tensors and `base.TensorQueue` histories.
+  `None` supports lazy tensor initialization. Python integers and floats support
+  scalar initial values and counters. Registration fixes whether a memory is a
+  queue. Register `base.TensorQueue()` for a history that starts empty.
+  Registration, assignment, reset values and managed state commits reject
+  arbitrary containers. `reset` restores the registered reset values.
+  `functional.reset_net` and `functional.detach_net` apply across a network.
+- **Tensor queues.** `Delay`, `MaskedPSN` and `SlidingPSN` own flat tensor
+  queues ordered from oldest to newest. `extract_memories` snapshots each queue
+  as a list of tensor references. Module transitions return updated histories
+  as lists. The lower-level functional steps take and return tuples and decide
+  which inputs to retain. Managed queues detach tensors out of place and follow
+  device and dtype conversions, including reset values.
+  Loading state and replicating a module copy the queue container without
+  severing gradients. Deep copies use independent leaf tensors, preserving
+  `requires_grad` and repeated references.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple

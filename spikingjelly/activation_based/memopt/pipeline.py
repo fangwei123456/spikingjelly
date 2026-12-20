@@ -30,7 +30,7 @@ _BUDGET_RATIOS = {"speed": 0.5, "balanced": 0.75, "memory": 1.0}
 
 def _clone_value(value):
     return (
-        value.detach().clone()
+        value.detach().clone().requires_grad_(value.requires_grad)
         if isinstance(value, torch.Tensor)
         else copy.deepcopy(value)
     )
@@ -44,8 +44,16 @@ def _capture_runtime(model: nn.Module):
             if torch.cuda.is_available()
             else None
         ),
-        "buffers": [(buffer, buffer.detach().clone()) for buffer in model.buffers()],
-        "memories": [_clone_value(value) for value in base.extract_memories(model)],
+        "buffers": [
+            (module, module._buffers.copy())
+            for module in model.modules()
+            if module._buffers
+        ],
+        "memories": [
+            (module, module._memories.copy())
+            for module in model.modules()
+            if isinstance(module, base.MemoryModule)
+        ],
         "grads": [
             None if parameter.grad is None else parameter.grad.detach().clone()
             for parameter in model.parameters()
@@ -57,10 +65,11 @@ def _restore_runtime(model: nn.Module, state) -> None:
     torch.set_rng_state(state["cpu_rng"])
     if state["cuda_rng"] is not None:
         torch.cuda.set_rng_state(state["cuda_rng"], torch.cuda.current_device())
-    with torch.no_grad():
-        for buffer, saved in state["buffers"]:
-            buffer.copy_(saved)
-    base.load_memories(model, [_clone_value(value) for value in state["memories"]])
+    # Even a same-value copy_ invalidates buffers saved for backward.
+    for module, buffers in state["buffers"]:
+        module._buffers.update(buffers)
+    for module, memories in state["memories"]:
+        module._memories.update(memories)
     for parameter, grad in zip(model.parameters(), state["grads"]):
         parameter.grad = None if grad is None else grad.detach().clone()
 
@@ -142,13 +151,27 @@ def _execute_example(
     example_forward: Callable[[nn.Module], object],
     *,
     backward: bool,
-) -> object:
-    for parameter in model.parameters():
-        parameter.grad = None
+) -> None:
+    # Probe on copies so in-place writes and backward cannot affect live history.
+    buffer_copies = {}
+    for module in model.modules():
+        if isinstance(module, base.MemoryModule):
+            for name, value in module.named_memories():
+                setattr(module, name, _clone_value(value))
+        for name, buffer in module._buffers.items():
+            if buffer is None:
+                continue
+            if buffer not in buffer_copies:
+                # Clone last so differentiable buffers still allow in-place updates.
+                detached = buffer.detach().requires_grad_(buffer.requires_grad)
+                buffer_copies[buffer] = detached.clone()
+            module._buffers[name] = buffer_copies[buffer]
+    if backward:
+        for parameter in model.parameters():
+            parameter.grad = None
     outputs = example_forward(model)
     if backward:
         _backward_outputs(outputs)
-    return outputs
 
 
 def _measure_peak(
@@ -209,7 +232,7 @@ def _probe_inputs(
         hooks.append(module.register_forward_pre_hook(hook))
     state = _capture_runtime(model)
     try:
-        example_forward(model)
+        _execute_example(model, example_forward, backward=False)
     finally:
         for handle in hooks:
             handle.remove()
@@ -452,14 +475,14 @@ def _forward_costs(
     state = _capture_runtime(model)
     try:
         for _ in range(5):
-            example_forward(model)
+            _execute_example(model, example_forward, backward=False)
             _restore_runtime(model, state)
         for path, wrapper in leaves:
             original = _unwrap_checkpoint_module(wrapper)
             handles.append(original.register_forward_pre_hook(pre_hook(path)))
             handles.append(original.register_forward_hook(post_hook(path)))
         for _ in range(10):
-            example_forward(model)
+            _execute_example(model, example_forward, backward=False)
             _restore_runtime(model, state)
         torch.cuda.synchronize()
         costs = {
@@ -524,6 +547,8 @@ def optimize_memory(
     解包。``level=0`` 不修改模型。level 大于 0 时执行一次代表性前向；空间或时间
     搜索还会执行前向和反向并测量 CUDA 峰值显存。自动时间切分固定使用第 0 维。
     多进程调用时，``process_group`` 内的 rank 必须执行相同的模型结构和调用序列。
+    每次探测使用已注册状态和缓冲区的副本。共享同一缓冲区的名称共用一个副本。
+    正常返回或抛出异常时均恢复原张量及其计算图。
 
     自定义检查点结构应直接组合 :func:`checkpoint` 和 :func:`checkpoint_module`。
 
@@ -564,6 +589,9 @@ def optimize_memory(
     peak CUDA memory. Automatic temporal splitting always uses dimension 0. With
     multiple processes, every rank in ``process_group`` must execute the same model
     structure and call sequence.
+    Each probe uses copies of registered memories and buffers. Names bound to
+    the same buffer share one copy. The original tensors and their autograd
+    history are restored on both success and failure.
 
     Compose :func:`checkpoint` and :func:`checkpoint_module` for custom checkpoint
     structures.

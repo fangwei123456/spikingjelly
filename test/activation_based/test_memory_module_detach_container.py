@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from spikingjelly.activation_based import base, functional, layer
@@ -17,103 +18,111 @@ def test_detach_net_detaches_delay_queue():
     assert x.grad is None
 
 
-def test_detach_nested_containers_leaves_caller_tensors_untouched():
-    class M(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("a", [])
-            self.register_memory("b", {})
-            self.register_memory("c", ())
+@pytest.mark.parametrize("view", [False, True])
+def test_detach_leaves_caller_tensor_and_graph_intact(view):
+    module = base.MemoryModule()
+    module.register_memory("state", torch.zeros(1))
+    x = torch.ones(1, requires_grad=True)
+    value = x.view(1, 1) if view else x
+    module.state = value
 
-    m = M()
-    x = torch.tensor([1.0], requires_grad=True)
-    m.a = [x * 2, (x * 3, {"k": x * 4})]
-    m.b = {"t": x * 5, "l": [x * 6]}
-    m.c = (x * 7, [x * 8])
-    m.detach()
-    leaves = [
-        m.a[0],
-        m.a[1][0],
-        m.a[1][1]["k"],
-        m.b["t"],
-        m.b["l"][0],
-        m.c[0],
-        m.c[1][0],
-    ]
-    assert all(not t.requires_grad for t in leaves)
-    assert isinstance(m.a[1], tuple) and isinstance(m.c, tuple)
-    assert x.requires_grad
+    module.detach()
+
+    assert not module.state.requires_grad
+    assert module.state.data_ptr() == value.data_ptr()
+    value.sum().backward()
+    torch.testing.assert_close(x.grad, torch.ones_like(x))
 
 
-def test_detach_keeps_namedtuple_and_defaultdict_memories():
-    from collections import defaultdict, namedtuple
+@pytest.mark.parametrize("invalid", [[], (), {}, [torch.ones(1)], object()])
+def test_memory_rejects_unsupported_values_without_partial_updates(invalid):
+    module = base.MemoryModule()
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module.register_memory("state", invalid)
+    assert not hasattr(module, "state")
 
-    State = namedtuple("State", ["voltage", "trace"])
-
-    class M(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("state", State(None, 0.0))
-            self.register_memory("counts", defaultdict(float))
-
-    m = M()
-    x = torch.tensor([1.0], requires_grad=True)
-    m.state = State(x * 2, 1.0)
-    m.counts["seen"] = x * 3
-    m.detach()
-    assert isinstance(m.state, State) and not m.state.voltage.requires_grad
-    assert isinstance(m.counts, defaultdict) and m.counts["unseen"] == 0.0
-    assert not m.counts["seen"].requires_grad
-
-
-def test_detach_keeps_tuple_subclass_with_positional_constructor():
-    class Pair(tuple):
-        def __new__(cls, a, b=None):
-            return super().__new__(cls, (a, b))
-
-    class M(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("pair", None)
-
-    m = M()
-    x = torch.tensor([1.0], requires_grad=True)
-    m.pair = Pair(x * 2, x * 3)
-    m.detach()
-    assert type(m.pair) is Pair
-    assert not m.pair[0].requires_grad and not m.pair[1].requires_grad
+    first, second = torch.tensor(1.0), torch.tensor(2.0)
+    module.register_memory("first", first)
+    module.register_memory("second", second)
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module.second = invalid
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module.set_reset_value("second", invalid)
+    with pytest.raises(TypeError, match="TensorQueue"):
+        base.load_memories(module, [torch.tensor(3.0), invalid])
+    assert module.first is first and module.second is second
+    module.reset()
+    assert module.second.item() == 2.0
 
 
-def test_detach_handles_self_reference_shared_containers_and_tensor_keys():
-    import time
+@pytest.mark.parametrize("initial", [None, 0, 0.0, torch.ones(1)])
+def test_nonqueue_memory_rejects_queue_without_partial_updates(initial):
+    module = base.MemoryModule()
+    first = torch.ones(1)
+    module.register_memory("first", first)
+    module.register_memory("second", initial)
+    queue = base.TensorQueue()
+    with pytest.raises(TypeError, match="TensorQueue"):
+        base.load_memories(module, [torch.zeros(1), queue])
+    assert module.first is first and module.second is initial
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module.second = queue
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module.set_reset_value("second", queue)
+    assert module.second is initial
 
-    class M(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("loop", None)
-            self.register_memory("shared", None)
-            self.register_memory("keyed", None)
-            self.register_memory("stamp", None)
-            self.register_memory("ring", None)
 
-    m = M()
-    x = torch.tensor([1.0], requires_grad=True)
-    loop = [x * 2]
-    loop.append(loop)
-    inner = [x * 3]
-    m.loop = loop
-    m.shared = [inner, inner]
-    key = x * 4
-    m.keyed = {key: 1}
-    stamp = time.gmtime(0)
-    m.stamp = stamp
-    holder = [x * 5]
-    ring = (holder,)
-    holder.append(ring)
-    m.ring = ring
-    m.detach()
-    assert m.loop[1] is m.loop and not m.loop[0].requires_grad
-    assert m.shared[0] is m.shared[1] and not m.shared[0][0].requires_grad
-    assert not next(iter(m.keyed)).requires_grad and key.requires_grad
-    assert m.stamp is stamp
-    assert m.ring[0][1] is m.ring and not m.ring[0][0].requires_grad
+@pytest.mark.parametrize("invalid", [{"previous": None}, base.TensorQueue()])
+def test_functional_commit_rejects_invalid_memory(invalid):
+    class InvalidUpdate(base.MemoryModule):
+        def single_step_functional_forward(self, inputs, states):
+            return inputs, (inputs[0], invalid)
+
+    module = InvalidUpdate()
+    original = torch.ones(1)
+    module.register_memory("first", original)
+    module.register_memory("second", None)
+    with pytest.raises(TypeError, match="TensorQueue"):
+        module(torch.zeros(1))
+    assert module.first is original and module.second is None
+
+
+def test_tensor_queue_checks_all_writes_before_mutating():
+    x = torch.ones(1, requires_grad=True)
+    with pytest.raises(TypeError, match="TensorQueue"):
+        base.TensorQueue([x, [x]])
+    queue = base.TensorQueue([x])
+    with pytest.raises(TypeError):
+        list.append(queue, [x])
+    with pytest.raises(TypeError, match="TensorQueue"):
+        queue.append([x])
+    with pytest.raises(TypeError, match="TensorQueue"):
+        queue.insert(0, {"x": x})
+    with pytest.raises(TypeError, match="TensorQueue"):
+        queue.extend(iter([x, (x,)]))
+    with pytest.raises(TypeError, match="TensorQueue"):
+        queue += [x, None]
+    with pytest.raises(TypeError, match="TensorQueue"):
+        queue[0] = [x]
+    with pytest.raises(TypeError, match="TensorQueue"):
+        queue[:] = [x, queue]
+    assert len(queue) == 1 and queue[0] is x
+
+
+def test_registered_queue_rejects_nested_state_on_restore_and_reset():
+    x = torch.ones(1, requires_grad=True)
+    module = base.MemoryModule()
+    module.register_memory("history", base.TensorQueue([x]))
+    for invalid in ([[x]], ({"x": x},), {"x": x}, x, None):
+        with pytest.raises(TypeError, match="TensorQueue"):
+            base.load_memories(module, [invalid])
+        with pytest.raises(TypeError, match="TensorQueue"):
+            module.history = invalid
+        with pytest.raises(TypeError, match="TensorQueue"):
+            module.set_reset_value("history", invalid)
+    assert module.history[0] is x
+    module.detach()
+    assert x.requires_grad and not module.history[0].requires_grad
+    module.reset()
+    assert isinstance(module.history, base.TensorQueue)
+    assert module.history[0].requires_grad and module.history[0] is not x

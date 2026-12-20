@@ -8,6 +8,17 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Changes
 
+#### spikingjelly.activation_based.base
+
+- `MemoryModule` rejects ordinary container memories. Register independent states separately or store a tensor history in `base.TensorQueue`.
+- Registration fixes whether a memory is a queue. Register `base.TensorQueue()` for an empty history and reserve `None` for lazy tensor initialization.
+- `extract_memories` and `load_memories` copy queue containers while retaining tensor references. Use `module.queue` for live edits.
+
+#### spikingjelly.activation_based.ann2snn
+
+- Built-in multi-input TD operators store cumulative inputs separately and expose `x_cum` as a read-only property. Unpack the old tuple before `y_cum` when restoring initialized explicit states.
+- Custom multi-input `TDModule` subclasses must now declare `input_memory_names` in positional input order, for example `("a_cum", "b_cum")`.
+
 #### spikingjelly.datasets
 
 - Added `I2EDataset` for loading and decoding Hugging Face I2E datasets.
@@ -24,7 +35,12 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.base
 
-- `MemoryModule.detach()` now also detaches tensors held in list, tuple and dict memories (keeping namedtuple and `defaultdict` types), so truncated BPTT no longer backpropagates through earlier steps; it detaches out of place, leaving caller-owned tensors unchanged.
+- `Delay`, `MaskedPSN` and `SlidingPSN` queues now follow module device and dtype conversions and stay independent across DataParallel replicas.
+- `MemoryModule.detach()` detaches tensors and `TensorQueue` histories out of place, truncating backpropagation without changing caller-owned tensors or views.
+
+#### spikingjelly.activation_based.memopt
+
+- `optimize_memory` probes isolate shared buffers, restore lazy tensor states and preserve gradients through tensor and queue histories, even when the example forward raises.
 
 #### spikingjelly.activation_based.learning
 

@@ -1,5 +1,5 @@
 import math
-from typing import Callable, Literal, Optional, Sequence, Tuple, Union
+from typing import Callable, ClassVar, Literal, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -38,6 +38,8 @@ def _resolve_dim(dim: int, ndim: int) -> int:
 
 
 class TDModule(base.MemoryModule):
+    input_memory_names: ClassVar[tuple[str, ...]] = ("x_cum",)
+
     def __init__(self, step_mode: str = "m") -> None:
         r"""
         .. rubric:: API Language
@@ -63,12 +65,21 @@ class TDModule(base.MemoryModule):
         向量化序列算法的子类可重写 :meth:`multi_step_functional_forward`。子类
         ``__init__`` 应调用 ``super().__init__(step_mode)`` 初始化步进模式。
 
+        自定义多输入子类须按位置输入的顺序声明类属性 ``input_memory_names``，
+        例如 ``("a_cum", "b_cum")``。默认值 ``("x_cum",)`` 用于单输入。
+        构造时依次注册各输入状态，最后注册累计输出 ``y_cum``。名称须互异且
+        不与其他属性或 ``y_cum`` 冲突。显式状态沿用注册顺序。
+        单输入算子的状态为 ``(x_cum, y_cum)``。乘法算子使用
+        ``(a_cum, b_cum, y_cum)``，注意力算子使用
+        ``(q_cum, k_cum, v_cum, y_cum)``。内置多输入算子的只读属性 ``x_cum``
+        将已初始化的累计输入按顺序组合为元组，初始化前或重置后返回 ``None``。
+
         :param step_mode: 步进模式，``"s"`` 或 ``"m"``。默认 ``"m"`` 保持既有
             TD operator 行为。
         :type step_mode: str
-        :raises ValueError: 当 ``step_mode`` 非法时，由
-            :class:`~spikingjelly.activation_based.base.StepModule` 的 setter
-            抛出；若子类绕过 setter 写入非法模式，``forward`` 也会抛出。
+        :raises AssertionError: 输入状态名重复或与其他属性或 ``y_cum`` 冲突时。
+        :raises ValueError: ``input_memory_names`` 不是由合法标识符组成的非空元组，
+            或 ``step_mode`` 非法时。
 
         ----
 
@@ -93,16 +104,33 @@ class TDModule(base.MemoryModule):
         :meth:`multi_step_functional_forward`. Subclass ``__init__`` methods
         should call ``super().__init__(step_mode)`` to initialize the step mode.
 
+        Custom multi-input subclasses must declare the class attribute
+        ``input_memory_names`` in positional input order, for example
+        ``("a_cum", "b_cum")``. The default ``("x_cum",)`` is for one input.
+        Construction registers these names in order, followed by the cumulative
+        output ``y_cum``. Names must be distinct and must not conflict with
+        other attributes or ``y_cum``. Explicit states follow registration order.
+        Unary operators use ``(x_cum, y_cum)``, products use ``(a_cum, b_cum, y_cum)``,
+        and attention uses ``(q_cum, k_cum, v_cum, y_cum)``. On built-in multi-input
+        operators, the read-only ``x_cum`` property returns a tuple in input order
+        after initialization, or ``None`` before initialization or after reset.
+
         :param step_mode: Step mode, ``"s"`` or ``"m"``. The default ``"m"``
             preserves existing TD operator behavior.
         :type step_mode: str
-        :raises ValueError: Raised by
-            :class:`~spikingjelly.activation_based.base.StepModule`'s setter
-            when ``step_mode`` is invalid; ``forward`` also raises if a
-            subclass bypasses the setter and writes an invalid mode.
+        :raises AssertionError: If an input name is repeated or conflicts with
+            another attribute or ``y_cum``.
+        :raises ValueError: If ``input_memory_names`` is not a nonempty tuple
+            of valid identifiers or ``step_mode`` is invalid.
         """
         super().__init__()
-        self.register_memory("x_cum", None)
+        names = self.input_memory_names
+        if not isinstance(names, tuple) or not names:
+            raise ValueError("input_memory_names must be a nonempty tuple.")
+        for name in names:
+            if not isinstance(name, str) or not name.isidentifier():
+                raise ValueError(f"Invalid identifier in input_memory_names: {name!r}")
+            self.register_memory(name, None)
         self.register_memory("y_cum", None)
         self.step_mode = step_mode
 
@@ -115,37 +143,43 @@ class TDModule(base.MemoryModule):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
-        accumulated_inputs, x_cum, y_cum = self._accumulate_inputs(
-            inputs, states[0], states[1]
-        )
+        accumulated_inputs, y_cum = self._accumulate_inputs(inputs, states)
         output_cum = self.ann_forward(*accumulated_inputs, **kwargs)
         output, y_cum = self._diff_output(output_cum, y_cum)
-        return (output,), (x_cum, y_cum)
+        return (output,), (*accumulated_inputs, y_cum)
 
     @staticmethod
     def _same_tensor_meta(a: torch.Tensor, b: torch.Tensor) -> bool:
         return a.shape == b.shape and a.device == b.device and a.dtype == b.dtype
 
+    def _check_state_count(
+        self, inputs: tuple[torch.Tensor, ...], states: tuple[object, ...]
+    ) -> None:
+        if len(states) != len(inputs) + 1:
+            raise ValueError(
+                f"{self._get_name()} expected {len(inputs) + 1} states, "
+                f"but got {len(states)}."
+            )
+
     def _accumulate_inputs(
         self,
         inputs: tuple[torch.Tensor, ...],
-        x_cum: object,
-        y_cum: object,
-    ) -> tuple[tuple[torch.Tensor, ...], object, object]:
-        previous_inputs = x_cum if isinstance(x_cum, tuple) else (x_cum,)
-        if len(previous_inputs) != len(inputs) or not all(
+        states: tuple[object, ...],
+        *,
+        sequence: bool = False,
+    ) -> tuple[tuple[torch.Tensor, ...], object]:
+        self._check_state_count(inputs, states)
+        previous_inputs = states[:-1]
+        if not all(
             isinstance(previous, torch.Tensor)
-            and self._same_tensor_meta(previous, current)
+            and self._same_tensor_meta(previous, current[0] if sequence else current)
             for previous, current in zip(previous_inputs, inputs)
         ):
-            previous_inputs = (None,) * len(inputs)
-            y_cum = None
+            return inputs, None
         accumulated = tuple(
-            current if previous is None else previous + current
-            for previous, current in zip(previous_inputs, inputs)
+            previous + current for previous, current in zip(previous_inputs, inputs)
         )
-        x_cum = accumulated[0] if len(accumulated) == 1 else accumulated
-        return accumulated, x_cum, y_cum
+        return accumulated, states[-1]
 
     def _diff_output(
         self, output_cum: torch.Tensor, previous_output: object
@@ -177,40 +211,21 @@ class TDModule(base.MemoryModule):
         input_seqs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         ann_forward: Callable,
-    ) -> tuple[torch.Tensor, tuple[object, ...]]:
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         for x_seq in input_seqs:
             if x_seq.shape[0] == 0:
                 raise ValueError(
                     f"{self.__class__.__name__} expects a non-empty time "
                     f"dimension, but got shape {tuple(x_seq.shape)}."
                 )
-        cum_seqs = tuple(x_seq.cumsum(dim=0) for x_seq in input_seqs)
-        x_cum, y_cum = states
-        prev_inputs = x_cum if isinstance(x_cum, tuple) else (x_cum,)
-
-        should_continue = (
-            isinstance(prev_inputs, tuple)
-            and len(prev_inputs) == len(cum_seqs)
-            and all(
-                prev is not None
-                and isinstance(prev, torch.Tensor)
-                and self._same_tensor_meta(prev, x_cum_seq[0])
-                for prev, x_cum_seq in zip(prev_inputs, cum_seqs)
-            )
+        cum_seqs, y_cum = self._accumulate_inputs(
+            tuple(x_seq.cumsum(dim=0) for x_seq in input_seqs), states, sequence=True
         )
-        if should_continue:
-            cum_seqs = tuple(
-                prev + x_cum_seq
-                for prev, x_cum_seq in zip(prev_inputs, cum_seqs, strict=True)
-            )
-        else:
-            y_cum = None
 
         y_cum_seq = ann_forward(*cum_seqs)
         y_seq, y_cum = self._diff_sequence_output(y_cum_seq, y_cum)
         final_inputs = tuple(x_cum_seq[-1].clone() for x_cum_seq in cum_seqs)
-        x_cum = final_inputs[0] if len(final_inputs) == 1 else final_inputs
-        return (y_seq,), (x_cum, y_cum)
+        return (y_seq,), (*final_inputs, y_cum)
 
 
 def _check_time_sequence(x_seq: torch.Tensor, module_name: str) -> None:
@@ -1709,7 +1724,39 @@ class TDConv2d(TDModule):
         return s
 
 
-class SNNMatrixOperator(TDModule):
+class _MultiInputTDModule(TDModule):
+    @property
+    def x_cum(self) -> Optional[tuple[torch.Tensor, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <TDModule-x-cum-cn>` | :ref:`English <TDModule-x-cum-en>`
+
+        ----
+
+        .. _TDModule-x-cum-cn:
+
+        * **中文**
+
+        :return: 按输入顺序读取各累计张量，返回引用这些张量的元组。
+            初始化前和重置后返回 ``None``。
+        :rtype: Optional[tuple[torch.Tensor, ...]]
+
+        ----
+
+        .. _TDModule-x-cum-en:
+
+        * **English**
+
+        :return: A tuple of references to the cumulative tensors in input order,
+            or ``None`` before initialization and after reset.
+        :rtype: Optional[tuple[torch.Tensor, ...]]
+        """
+        inputs = tuple(self._memories[name] for name in self.input_memory_names)
+        return inputs if all(isinstance(x, torch.Tensor) for x in inputs) else None
+
+
+class SNNMatrixOperator(_MultiInputTDModule):
+    input_memory_names = ("a_cum", "b_cum")
+
     def __init__(self, step_mode: str = "m") -> None:
         r"""
         .. rubric:: API Language
@@ -1884,7 +1931,9 @@ class SNNMatrixOperator(TDModule):
         return self._td_sequence_forward((a_seq, b_seq), states, torch.matmul)
 
 
-class SNNElementWiseProduct(TDModule):
+class SNNElementWiseProduct(_MultiInputTDModule):
+    input_memory_names = ("a_cum", "b_cum")
+
     def __init__(self, step_mode: str = "m") -> None:
         r"""
         .. rubric:: API Language
@@ -2050,7 +2099,9 @@ class SNNElementWiseProduct(TDModule):
         return self._td_sequence_forward((a_seq, b_seq), states, torch.mul)
 
 
-class TDScaledDotProductAttention(TDModule):
+class TDScaledDotProductAttention(_MultiInputTDModule):
+    input_memory_names = ("q_cum", "k_cum", "v_cum")
+
     def __init__(
         self,
         is_causal: bool = False,
@@ -2208,28 +2259,10 @@ class TDScaledDotProductAttention(TDModule):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
-        query, key, value = inputs[:3]
         attn_mask = inputs[3] if len(inputs) > 3 else kwargs.get("attn_mask")
-        if self.is_causal and attn_mask is not None:
-            raise ValueError(
-                "TDScaledDotProductAttention does not allow attn_mask when "
-                "is_causal=True; use one masking mode at a time."
-            )
-        accumulated, x_cum, y_cum = self._accumulate_inputs(
-            inputs[:3], states[0], states[1]
+        return super().single_step_functional_forward(
+            inputs[:3], states, attn_mask=attn_mask
         )
-        query_cum, key_cum, value_cum = accumulated
-        output_cum = F.scaled_dot_product_attention(
-            query_cum,
-            key_cum,
-            value_cum,
-            attn_mask=attn_mask,
-            dropout_p=0.0,
-            is_causal=self.is_causal,
-            scale=self.scale,
-        )
-        output, y_cum = self._diff_output(output_cum, y_cum)
-        return (output,), (x_cum, y_cum)
 
     def multi_step_functional_forward(
         self,
@@ -2380,7 +2413,9 @@ class TDScaledDotProductAttention(TDModule):
         return f"is_causal={self.is_causal}, scale={self.scale}"
 
 
-class TDMultiheadAttention(TDModule):
+class TDMultiheadAttention(_MultiInputTDModule):
+    input_memory_names = ("q_cum", "k_cum", "v_cum")
+
     def __init__(
         self,
         embed_dim: int,
@@ -2418,7 +2453,8 @@ class TDMultiheadAttention(TDModule):
         spike-driven attention。输出 dtype 跟随 PyTorch Linear / SDPA；
         推荐使用 ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。
         该算子完全由 PyTorch 可微算子组成，对 autograd 透明。该算子是
-        stateful TD MemoryModule；重复处理独立序列前应调用 ``reset``；支持 CPU 与 CUDA，
+        stateful TD MemoryModule。开始独立序列、改变 Q 查询长度或 K/V 源长度前，请调用
+        ``reset()``，同时清空注意力及各投影的状态。支持 CPU 与 CUDA，
         后端与 :mod:`torch` 一致，无 CuPy / Triton 专用路径。当前只支持
         ``dropout=0.0``、``batch_first=True`` 和 ``need_weights=False``。
 
@@ -2485,9 +2521,10 @@ class TDMultiheadAttention(TDModule):
         ``float32``, ``float16``, ``bfloat16`` and ``float64`` inputs are
         recommended. The operator is composed entirely of differentiable
         PyTorch operations and is transparent to autograd. The operator is a
-        stateful TD MemoryModule; call ``reset`` before processing an
-        independent sequence. It
-        supports CPU and CUDA, follows the :mod:`torch` backend behavior, and
+        stateful TD MemoryModule. Call ``reset()`` before starting an independent
+        sequence or changing either the query length (Q) or the source length (K/V).
+        This clears both attention and projection states. The operator supports
+        CPU and CUDA, follows the :mod:`torch` backend behavior, and
         has no CuPy / Triton specific path. Currently only ``dropout=0.0``,
         ``batch_first=True`` and ``need_weights=False`` are supported.
 
@@ -2707,6 +2744,7 @@ class TDMultiheadAttention(TDModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         query, key, value = inputs
+        self._check_state_count(inputs, states)
         key_padding_mask = kwargs.get("key_padding_mask")
         need_weights = kwargs.get("need_weights", False)
         attn_mask = kwargs.get("attn_mask")
@@ -2726,9 +2764,7 @@ class TDMultiheadAttention(TDModule):
             # attn_mask, which PyTorch itself requires alongside the hint.
             attn_mask = None
         attn_mask = self._canonical_mha_attn_mask(attn_mask, q.shape[0])
-        accumulated, x_cum, y_cum = self._accumulate_inputs(
-            (q, k, v), states[0], states[1]
-        )
+        accumulated, y_cum = self._accumulate_inputs((q, k, v), states)
         q_cum, k_cum, v_cum = accumulated
         attn_cum = F.scaled_dot_product_attention(
             q_cum,
@@ -2740,7 +2776,7 @@ class TDMultiheadAttention(TDModule):
         )
         attn, y_cum = self._diff_output(attn_cum, y_cum)
         out = self.out_proj.single_step_forward(self._merge_heads_single(attn))
-        return (out,), (x_cum, y_cum)
+        return (out,), (*accumulated, y_cum)
 
     def multi_step_functional_forward(
         self,
@@ -2853,6 +2889,7 @@ class TDMultiheadAttention(TDModule):
             passed.
         """
         query_seq, key_seq, value_seq = inputs
+        self._check_state_count(inputs, states)
         key_padding_mask = kwargs.get("key_padding_mask")
         need_weights = kwargs.get("need_weights", False)
         attn_mask = kwargs.get("attn_mask")

@@ -384,8 +384,7 @@ class Delay(base.MemoryModule):
         self._delay_steps = delay_steps
         self.step_mode = step_mode
 
-        self.register_memory("queue", [])
-        # used for single step mode
+        self.register_memory("queue", base.TensorQueue())
 
     @property
     def delay_steps(self):
@@ -399,11 +398,6 @@ class Delay(base.MemoryModule):
     ) -> tuple[tuple[Tensor, ...], tuple[object, ...]]:
         y, queue = functional.delay_step(inputs[0], tuple(states[0]), self.delay_steps)
         return (y,), (list(queue),)
-
-    def single_step_forward(self, x: Tensor) -> Tensor:
-        (y,), (queue,) = self.single_step_functional_forward((x,), (self.queue,))
-        self.queue[:] = queue
-        return y
 
     def multi_step_functional_forward(
         self,
