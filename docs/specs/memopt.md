@@ -21,7 +21,8 @@ parent: activation-based
 - `checkpoint_module` keeps `state_dict` keys unchanged, so checkpoints and weights
   need no conversion. It commits neuron state once despite recomputation.
 - `optimize_memory` changes the model in place and must run before DDP or FSDP
-  wrapping.
+  wrapping. Its probes run on copies of registered memories and restore the
+  original tensors and their autograd history even if a probe raises.
 - Levels are cumulative: 1 selective checkpointing, 2 spatial split, 3 temporal split,
   4 greedy unwrapping.
 - Spatial splitting needs `split_fn`, and temporal splitting needs `can_chunk`. Without

@@ -440,7 +440,9 @@ def _check_memory(name: str, value: object, current: object = None) -> None:
 
 
 def _memory_from_state(name: str, current: object, state: object) -> object:
-    if type(state) in (list, tuple, TensorQueue) and isinstance(current, TensorQueue):
+    if (
+        type(state) in (list, tuple) and isinstance(current, TensorQueue)
+    ) or isinstance(state, TensorQueue):
         return TensorQueue(state)
     _check_memory(name, state, current)
     return state

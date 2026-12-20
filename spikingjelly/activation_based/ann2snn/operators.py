@@ -2441,7 +2441,8 @@ class TDMultiheadAttention(_MultiInputTDModule):
         spike-driven attention。输出 dtype 跟随 PyTorch Linear / SDPA；
         推荐使用 ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。
         该算子完全由 PyTorch 可微算子组成，对 autograd 透明。该算子是
-        stateful TD MemoryModule；重复处理独立序列前应调用 ``reset``；支持 CPU 与 CUDA，
+        stateful TD MemoryModule。开始独立序列或改变 K/V 源序列长度前，请调用
+        ``reset()``，同时清空注意力及各投影的状态。支持 CPU 与 CUDA，
         后端与 :mod:`torch` 一致，无 CuPy / Triton 专用路径。当前只支持
         ``dropout=0.0``、``batch_first=True`` 和 ``need_weights=False``。
 
@@ -2508,8 +2509,9 @@ class TDMultiheadAttention(_MultiInputTDModule):
         ``float32``, ``float16``, ``bfloat16`` and ``float64`` inputs are
         recommended. The operator is composed entirely of differentiable
         PyTorch operations and is transparent to autograd. The operator is a
-        stateful TD MemoryModule; call ``reset`` before processing an
-        independent sequence. It
+        stateful TD MemoryModule. Call ``reset()`` before starting an independent
+        sequence or changing the K/V source length to clear both attention
+        and projection states. It
         supports CPU and CUDA, follows the :mod:`torch` backend behavior, and
         has no CuPy / Triton specific path. Currently only ``dropout=0.0``,
         ``batch_first=True`` and ``need_weights=False`` are supported.

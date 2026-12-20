@@ -39,7 +39,10 @@ heads. Its projection modules own their separate unary states.
 
 Multi-input `x_cum` reads the input slots as a tuple once initialized and is
 `None` after reset. A change to any input's shape, dtype or device restarts
-all input and output accumulators together.
+the operator's local input and output accumulators together. In
+`TDMultiheadAttention`, projections whose input shapes stay the same can
+retain state. Call `reset()` before changing the K/V source length to clear
+all projections and the attention state, even if Q keeps the same shape.
 
 ## Known limitations
 

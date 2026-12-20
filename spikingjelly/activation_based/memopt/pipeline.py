@@ -30,7 +30,7 @@ _BUDGET_RATIOS = {"speed": 0.5, "balanced": 0.75, "memory": 1.0}
 
 def _clone_value(value):
     return (
-        value.detach().clone()
+        value.detach().clone().requires_grad_(value.requires_grad)
         if isinstance(value, torch.Tensor)
         else copy.deepcopy(value)
     )
@@ -45,7 +45,7 @@ def _capture_runtime(model: nn.Module):
             else None
         ),
         "buffers": [(buffer, buffer.detach().clone()) for buffer in model.buffers()],
-        "memories": [_clone_value(value) for value in base.memories(model)],
+        "memories": list(base.memories(model)),
         "grads": [
             None if parameter.grad is None else parameter.grad.detach().clone()
             for parameter in model.parameters()
@@ -60,7 +60,7 @@ def _restore_runtime(model: nn.Module, state) -> None:
     with torch.no_grad():
         for buffer, saved in state["buffers"]:
             buffer.copy_(saved)
-    base.load_memories(model, [_clone_value(value) for value in state["memories"]])
+    base.load_memories(model, state["memories"])
     for parameter, grad in zip(model.parameters(), state["grads"]):
         parameter.grad = None if grad is None else grad.detach().clone()
 
@@ -143,8 +143,11 @@ def _execute_example(
     *,
     backward: bool,
 ) -> object:
-    for parameter in model.parameters():
-        parameter.grad = None
+    # Probe on copies so in-place writes and backward cannot affect live history.
+    base.load_memories(model, [_clone_value(value) for value in base.memories(model)])
+    if backward:
+        for parameter in model.parameters():
+            parameter.grad = None
     outputs = example_forward(model)
     if backward:
         _backward_outputs(outputs)
@@ -209,7 +212,7 @@ def _probe_inputs(
         hooks.append(module.register_forward_pre_hook(hook))
     state = _capture_runtime(model)
     try:
-        example_forward(model)
+        _execute_example(model, example_forward, backward=False)
     finally:
         for handle in hooks:
             handle.remove()
@@ -452,14 +455,14 @@ def _forward_costs(
     state = _capture_runtime(model)
     try:
         for _ in range(5):
-            example_forward(model)
+            _execute_example(model, example_forward, backward=False)
             _restore_runtime(model, state)
         for path, wrapper in leaves:
             original = _unwrap_checkpoint_module(wrapper)
             handles.append(original.register_forward_pre_hook(pre_hook(path)))
             handles.append(original.register_forward_hook(post_hook(path)))
         for _ in range(10):
-            example_forward(model)
+            _execute_example(model, example_forward, backward=False)
             _restore_runtime(model, state)
         torch.cuda.synchronize()
         costs = {
@@ -524,6 +527,7 @@ def optimize_memory(
     解包。``level=0`` 不修改模型。level 大于 0 时执行一次代表性前向；空间或时间
     搜索还会执行前向和反向并测量 CUDA 峰值显存。自动时间切分固定使用第 0 维。
     多进程调用时，``process_group`` 内的 rank 必须执行相同的模型结构和调用序列。
+    探测使用已注册状态的副本，正常返回或抛出异常时均恢复原状态张量及其计算图。
 
     自定义检查点结构应直接组合 :func:`checkpoint` 和 :func:`checkpoint_module`。
 
@@ -564,6 +568,8 @@ def optimize_memory(
     peak CUDA memory. Automatic temporal splitting always uses dimension 0. With
     multiple processes, every rank in ``process_group`` must execute the same model
     structure and call sequence.
+    Probes use copies of registered memories and restore the original tensors
+    and their autograd history on both success and failure.
 
     Compose :func:`checkpoint` and :func:`checkpoint_module` for custom checkpoint
     structures.

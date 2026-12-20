@@ -755,6 +755,24 @@ def test_loading_delay_queue_isolates_explicit_state():
     assert module.queue[0].dtype == torch.float64
 
 
+def test_loading_queues_copies_containers_and_preserves_tensor_history():
+    class History(base.TensorQueue):
+        pass
+
+    module = base.MemoryModule()
+    module.register_memory("queue", base.TensorQueue())
+    module.register_memory("lazy", None)
+    x = torch.ones(2, requires_grad=True)
+    history = x * 2
+    supplied = [History([history]), base.TensorQueue([history])]
+    base.load_memories(module, supplied)
+    for queue in supplied:
+        queue.clear()
+    assert module.queue[0] is module.lazy[0] is history
+    module.lazy[0].sum().backward()
+    torch.testing.assert_close(x.grad, torch.full_like(x, 2))
+
+
 def test_delay_snapshots_keep_tensor_references_and_isolate_list_updates():
     source, target = layer.Delay(1), layer.Delay(1)
     x = torch.tensor([2.0], requires_grad=True)

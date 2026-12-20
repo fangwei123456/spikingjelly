@@ -1,4 +1,5 @@
 import copy
+from contextlib import nullcontext
 
 import pytest
 import torch
@@ -108,9 +109,11 @@ def test_level_without_a_matching_rule_skips_profiling(level, monkeypatch):
     )
 
 
-def test_probe_preserves_mode_rng_buffers_memories_and_grads():
+@pytest.mark.parametrize("fail", [False, True])
+def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
     delay = layer.Delay(1)
-    history = torch.ones(3, 4, requires_grad=True) * 2
+    source = torch.ones(3, 4, requires_grad=True)
+    history = source * 2
     delay(history)
     model = nn.Sequential(nn.BatchNorm1d(4), delay, Target())
     model.eval()
@@ -119,15 +122,22 @@ def test_probe_preserves_mode_rng_buffers_memories_and_grads():
     rng = torch.get_rng_state().clone()
     state = copy.deepcopy(model.state_dict())
 
-    memopt.optimize_memory(
-        model,
-        Target,
-        lambda current: current(torch.randint(0, 2, (3, 4)).float()).sum(),
-        level=1,
-    )
+    def example(current):
+        delay.queue[0].detach().zero_()
+        result = current(torch.randint(0, 2, (3, 4)).float()).sum()
+        if fail:
+            raise RuntimeError("probe failed")
+        return result
+
+    with pytest.raises(RuntimeError, match="probe failed") if fail else nullcontext():
+        memopt.optimize_memory(model, Target, example, level=1)
 
     assert not model.training
-    torch.testing.assert_close(delay.queue[0], history)
+    assert delay.queue[0] is history
+    output = delay(torch.zeros_like(source))
+    torch.testing.assert_close(output, source * 2)
+    output.sum().backward()
+    torch.testing.assert_close(source.grad, torch.full_like(source, 2))
     assert torch.equal(torch.get_rng_state(), rng)
     assert torch.equal(parameter.grad, torch.ones_like(parameter))
     assert all(

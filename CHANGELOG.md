@@ -34,6 +34,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `Delay`, `MaskedPSN` and `SlidingPSN` queues now follow module device and dtype conversions and stay independent across DataParallel replicas.
 - `MemoryModule.detach()` detaches tensors and `TensorQueue` histories out of place, truncating backpropagation without changing caller-owned tensors or views.
 
+#### spikingjelly.activation_based.memopt
+
+- `optimize_memory` probes preserve gradients through existing tensor memories and queue histories, even when the example forward raises.
+
 #### spikingjelly.activation_based.learning
 
 - `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
