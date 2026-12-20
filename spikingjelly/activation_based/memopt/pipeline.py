@@ -45,7 +45,11 @@ def _capture_runtime(model: nn.Module):
             else None
         ),
         "buffers": [(buffer, buffer.detach().clone()) for buffer in model.buffers()],
-        "memories": list(base.memories(model)),
+        "memories": [
+            (module, module._memories.copy())
+            for module in model.modules()
+            if isinstance(module, base.MemoryModule)
+        ],
         "grads": [
             None if parameter.grad is None else parameter.grad.detach().clone()
             for parameter in model.parameters()
@@ -60,7 +64,9 @@ def _restore_runtime(model: nn.Module, state) -> None:
     with torch.no_grad():
         for buffer, saved in state["buffers"]:
             buffer.copy_(saved)
-    base.load_memories(model, state["memories"])
+    # A probe can turn a lazy None into a queue that rejects loading None.
+    for module, memories in state["memories"]:
+        module._memories.update(memories)
     for parameter, grad in zip(model.parameters(), state["grads"]):
         parameter.grad = None if grad is None else grad.detach().clone()
 

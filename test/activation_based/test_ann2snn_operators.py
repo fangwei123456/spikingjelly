@@ -145,6 +145,42 @@ def test_td_module_uses_default_functional_multistep_forward():
     torch.testing.assert_close(module.x_cum, x_seq.sum(0))
 
 
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_custom_td_module_registers_inputs_in_argument_order(step_mode):
+    class Product(TDModule):
+        input_memory_names = ("a_cum", "b_cum")
+
+        def ann_forward(self, a, b):
+            return a * b
+
+    op = Product(step_mode)
+    assert tuple(dict(op.named_memories())) == ("a_cum", "b_cum", "y_cum")
+    a = torch.tensor([2.0, 3.0], requires_grad=True)
+    b = torch.tensor([5.0, 7.0], requires_grad=True)
+    if step_mode == "s":
+        y = torch.stack([op(a_t, b_t) for a_t, b_t in zip(a, b)])
+    else:
+        y = op(a, b)
+    torch.testing.assert_close(y, torch.tensor([10.0, 50.0]))
+    torch.testing.assert_close(
+        (op.a_cum, op.b_cum, op.y_cum), (a.sum(), b.sum(), y.sum())
+    )
+    y.sum().backward()
+    torch.testing.assert_close(a.grad, b.sum().expand_as(a))
+    torch.testing.assert_close(b.grad, a.sum().expand_as(b))
+    op.reset()
+    assert base.extract_memories(op) == [None, None, None]
+
+
+@pytest.mark.parametrize("names", ["ab", (), ("a.b", "c")])
+def test_td_module_rejects_invalid_input_memory_names(names):
+    class InvalidTD(TDModule):
+        input_memory_names = names
+
+    with pytest.raises(ValueError, match="input_memory_names"):
+        InvalidTD()
+
+
 def test_td_multistep_state_owns_only_final_step_storage():
     def assert_compact(tensor):
         assert (

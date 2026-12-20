@@ -8,7 +8,7 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     CheckpointWrapper,
 )
 
-from spikingjelly.activation_based import layer, memopt
+from spikingjelly.activation_based import base, layer, memopt
 from spikingjelly.activation_based.memopt import pipeline
 
 
@@ -111,11 +111,18 @@ def test_level_without_a_matching_rule_skips_profiling(level, monkeypatch):
 
 @pytest.mark.parametrize("fail", [False, True])
 def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
+    class LazyHistory(base.MemoryModule):
+        def forward(self, x):
+            self.queue = base.TensorQueue([x])
+            return x
+
+    lazy = LazyHistory()
+    lazy.register_memory("queue", None)
     delay = layer.Delay(1)
     source = torch.ones(3, 4, requires_grad=True)
     history = source * 2
     delay(history)
-    model = nn.Sequential(nn.BatchNorm1d(4), delay, Target())
+    model = nn.Sequential(nn.BatchNorm1d(4), lazy, delay, Target())
     model.eval()
     parameter = next(model.parameters())
     parameter.grad = torch.ones_like(parameter)
@@ -123,6 +130,7 @@ def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
     state = copy.deepcopy(model.state_dict())
 
     def example(current):
+        parameter.grad = None
         delay.queue[0].detach().zero_()
         result = current(torch.randint(0, 2, (3, 4)).float()).sum()
         if fail:
@@ -133,6 +141,7 @@ def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
         memopt.optimize_memory(model, Target, example, level=1)
 
     assert not model.training
+    assert lazy.queue is None
     assert delay.queue[0] is history
     output = delay(torch.zeros_like(source))
     torch.testing.assert_close(output, source * 2)

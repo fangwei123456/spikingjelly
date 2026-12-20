@@ -1,5 +1,5 @@
 import math
-from typing import Callable, Literal, Optional, Sequence, Tuple, Union
+from typing import Callable, ClassVar, Literal, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -38,7 +38,7 @@ def _resolve_dim(dim: int, ndim: int) -> int:
 
 
 class TDModule(base.MemoryModule):
-    _input_memory_names = ("x_cum",)
+    input_memory_names: ClassVar[tuple[str, ...]] = ("x_cum",)
 
     def __init__(self, step_mode: str = "m") -> None:
         r"""
@@ -65,18 +65,21 @@ class TDModule(base.MemoryModule):
         向量化序列算法的子类可重写 :meth:`multi_step_functional_forward`。子类
         ``__init__`` 应调用 ``super().__init__(step_mode)`` 初始化步进模式。
 
-        显式状态按输入顺序包含每个累计输入，最后一项为累计输出 ``y_cum``。
+        自定义多输入子类须按位置输入的顺序声明类属性 ``input_memory_names``，
+        例如 ``("a_cum", "b_cum")``。默认值 ``("x_cum",)`` 用于单输入。
+        构造时依次注册各输入状态，最后注册累计输出 ``y_cum``。名称须互异且
+        不与其他属性或 ``y_cum`` 冲突。显式状态沿用注册顺序。
         单输入算子的状态为 ``(x_cum, y_cum)``。乘法算子使用
         ``(a_cum, b_cum, y_cum)``，注意力算子使用
-        ``(q_cum, k_cum, v_cum, y_cum)``。多输入算子的只读属性 ``x_cum``
+        ``(q_cum, k_cum, v_cum, y_cum)``。内置多输入算子的只读属性 ``x_cum``
         将已初始化的累计输入按顺序组合为元组，初始化前或重置后返回 ``None``。
 
         :param step_mode: 步进模式，``"s"`` 或 ``"m"``。默认 ``"m"`` 保持既有
             TD operator 行为。
         :type step_mode: str
-        :raises ValueError: 当 ``step_mode`` 非法时，由
-            :class:`~spikingjelly.activation_based.base.StepModule` 的 setter
-            抛出；若子类绕过 setter 写入非法模式，``forward`` 也会抛出。
+        :raises AssertionError: 输入状态名重复或与其他属性或 ``y_cum`` 冲突时。
+        :raises ValueError: ``input_memory_names`` 不是由合法标识符组成的非空元组，
+            或 ``step_mode`` 非法时。
 
         ----
 
@@ -101,23 +104,32 @@ class TDModule(base.MemoryModule):
         :meth:`multi_step_functional_forward`. Subclass ``__init__`` methods
         should call ``super().__init__(step_mode)`` to initialize the step mode.
 
-        Explicit states contain one accumulator per input in argument order,
-        followed by the cumulative output ``y_cum``. Unary operators use
-        ``(x_cum, y_cum)``, products use ``(a_cum, b_cum, y_cum)``, and attention
-        uses ``(q_cum, k_cum, v_cum, y_cum)``. On multi-input operators, the
-        read-only ``x_cum`` property returns the initialized input accumulators
-        as a tuple in input order, or ``None`` before initialization or after reset.
+        Custom multi-input subclasses must declare the class attribute
+        ``input_memory_names`` in positional input order, for example
+        ``("a_cum", "b_cum")``. The default ``("x_cum",)`` is for one input.
+        Construction registers these names in order, followed by the cumulative
+        output ``y_cum``. Names must be distinct and must not conflict with
+        other attributes or ``y_cum``. Explicit states follow registration order.
+        Unary operators use ``(x_cum, y_cum)``, products use ``(a_cum, b_cum, y_cum)``,
+        and attention uses ``(q_cum, k_cum, v_cum, y_cum)``. On built-in multi-input
+        operators, the read-only ``x_cum`` property returns a tuple in input order
+        after initialization, or ``None`` before initialization or after reset.
 
         :param step_mode: Step mode, ``"s"`` or ``"m"``. The default ``"m"``
             preserves existing TD operator behavior.
         :type step_mode: str
-        :raises ValueError: Raised by
-            :class:`~spikingjelly.activation_based.base.StepModule`'s setter
-            when ``step_mode`` is invalid; ``forward`` also raises if a
-            subclass bypasses the setter and writes an invalid mode.
+        :raises AssertionError: If an input name is repeated or conflicts with
+            another attribute or ``y_cum``.
+        :raises ValueError: If ``input_memory_names`` is not a nonempty tuple
+            of valid identifiers or ``step_mode`` is invalid.
         """
         super().__init__()
-        for name in self._input_memory_names:
+        names = self.input_memory_names
+        if not isinstance(names, tuple) or not names:
+            raise ValueError("input_memory_names must be a nonempty tuple.")
+        for name in names:
+            if not isinstance(name, str) or not name.isidentifier():
+                raise ValueError(f"Invalid identifier in input_memory_names: {name!r}")
             self.register_memory(name, None)
         self.register_memory("y_cum", None)
         self.step_mode = step_mode
@@ -1738,12 +1750,12 @@ class _MultiInputTDModule(TDModule):
             or ``None`` before initialization and after reset.
         :rtype: Optional[tuple[torch.Tensor, ...]]
         """
-        inputs = tuple(self._memories[name] for name in self._input_memory_names)
+        inputs = tuple(self._memories[name] for name in self.input_memory_names)
         return inputs if all(isinstance(x, torch.Tensor) for x in inputs) else None
 
 
 class SNNMatrixOperator(_MultiInputTDModule):
-    _input_memory_names = ("a_cum", "b_cum")
+    input_memory_names = ("a_cum", "b_cum")
 
     def __init__(self, step_mode: str = "m") -> None:
         r"""
@@ -1920,7 +1932,7 @@ class SNNMatrixOperator(_MultiInputTDModule):
 
 
 class SNNElementWiseProduct(_MultiInputTDModule):
-    _input_memory_names = ("a_cum", "b_cum")
+    input_memory_names = ("a_cum", "b_cum")
 
     def __init__(self, step_mode: str = "m") -> None:
         r"""
@@ -2088,7 +2100,7 @@ class SNNElementWiseProduct(_MultiInputTDModule):
 
 
 class TDScaledDotProductAttention(_MultiInputTDModule):
-    _input_memory_names = ("q_cum", "k_cum", "v_cum")
+    input_memory_names = ("q_cum", "k_cum", "v_cum")
 
     def __init__(
         self,
@@ -2402,7 +2414,7 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
 
 
 class TDMultiheadAttention(_MultiInputTDModule):
-    _input_memory_names = ("q_cum", "k_cum", "v_cum")
+    input_memory_names = ("q_cum", "k_cum", "v_cum")
 
     def __init__(
         self,
@@ -2441,7 +2453,7 @@ class TDMultiheadAttention(_MultiInputTDModule):
         spike-driven attention。输出 dtype 跟随 PyTorch Linear / SDPA；
         推荐使用 ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。
         该算子完全由 PyTorch 可微算子组成，对 autograd 透明。该算子是
-        stateful TD MemoryModule。开始独立序列或改变 K/V 源序列长度前，请调用
+        stateful TD MemoryModule。开始独立序列、改变 Q 查询长度或 K/V 源长度前，请调用
         ``reset()``，同时清空注意力及各投影的状态。支持 CPU 与 CUDA，
         后端与 :mod:`torch` 一致，无 CuPy / Triton 专用路径。当前只支持
         ``dropout=0.0``、``batch_first=True`` 和 ``need_weights=False``。
@@ -2510,9 +2522,9 @@ class TDMultiheadAttention(_MultiInputTDModule):
         recommended. The operator is composed entirely of differentiable
         PyTorch operations and is transparent to autograd. The operator is a
         stateful TD MemoryModule. Call ``reset()`` before starting an independent
-        sequence or changing the K/V source length to clear both attention
-        and projection states. It
-        supports CPU and CUDA, follows the :mod:`torch` backend behavior, and
+        sequence or changing either the query length (Q) or the source length (K/V).
+        This clears both attention and projection states. The operator supports
+        CPU and CUDA, follows the :mod:`torch` backend behavior, and
         has no CuPy / Triton specific path. Currently only ``dropout=0.0``,
         ``batch_first=True`` and ``need_weights=False`` are supported.
 

@@ -147,6 +147,31 @@ For uninitialized states, extract fresh values from the reset module.
    delta = op(torch.ones_like(a), torch.ones_like(b))
    torch.testing.assert_close(delta, (a + 1) * (b + 1) - a * b)
 
+自定义多输入 ``TDModule`` 子类现在必须声明 ``input_memory_names``。
+仅实现 ``ann_forward`` 会沿用单输入默认值 ``("x_cum",)``。
+按位置输入顺序指定名称，直接读取对应的累计状态。构造时最后注册 ``y_cum``。
+
+Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names``.
+Implementing only ``ann_forward`` retains the single-input default ``("x_cum",)``.
+Name the accumulators in positional input order and read them by name.
+Construction registers ``y_cum`` last.
+
+.. code-block:: python
+
+   import torch
+   from spikingjelly.activation_based.ann2snn.operators import TDModule
+
+   class Product(TDModule):
+       input_memory_names = ("a_cum", "b_cum")
+
+       def ann_forward(self, a, b):
+           return a * b
+
+   op = Product()
+   assert tuple(dict(op.named_memories())) == ("a_cum", "b_cum", "y_cum")
+   y = op(torch.tensor([2.0, 3.0]), torch.tensor([5.0, 7.0]))
+   torch.testing.assert_close(y, torch.tensor([10.0, 50.0]))
+
 .. py:property:: SNNMatrixOperator.x_cum
                  SNNElementWiseProduct.x_cum
                  TDScaledDotProductAttention.x_cum

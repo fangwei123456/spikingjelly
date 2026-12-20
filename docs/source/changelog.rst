@@ -24,7 +24,8 @@ spikingjelly.activation_based.base
 spikingjelly.activation_based.ann2snn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- Multi-input TD operators store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
+- Built-in multi-input TD operators store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
+- Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
 
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^
@@ -50,7 +51,7 @@ spikingjelly.activation_based.base
 spikingjelly.activation_based.memopt
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``optimize_memory`` probes preserve gradients through existing tensor memories and queue histories, even when the example forward raises.
+- ``optimize_memory`` probes restore lazy ``None`` memories and preserve gradients through tensor and queue histories, even when the example forward raises.
 
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
