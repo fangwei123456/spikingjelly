@@ -220,15 +220,11 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
-def _check_tensor(item: object) -> None:
-    if not isinstance(item, torch.Tensor):
-        raise TypeError(f"TensorQueue requires tensors, got {type(item).__name__}.")
-
-
 def _checked_tensors(tensors: Iterable[torch.Tensor]) -> list[torch.Tensor]:
     items = list(tensors)
     for item in items:
-        _check_tensor(item)
+        if not isinstance(item, torch.Tensor):
+            raise TypeError(f"TensorQueue requires tensors, got {type(item).__name__}.")
     return items
 
 
@@ -293,8 +289,10 @@ class TensorQueue(MutableSequence[torch.Tensor]):
             value = (
                 value._items if type(value) is TensorQueue else _checked_tensors(value)
             )
-        else:
-            _check_tensor(value)
+        elif not isinstance(value, torch.Tensor):
+            raise TypeError(
+                f"TensorQueue requires tensors, got {type(value).__name__}."
+            )
         self._items[index] = value
 
     def __delitem__(self, index: int | slice) -> None:
@@ -337,7 +335,10 @@ class TensorQueue(MutableSequence[torch.Tensor]):
         :type tensor: torch.Tensor
         :raises TypeError: If the item is not a tensor.
         """
-        _check_tensor(tensor)
+        if not isinstance(tensor, torch.Tensor):
+            raise TypeError(
+                f"TensorQueue requires tensors, got {type(tensor).__name__}."
+            )
         self._items.insert(index, tensor)
 
     def extend(self, tensors: Iterable[torch.Tensor]) -> None:
