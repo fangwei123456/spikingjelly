@@ -118,6 +118,8 @@ spikingjelly.activation_based.ann2snn
 
 - ``RateCodingRecipe`` and ``LocalThresholdBalancingRecipe`` with ``fuse_flag=True`` skip Conv-BatchNorm fusion for convolution modules called more than once, which changed the outputs of the other calls.
 - ``TDMultiheadAttention`` now accepts both arguments and ignores ``attn_mask`` when ``is_causal=True``.
+- ``TransformerTDEquivalentRecipe`` and ``STATransformerRecipe`` convert ``MultiheadAttention`` outputs taken with ``[0]``, as they already did for ``out, _ = attn(...)``.
+- Single-step ``TDScaledDotProductAttention`` restarts its output accumulator when an input shape changes, like the multi-step path, instead of subtracting the previous output.
 
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^
@@ -132,6 +134,7 @@ spikingjelly.activation_based.model
 
 - OTTT VGG models accept ``fc_hw`` instead of passing it to the neuron constructor and raising ``TypeError``.
 - SpikeDHS ``newFeature.get_params`` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
+- SEW-ResNet ``Bottleneck`` blocks now compute ``IAND`` as ``shortcut * (1 - residual)``, which can change outputs when reusing weights trained with ``IAND``.
 
 spikingjelly.activation_based.functional
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -1740,6 +1740,110 @@ class TinyANNMHATransformerBlock(nn.Module):
         return x + self.fc2(self.act(self.fc1(self.norm2(x))))
 
 
+class TinyANNIndexedMHATransformerBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        norm = self.norm1(x)
+        attn = self.attn(
+            norm,
+            norm,
+            norm,
+            attn_mask=attn_mask,
+            need_weights=False,
+        )[0]
+        x = x + attn
+        return x + self.fc2(self.act(self.fc1(self.norm2(x))))
+
+
+class TinyANNRepeatedIndexedMHATransformerBlock(TinyANNIndexedMHATransformerBlock):
+    def __init__(self, *args, shared: bool = False, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.shared = shared
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        norm = self.norm1(x)
+        attn = self.attn(
+            norm,
+            norm,
+            norm,
+            attn_mask=attn_mask,
+            need_weights=False,
+        )
+        if self.shared:
+            y = attn[0]
+            x = x + y + y
+        else:
+            x = x + attn[0] + attn[0]
+        return x + self.fc2(self.act(self.fc1(self.norm2(x))))
+
+
+class TinyANNSharedMHATwiceBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        norm = self.norm1(x)
+        first, _ = self.attn(norm, norm, norm, attn_mask=attn_mask, need_weights=False)
+        second, _ = self.attn(norm, norm, norm, attn_mask=attn_mask, need_weights=False)
+        x = x + first + second
+        return x + self.fc2(self.act(self.fc1(self.norm2(x))))
+
+
+class TinyANNSharedLayerNormTwiceBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.fc2(self.act(self.fc1(self.norm1(self.norm1(x)))))
+
+
+class TinyANNSharedGELUTwiceBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.fc2(self.act(self.act(self.fc1(x))))
+
+
+class TinySharedDropoutTwiceBlock(nn.Module):
+    def __init__(self, embed_dim: int = 8) -> None:
+        super().__init__()
+        self.drop = nn.Dropout(0.0)
+        self.fc = nn.Linear(embed_dim, embed_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc(self.drop(x) + self.drop(x))
+
+
+class TinySharedLinearTwiceBlock(nn.Module):
+    def __init__(self, embed_dim: int = 8) -> None:
+        super().__init__()
+        self.lin = nn.Linear(embed_dim, embed_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.lin(x) + self.lin(x)
+
+
+class TinySharedConvTwiceBlock(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(1, 1, 3, padding=1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = self.conv(x.unsqueeze(1))
+        return torch.flatten(y + self.conv(x.unsqueeze(1)), 1)
+
+
 class TinyANNFFNBlock(nn.Module):
     def __init__(self, embed_dim: int = 16, mlp_dim: int = 32, depth: int = 2) -> None:
         super().__init__()
@@ -1985,6 +2089,21 @@ class TinyMHADefaultWeightsBlock(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         output, _ = self.attn(x, x, x)
         return output.mean(dim=1)
+
+
+class TinyMHAIndexedOutputBlock(nn.Module):
+    def __init__(self, index: int) -> None:
+        super().__init__()
+        self.attn = nn.MultiheadAttention(
+            8,
+            2,
+            dropout=0.0,
+            batch_first=True,
+        )
+        self.index = index
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.attn(x, x, x)[self.index].mean(dim=1)
 
 
 class TinyPositionalMHAMaskBlock(nn.Module):
@@ -2704,6 +2823,19 @@ def test_sta_transformer_recipe_rejects_mha_attention_weights():
         ).convert(model)
 
 
+@pytest.mark.parametrize("index", [1, -1])
+def test_sta_transformer_recipe_rejects_default_mha_weight_indices(index):
+    model = TinyMHAIndexedOutputBlock(index).eval()
+
+    with pytest.raises(ValueError, match="need_weights=False|attention weights"):
+        Converter(
+            recipe=STATransformerRecipe(
+                time_steps=4,
+                mode="equivalent",
+            )
+        ).convert(model)
+
+
 def test_sta_transformer_recipe_equivalent_replaces_mha_with_td_mha():
     model = TinyANNMHATransformerBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
 
@@ -2731,6 +2863,131 @@ def test_sta_transformer_recipe_spiking_encoder_stacks_mha_encoder():
 
     assert isinstance(modules["attn"], TDMultiheadAttention)
     assert hasattr(modules["getitem_sta_encoder"], "v_threshold")
+
+
+@pytest.mark.parametrize(
+    "make_recipe",
+    [
+        lambda: TransformerTDEquivalentRecipe(time_steps=4),
+        lambda: STATransformerRecipe(time_steps=4, mode="equivalent"),
+        lambda: STATransformerRecipe(
+            dataloader=[(torch.randn(2, 4, 8),)],
+            time_steps=4,
+            mode="spiking_encoder",
+        ),
+    ],
+    ids=["td_equivalent", "sta_equivalent", "sta_spiking_encoder"],
+)
+def test_indexed_mha_output_converts_like_unpacked_output(make_recipe):
+    torch.manual_seed(46)
+    unpacked = TinyANNMHATransformerBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
+    indexed = TinyANNIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16
+    ).eval()
+    indexed.load_state_dict(unpacked.state_dict())
+    x = torch.randn(2, 4, 8)
+
+    torch.manual_seed(0)
+    converted_unpacked = Converter(recipe=make_recipe()).convert(unpacked)
+    torch.manual_seed(0)
+    converted_indexed = Converter(recipe=make_recipe()).convert(indexed)
+
+    assert isinstance(
+        dict(converted_indexed.named_modules())["attn"], TDMultiheadAttention
+    )
+    torch.testing.assert_close(
+        _run_converted_multistep(converted_indexed, x),
+        _run_converted_multistep(converted_unpacked, x),
+        rtol=0.0,
+        atol=0.0,
+    )
+
+
+@pytest.mark.parametrize(
+    "make_recipe",
+    [
+        lambda: TransformerTDEquivalentRecipe(time_steps=4),
+        lambda: STATransformerRecipe(time_steps=4, mode="equivalent"),
+    ],
+    ids=["td_equivalent", "sta_equivalent"],
+)
+def test_indexed_mha_output_readout_matches_ann(make_recipe):
+    torch.manual_seed(47)
+    model = TinyANNIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16
+    ).eval()
+    converted = Converter(recipe=make_recipe()).convert(model)
+    x = torch.randn(2, 4, 8)
+
+    _assert_converted_readout_matches_ann(converted, model, x)
+
+
+def test_sta_spiking_encoder_shares_one_encoding_for_repeated_attention_reads():
+    torch.manual_seed(48)
+    repeated = TinyANNRepeatedIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16, shared=False
+    ).eval()
+    shared = TinyANNRepeatedIndexedMHATransformerBlock(
+        embed_dim=8, num_heads=2, mlp_dim=16, shared=True
+    ).eval()
+    shared.load_state_dict(repeated.state_dict())
+    calibration = torch.randn(2, 4, 8)
+    x = torch.randn(2, 4, 8)
+
+    def convert(model):
+        return Converter(
+            recipe=STATransformerRecipe(
+                dataloader=[(calibration.clone(),)],
+                time_steps=4,
+                mode="spiking_encoder",
+            )
+        ).convert(model)
+
+    torch.testing.assert_close(
+        _run_converted_multistep(convert(repeated), x),
+        _run_converted_multistep(convert(shared), x),
+        rtol=0.0,
+        atol=0.0,
+    )
+
+
+@pytest.mark.parametrize(
+    "make_recipe",
+    [
+        lambda: STATransformerRecipe(time_steps=4, mode="equivalent"),
+        lambda: STATransformerRecipe(
+            dataloader=[(torch.randn(2, 4, 8),)],
+            time_steps=4,
+            mode="spiking_encoder",
+        ),
+    ],
+    ids=["equivalent", "spiking_encoder"],
+)
+@pytest.mark.parametrize(
+    "make_model",
+    [
+        lambda: TinyANNSharedMHATwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
+        lambda: TinyANNSharedLayerNormTwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
+        lambda: TinyANNSharedGELUTwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
+        lambda: TinySharedLinearTwiceBlock(embed_dim=8),
+        lambda: TinySharedConvTwiceBlock(),
+    ],
+    ids=["multihead_attention", "layer_norm", "gelu", "linear", "conv2d"],
+)
+def test_sta_transformer_recipe_rejects_multi_call_module(make_recipe, make_model):
+    model = make_model().eval()
+
+    with pytest.raises(ValueError, match="called more than once"):
+        Converter(recipe=make_recipe()).convert(model)
+
+
+def test_sta_transformer_recipe_accepts_repeated_stateless_module():
+    model = TinySharedDropoutTwiceBlock(embed_dim=8).eval()
+    converted = Converter(
+        recipe=STATransformerRecipe(time_steps=4, mode="equivalent")
+    ).convert(model)
+
+    assert _run_converted_multistep(converted, torch.randn(2, 4, 8)) is not None
 
 
 def test_sta_transformer_recipe_rejects_mha_add_bias_kv():

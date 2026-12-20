@@ -640,6 +640,38 @@ class STATransformerRecipe(ConversionRecipe):
     def _replace_sequence(self, fx_model: fx.GraphModule) -> fx.GraphModule:
         self._remove_hooks()
         modules = dict(fx_model.named_modules())
+        # Each converted module keeps one accumulator for all of its call sites,
+        # so a module called more than once would carry state from one call into
+        # the next. Reject that topology before either replacement pass instead
+        # of converting it into silently different numbers.
+        call_counts: Dict[str, int] = {}
+        for node in fx_model.graph.nodes:
+            if node.op == "call_module" and isinstance(node.target, str):
+                call_counts[node.target] = call_counts.get(node.target, 0) + 1
+        for node in fx_model.graph.nodes:
+            if node.op != "call_module" or not isinstance(node.target, str):
+                continue
+            module = modules.get(node.target)
+            if (
+                isinstance(
+                    module,
+                    (
+                        nn.Linear,
+                        nn.Conv2d,
+                        nn.LayerNorm,
+                        nn.GELU,
+                        nn.MultiheadAttention,
+                    ),
+                )
+                and call_counts[node.target] > 1
+            ):
+                raise ValueError(
+                    "STATransformerRecipe step-mode backend does not support a "
+                    "Linear, Conv2d, LayerNorm, GELU or MultiheadAttention "
+                    "module called more than once, because the converted module "
+                    "keeps one accumulator shared by all of its call sites."
+                )
+
         for node in fx_model.graph.nodes:
             if node.op != "call_module" or not isinstance(node.target, str):
                 continue
@@ -700,13 +732,24 @@ class STATransformerRecipe(ConversionRecipe):
         return None
 
     @staticmethod
+    def _mha_output_getitem_index(user: fx.Node) -> Optional[int]:
+        if (
+            user.op != "call_function"
+            or user.target is not operator.getitem
+            or len(user.args) < 2
+            or not isinstance(user.args[1], int)
+        ):
+            return None
+        index = user.args[1]
+        # ``MultiheadAttention`` returns a 2-tuple, so ``-1`` reads the weights
+        # like ``1`` and ``-2`` reads the output like ``0``.
+        return index + 2 if index < 0 else index
+
+    @staticmethod
     def _mha_attention_weights_output_is_used(node: fx.Node) -> bool:
         for user in node.users:
             if (
-                user.op == "call_function"
-                and user.target is operator.getitem
-                and len(user.args) >= 2
-                and user.args[1] == 1
+                STATransformerRecipe._mha_output_getitem_index(user) == 1
                 and len(user.users) > 0
             ):
                 return True
@@ -781,25 +824,33 @@ class STATransformerRecipe(ConversionRecipe):
         node: fx.Node,
         threshold: torch.Tensor,
     ) -> str:
-        output_node = None
-        for user in node.users:
-            if (
-                user.op == "call_function"
-                and user.target is operator.getitem
-                and len(user.args) >= 2
-                and user.args[1] == 0
-            ):
-                output_node = user
-                break
-        if output_node is None:
+        output_nodes = [
+            user
+            for user in fx_model.graph.nodes
+            if len(user.args) >= 1
+            and user.args[0] is node
+            and STATransformerRecipe._mha_output_getitem_index(user) == 0
+        ]
+        if not output_nodes:
             raise ValueError(
                 "STATransformerRecipe step-mode backend with "
                 "spiking_encoder requires MultiheadAttention output to be "
                 "unpacked before use."
             )
-        return STATransformerRecipe._insert_sequence_encoder(
-            fx_model, output_node, threshold, channel_dim=-1
+        target = STATransformerRecipe._insert_sequence_encoder(
+            fx_model, output_nodes[0], threshold, channel_dim=-1
         )
+        encoder_node = next(
+            candidate
+            for candidate in fx_model.graph.nodes
+            if candidate.op == "call_module" and candidate.target == target
+        )
+        # Repeated reads of one call must share the encoded node, so the encoder
+        # runs once instead of once per read.
+        for extra in output_nodes[1:]:
+            extra.replace_all_uses_with(encoder_node)
+            fx_model.graph.erase_node(extra)
+        return target
 
     @staticmethod
     def _batch_to_args(

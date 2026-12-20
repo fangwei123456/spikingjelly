@@ -1170,6 +1170,29 @@ class TestTDScaledDotProductAttention:
             rtol=self.sdpa_cumulative_rtol,
         )
 
+    @pytest.mark.parametrize("step_mode", ["s", "m"])
+    def test_input_shape_change_restarts_output_accumulation(self, step_mode):
+        # Only the key/value length changes: the query and output keep their shape,
+        # so the previous output accumulator must not be reused after the restart.
+        q = torch.randn(2, 4, 8)
+        k0, v0 = torch.randn(2, 6, 8), torch.randn(2, 6, 8)
+        k1, v1 = torch.randn(2, 3, 8), torch.randn(2, 3, 8)
+        op = TDScaledDotProductAttention(step_mode=step_mode)
+
+        if step_mode == "s":
+            op(q, k0, v0)
+            y = op(q, k1, v1)
+        else:
+            op(q[None], k0[None], v0[None])
+            y = op(q[None], k1[None], v1[None])[0]
+
+        torch.testing.assert_close(
+            y,
+            F.scaled_dot_product_attention(q, k1, v1),
+            atol=self.sdpa_cumulative_atol,
+            rtol=self.sdpa_cumulative_rtol,
+        )
+
     def test_supports_causal_attention(self):
         q_seq = torch.randn(4, 2, 5, 4)
         k_seq = torch.randn(4, 2, 5, 4)
