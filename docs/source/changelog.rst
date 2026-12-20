@@ -30,6 +30,11 @@ spikingjelly.activation_based.encoding
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.base
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``MemoryModule.detach()`` now also detaches tensors held in list, tuple and dict memories (keeping namedtuple and ``defaultdict`` types), so truncated BPTT no longer backpropagates through earlier steps; it detaches out of place, leaving caller-owned tensors unchanged.
+
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

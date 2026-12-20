@@ -20,6 +20,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.base
+
+- `MemoryModule.detach()` now also detaches tensors held in list, tuple and dict memories (keeping namedtuple and `defaultdict` types), so truncated BPTT no longer backpropagates through earlier steps; it detaches out of place, leaving caller-owned tensors unchanged.
+
 #### spikingjelly.activation_based.learning
 
 - `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.

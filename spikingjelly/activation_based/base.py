@@ -219,6 +219,61 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
+def _detach_state(value, memo=None):
+    """Return ``value`` with every tensor detached from the autograd graph.
+
+    Tensors are detached out of place, so tensors owned by the caller are never
+    modified. ``list`` and ``dict`` (and subclasses such as ``defaultdict``) are
+    copied with the same type and filled with detached items and keys. A
+    ``tuple`` is rebuilt only when one of its items changes, keeping namedtuple
+    and other subclass types; an unchanged tuple is returned as is. ``memo``
+    maps ``id`` of a visited container to its result, so a container that holds
+    itself ends the recursion and shared containers stay shared. Any other
+    object is returned unchanged.
+    """
+    if isinstance(value, torch.Tensor):
+        return value.detach()
+    if not isinstance(value, (tuple, list, dict)):
+        return value
+    if memo is None:
+        memo = {}
+    if id(value) in memo:
+        return memo[id(value)]
+    if isinstance(value, tuple):
+        items = [_detach_state(v, memo) for v in value]
+        if id(value) in memo:  # reached again through a container it holds
+            return memo[id(value)]
+        if all(new is old for new, old in zip(items, value)):
+            out = value
+        elif hasattr(value, "_fields"):  # namedtuple
+            out = type(value)._make(items)
+        elif type(value) is tuple:
+            out = tuple(items)
+        else:
+            try:
+                out = type(value)(items)
+            except TypeError:
+                out = None
+            # A constructor taking positional fields can fail or build different contents.
+            if (
+                out is None
+                or len(out) != len(items)
+                or any(a is not b for a, b in zip(out, items))
+            ):
+                out = tuple.__new__(type(value), items)
+        memo[id(value)] = out
+        return out
+    out = copy.copy(value)
+    memo[id(value)] = out
+    if isinstance(value, list):
+        out[:] = [_detach_state(v, memo) for v in value]
+    else:
+        out.clear()
+        for k, v in value.items():
+            out[_detach_state(k, memo)] = _detach_state(v, memo)
+    return out
+
+
 class MemoryModule(nn.Module, StepModule):
     def __init__(self):
         r"""
@@ -902,7 +957,7 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        从计算图中分离所有有状态变量。
+        从计算图中分离所有有状态变量，包括 ``list``、``tuple``、``dict`` 容器中的张量。
 
         .. tip::
 
@@ -915,16 +970,17 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Detach all stateful variables.
+        Detach all stateful variables, including tensors held in ``list``, ``tuple``
+        and ``dict`` containers.
 
         .. admonition:: Tip
             :class: tip
 
             We can use this function to implement TBPTT (Truncated Back Propagation Through Time).
         """
-        for key in self._memories.keys():
-            if isinstance(self._memories[key], torch.Tensor):
-                self._memories[key].detach_()
+
+        for key in self._memories:
+            self._memories[key] = _detach_state(self._memories[key])
 
     def _apply(self, fn):
         for key, value in self._memories.items():
