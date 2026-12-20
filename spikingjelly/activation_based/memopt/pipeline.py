@@ -45,7 +45,7 @@ def _capture_runtime(model: nn.Module):
             else None
         ),
         "buffers": [(buffer, buffer.detach().clone()) for buffer in model.buffers()],
-        "memories": [_clone_value(value) for value in base.extract_memories(model)],
+        "memories": [_clone_value(value) for value in base.memories(model)],
         "grads": [
             None if parameter.grad is None else parameter.grad.detach().clone()
             for parameter in model.parameters()

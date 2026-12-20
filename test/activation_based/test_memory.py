@@ -1,3 +1,5 @@
+import copy
+
 import pytest
 import torch
 import torch.nn as nn
@@ -620,3 +622,131 @@ def test_apply_moves_tensor_reset_values_device():
     net.reset()
     assert net.s.is_cuda
     net(torch.ones(4, device="cuda"))  # no cross-device RuntimeError
+
+
+@pytest.fixture(
+    params=[
+        lambda: layer.Delay(2),
+        lambda: neuron.MaskedPSN(k=3, T=4, lambda_init=1.0),
+        lambda: neuron.SlidingPSN(k=3),
+    ],
+    ids=["delay", "masked_psn", "sliding_psn"],
+)
+def queue_module(request):
+    return request.param()
+
+
+def test_queue_functional_states_and_gradients_match_managed_steps(queue_module):
+    x = torch.randn(4, 2, 3, requires_grad=True)
+    forward = base.to_functional_forward(queue_module)
+    states = tuple(base.extract_memories(queue_module))
+    assert states[-1] == ()
+    outputs = []
+    for step in x:
+        (output,), states = forward((step,), states)
+        assert type(states[-1]) is tuple
+        outputs.append(output)
+    assert not queue_module.queue
+
+    expected = torch.stack(outputs)
+    actual = torch.stack([queue_module(step) for step in x])
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(tuple(base.extract_memories(queue_module)), states)
+    inputs = (x, *queue_module.parameters())
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), inputs),
+        torch.autograd.grad(expected.sum(), inputs),
+    )
+
+
+def test_queue_conversion_and_detach_preserve_caller_graph(queue_module):
+    x = torch.randn(2, 3, requires_grad=True)
+    queue_module(x)
+    queue_module(x * 2)
+    history = tuple(queue_module.queue)
+    queue_module.double()
+    converted = tuple(queue_module.queue)
+    for actual, original in zip(converted, history, strict=True):
+        torch.testing.assert_close(actual, original.double())
+        assert actual.requires_grad
+
+    functional.detach_net(queue_module)
+    for actual, original in zip(queue_module.queue, converted, strict=True):
+        torch.testing.assert_close(actual, original)
+        assert original.requires_grad and not actual.requires_grad
+    current = torch.randn_like(x, dtype=torch.float64, requires_grad=True)
+    output = queue_module(current)
+    (output * current).sum().backward()
+    assert x.grad is None
+    (grad,) = torch.autograd.grad(converted[1].sum(), x)
+    torch.testing.assert_close(grad, torch.full_like(x, 2))
+
+    queue_module.to("meta")
+    assert queue_module.queue and all(item.is_meta for item in queue_module.queue)
+    functional.reset_net(queue_module)
+    assert not queue_module.queue
+
+
+def test_multi_step_advances_only_delay_queue(queue_module):
+    queue_module(torch.randn(2, 3))
+    queue = queue_module.queue
+    states = tuple(base.extract_memories(queue_module))
+    x = torch.randn(4, 2, 3)
+    queue_module.step_mode = "m"
+    (expected,), updated = queue_module.functional_forward((x,), states)
+    torch.testing.assert_close(queue_module(x), expected)
+    torch.testing.assert_close(tuple(base.extract_memories(queue_module)), updated)
+    if isinstance(queue_module, layer.Delay):
+        torch.testing.assert_close(updated[-1], tuple(x[-queue_module.delay_steps :]))
+    else:
+        assert queue_module.queue is queue
+        torch.testing.assert_close(updated, states)
+
+
+def test_queue_replication_and_reset_values_are_independent():
+    module = layer.Delay(1)
+    x = torch.randn(2, requires_grad=True)
+    module(x * 2)
+    replica = module._replicate_for_data_parallel()
+    replica(torch.zeros_like(x)).sum().backward()
+    torch.testing.assert_close(x.grad, torch.full_like(x, 2))
+    torch.testing.assert_close(module.queue[0], x * 2)
+    replica.get_reset_value("queue").append(torch.ones_like(x))
+    module.reset()
+    assert not module.queue
+
+    module.set_reset_value("queue", [x])
+    module.double().reset()
+    assert module.queue[0].is_leaf and module.queue[0].requires_grad
+    torch.testing.assert_close(module.queue[0], x.double())
+
+
+def test_deepcopy_of_live_queue_clones_shared_tensors_once():
+    module = layer.Delay(2)
+    x = torch.ones(2, requires_grad=True)
+    history = x * 2
+    module(history)
+    module(history)
+    other = copy.deepcopy(module)
+    assert other.queue[0] is other.queue[1]
+    other.queue[0].sum().backward()
+    assert x.grad is None
+    other.queue[0].detach().zero_()
+    torch.testing.assert_close(module.queue[0], x * 2)
+
+
+def test_loading_delay_queue_isolates_explicit_state():
+    module = layer.Delay(1)
+    previous, current = torch.randn(2, 3)
+    supplied = [previous]
+    base.load_memories(module, [supplied])
+    forward = base.to_functional_forward(module, fn=module.forward)
+    states = tuple(base.extract_memories(module))
+    (output,), (updated,) = forward((current,), states)
+    assert output is previous and updated[0] is current
+    assert supplied[0] is states[0][0] is module.queue[0] is previous
+    module.step_mode = "m"
+    torch.testing.assert_close(module(current[None])[0], previous)
+    assert states[0][0] is previous
+    module.double()
+    assert module.queue[0].dtype == torch.float64

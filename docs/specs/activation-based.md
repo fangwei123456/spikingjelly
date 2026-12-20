@@ -46,6 +46,15 @@ optimization through model builders.
 - **Memory.** `MemoryModule` registers state with reset values. `reset` restores those
   values, and `functional.reset_net` and `functional.detach_net` apply this across a
   network.
+- **Tensor queues.** `Delay`, `MaskedPSN` and `SlidingPSN` own list-compatible
+  queues ordered from oldest to newest. `extract_memories` snapshots each queue
+  as a tuple of tensor references. Functional transitions take and return tuples
+  and determine which inputs to retain. Managed queues detach tensors out of
+  place and follow device and dtype conversions, including reset values.
+  Loading state and replicating a module copy the queue container without
+  severing gradients. Deep copies use independent leaf tensors, preserving
+  `requires_grad` and repeated references. Recursive detach for user-defined
+  list, tuple and dict memories is independent of this flat tensor storage.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple

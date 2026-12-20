@@ -7,7 +7,7 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     CheckpointWrapper,
 )
 
-from spikingjelly.activation_based import memopt
+from spikingjelly.activation_based import layer, memopt
 from spikingjelly.activation_based.memopt import pipeline
 
 
@@ -109,7 +109,10 @@ def test_level_without_a_matching_rule_skips_profiling(level, monkeypatch):
 
 
 def test_probe_preserves_mode_rng_buffers_memories_and_grads():
-    model = nn.Sequential(nn.BatchNorm1d(4), Target())
+    delay = layer.Delay(1)
+    history = torch.ones(3, 4, requires_grad=True) * 2
+    delay(history)
+    model = nn.Sequential(nn.BatchNorm1d(4), delay, Target())
     model.eval()
     parameter = next(model.parameters())
     parameter.grad = torch.ones_like(parameter)
@@ -124,6 +127,7 @@ def test_probe_preserves_mode_rng_buffers_memories_and_grads():
     )
 
     assert not model.training
+    torch.testing.assert_close(delay.queue[0], history)
     assert torch.equal(torch.get_rng_state(), rng)
     assert torch.equal(parameter.grad, torch.ones_like(parameter))
     assert all(

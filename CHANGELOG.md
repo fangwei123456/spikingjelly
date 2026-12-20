@@ -8,6 +8,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Changes
 
+#### spikingjelly.activation_based.base
+
+- `extract_memories` and functional forwards now return queue histories as tuples of tensor references. Use `load_memories` to restore a queue or `module.queue` to access it directly.
+
 #### spikingjelly.datasets
 
 - Added `I2EDataset` for loading and decoding Hugging Face I2E datasets.
@@ -22,6 +26,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.base
 
+- `Delay`, `MaskedPSN` and `SlidingPSN` queues now follow module device and dtype conversions and stay independent across DataParallel replicas.
 - `MemoryModule.detach()` now also detaches tensors held in list, tuple and dict memories (keeping namedtuple and `defaultdict` types), so truncated BPTT no longer backpropagates through earlier steps; it detaches out of place, leaving caller-owned tensors unchanged.
 
 #### spikingjelly.activation_based.learning

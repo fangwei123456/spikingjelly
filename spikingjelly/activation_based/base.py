@@ -219,6 +219,36 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
+class _TensorQueue(list[torch.Tensor]):
+    """A flat history of tensor references, oldest first."""
+
+    def __deepcopy__(self, memo):
+        result = _TensorQueue()
+        for item in self:
+            # PyTorch cannot deepcopy a non-leaf, including a converted reset value.
+            if not item.is_leaf and id(item) not in memo:
+                memo[id(item)] = (
+                    item.detach().clone().requires_grad_(item.requires_grad)
+                )
+            result.append(copy.deepcopy(item, memo))
+        return result
+
+    def _apply(self, fn: Callable[[torch.Tensor], torch.Tensor]) -> "_TensorQueue":
+        return _TensorQueue(map(fn, self))
+
+    def detach(self) -> "_TensorQueue":
+        return self._apply(torch.Tensor.detach)
+
+
+def _commit_states(memories: dict, states: tuple[object, ...]) -> None:
+    for name, value in zip(memories, states, strict=True):
+        current = memories[name]
+        # Sequence-native PSNs return the streaming queue unchanged.
+        if type(current) is _TensorQueue and value is not current:
+            value = _TensorQueue(value)
+        memories[name] = value
+
+
 def _detach_state(value, memo=None):
     """Return ``value`` with every tensor detached from the autograd graph.
 
@@ -275,7 +305,7 @@ def _detach_state(value, memo=None):
 
 
 class MemoryModule(nn.Module, StepModule):
-    def __init__(self):
+    def __init__(self) -> None:
         r"""
         **API Language** - :ref:`中文 <MemoryModule.__init__-cn>` | :ref:`English <MemoryModule.__init__-en>`
 
@@ -290,6 +320,11 @@ class MemoryModule(nn.Module, StepModule):
         ``MemoryModule`` 通过 ``register_memory`` 注册内部状态变量，并提供
         ``reset``、``detach``、显式 memory 提取与恢复等通用能力。
 
+        ``Delay``、``MaskedPSN`` 和 ``SlidingPSN`` 的 ``queue`` 按从旧到新的顺序
+        保存输入张量，默认在 ``reset()`` 时清空。队列及其重置值中的张量随模块
+        转换设备和数据类型。自定义列表、元组和字典状态支持递归分离张量，
+        不会随模块自动转换。
+
         ----
 
         .. _MemoryModule.__init__-en:
@@ -301,6 +336,12 @@ class MemoryModule(nn.Module, StepModule):
         ``MemoryModule`` registers internal state variables via
         ``register_memory`` and provides common utilities such as ``reset``,
         ``detach``, and explicit memory extraction / restoration.
+
+        The ``queue`` of ``Delay``, ``MaskedPSN`` and ``SlidingPSN`` holds input
+        tensors from oldest to newest. By default, ``reset()`` empties the queue.
+        Queued tensors and their reset values follow module device and dtype
+        conversions. User-defined lists, tuples and dictionaries support
+        recursive detachment but do not follow those conversions automatically.
         """
         super().__init__()
         self._memories = {}
@@ -563,12 +604,12 @@ class MemoryModule(nn.Module, StepModule):
         :raises ValueError: If the number of updated states does not match the registered memories
         """
         inputs = (x, *args)
-        states = self.materialize_states(inputs, tuple(self._memories.values()), "s")
+        memories = self._memories
+        states = self.materialize_states(inputs, tuple(memories.values()), "s")
         outputs, updated_states = self.single_step_functional_forward(
             inputs, states, **kwargs
         )
-        for name, value in zip(self._memories.keys(), updated_states, strict=True):
-            self._memories[name] = value
+        _commit_states(memories, updated_states)
         return outputs[0] if len(outputs) == 1 else outputs
 
     def multi_step_forward(self, x_seq: torch.Tensor, *args, **kwargs):
@@ -611,12 +652,12 @@ class MemoryModule(nn.Module, StepModule):
         :raises ValueError: If the number of updated states does not match the registered memories
         """
         inputs = (x_seq, *args)
-        states = self.materialize_states(inputs, tuple(self._memories.values()), "m")
+        memories = self._memories
+        states = self.materialize_states(inputs, tuple(memories.values()), "m")
         outputs, updated_states = self.multi_step_functional_forward(
             inputs, states, **kwargs
         )
-        for name, value in zip(self._memories, updated_states, strict=True):
-            self._memories[name] = value
+        _commit_states(memories, updated_states)
         return outputs[0] if len(outputs) == 1 else outputs
 
     def forward(self, *args, **kwargs):
@@ -789,7 +830,7 @@ class MemoryModule(nn.Module, StepModule):
             else:
                 self._memories[key] = copy.deepcopy(rv)
 
-    def set_reset_value(self, name: str, value):
+    def set_reset_value(self, name: str, value: object) -> None:
         r"""
         **API Language** - :ref:`中文 <MemoryModule.set_reset_value-cn>` | :ref:`English <MemoryModule.set_reset_value-en>`
 
@@ -799,11 +840,12 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        设置状态变量 ``self.name`` 的重制值。
+        深拷贝 ``value`` 作为状态变量 ``self.name`` 的重置值。
 
         :param name: 状态变量名称
         :type name: str
-        :param value: 新的重制值
+        :param value: 新的重置值。内置输入队列接受张量列表或元组。深拷贝的
+            队列保留 ``requires_grad``，其中的张量是独立的叶张量。
         :type value: object
 
         ----
@@ -812,13 +854,17 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Set the reset value of state variable ``self.name`` .
+        Store a deep copy of ``value`` as the reset value of ``self.name``.
 
         :param name: Name of the state variable
         :type name: str
-        :param value: New reset value
+        :param value: New reset value. Built-in input queues accept lists or
+            tuples of tensors. A deep copy of a queue preserves ``requires_grad``
+            and contains independent leaf tensors.
         :type value: object
         """
+        if isinstance(self._memories.get(name), _TensorQueue):
+            value = _TensorQueue(value)
         self._memories_rv[name] = copy.deepcopy(value)
 
     def get_reset_value(self, name: str) -> object:
@@ -872,6 +918,8 @@ class MemoryModule(nn.Module, StepModule):
         #! use self.__dict__ instead of direct access to avoid infinite recursion
         _memories = self.__dict__.get("_memories")
         if _memories is not None and name in _memories:
+            if type(_memories[name]) is _TensorQueue:
+                value = _TensorQueue(value)
             _memories[name] = value
         else:
             super().__setattr__(name, value)
@@ -947,7 +995,7 @@ class MemoryModule(nn.Module, StepModule):
         for name, value in self._memories.items():
             yield name, value
 
-    def detach(self):
+    def detach(self) -> None:
         r"""
         **API Language** - :ref:`中文 <MemoryModule.detach-cn>` | :ref:`English <MemoryModule.detach-en>`
 
@@ -957,7 +1005,8 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        从计算图中分离所有有状态变量，包括 ``list``、``tuple``、``dict`` 容器中的张量。
+        将状态张量与计算图分离，包括输入队列和自定义 ``list``、``tuple``、
+        ``dict`` 状态中的张量。保留队列顺序和数值，不原地修改调用方的张量。
 
         .. tip::
 
@@ -970,8 +1019,9 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Detach all stateful variables, including tensors held in ``list``, ``tuple``
-        and ``dict`` containers.
+        Detach state tensors, including those in input queues and user-defined
+        ``list``, ``tuple`` and ``dict`` memories. Queue order and values are preserved.
+        Caller-owned tensors are left unchanged.
 
         .. admonition:: Tip
             :class: tip
@@ -979,24 +1029,29 @@ class MemoryModule(nn.Module, StepModule):
             We can use this function to implement TBPTT (Truncated Back Propagation Through Time).
         """
 
-        for key in self._memories:
-            self._memories[key] = _detach_state(self._memories[key])
+        for key, value in self._memories.items():
+            if isinstance(value, (torch.Tensor, _TensorQueue)):
+                self._memories[key] = value.detach()
+            elif isinstance(value, (list, tuple, dict)):
+                self._memories[key] = _detach_state(value)
 
     def _apply(self, fn):
-        for key, value in self._memories.items():
-            if isinstance(value, torch.Tensor):
-                self._memories[key] = fn(value)
-        # Move tensor reset values with the module as well; otherwise
-        # .to()/.cuda()/.half() would leave them on the old device/dtype
-        # and the next reset() would restore the state there.
-        for key, value in self._memories_rv.items():
-            if isinstance(value, torch.Tensor):
-                self._memories_rv[key] = fn(value)
+        for memories in (self._memories, self._memories_rv):
+            for key, value in memories.items():
+                if isinstance(value, torch.Tensor):
+                    memories[key] = fn(value)
+                elif isinstance(value, _TensorQueue):
+                    memories[key] = value._apply(fn)
         return super()._apply(fn)
 
     def _replicate_for_data_parallel(self):
         replica = super()._replicate_for_data_parallel()
         replica._memories = self._memories.copy()
+        replica._memories_rv = self._memories_rv.copy()
+        for memories in (replica._memories, replica._memories_rv):
+            for key, value in memories.items():
+                if isinstance(value, _TensorQueue):
+                    memories[key] = _TensorQueue(value)
         return replica
 
 
@@ -1102,7 +1157,8 @@ def extract_memories(module: nn.Module) -> list:
 
     * **中文**
 
-    提取模块中所有的状态变量值并返回列表。
+    提取模块中所有的状态变量值并返回列表。内置输入队列以张量元组返回，
+    保留提取时的顺序和张量引用。后续入队和出队不会改变此元组。
 
     :param module: 目标模块
     :type module: torch.nn.Module
@@ -1118,7 +1174,9 @@ def extract_memories(module: nn.Module) -> list:
 
     * **English**
 
-    Extract all memory variable values from the module and return as a list.
+    Return all memory values as a list. Each built-in input queue is a tuple of
+    tensor references in their current order. Later queue updates leave this
+    tuple unchanged.
 
     :param module: the target module
     :type module: torch.nn.Module
@@ -1128,10 +1186,13 @@ def extract_memories(module: nn.Module) -> list:
 
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
-    return list(memories(module))
+    return [
+        tuple(value) if isinstance(value, _TensorQueue) else value
+        for value in memories(module)
+    ]
 
 
-def load_memories(module: nn.Module, memory_list: list):
+def load_memories(module: nn.Module, memory_list: list) -> None:
     r"""
     **API Language** - :ref:`中文 <load_memories-cn>` | :ref:`English <load_memories-en>`
 
@@ -1141,7 +1202,8 @@ def load_memories(module: nn.Module, memory_list: list):
 
     * **中文**
 
-    将状态变量列表加载到模块中。
+    将状态变量列表加载到模块中。内置输入队列接受张量元组或列表。模块复制
+    队列容器，保留张量引用及其计算图。
 
     :param module: 目标模块
     :type module: torch.nn.Module
@@ -1157,7 +1219,9 @@ def load_memories(module: nn.Module, memory_list: list):
 
     * **English**
 
-    Load memory variables from a list into the module.
+    Load memory variables from a list into the module. Built-in input queues
+    accept tuples or lists of tensors. The module copies the queue container
+    and preserves tensor references and their autograd history.
 
     :param module: the target module
     :type module: torch.nn.Module

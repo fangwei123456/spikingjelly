@@ -214,7 +214,7 @@ class MaskedPSN(base.MemoryModule):
 """
         super().__init__()
         self.register_memory("time_step", 0)
-        self.register_memory("queue", [])
+        self.register_memory("queue", base._TensorQueue())
         self.step_mode = step_mode
         self.k = k
         self.T = T
@@ -321,7 +321,7 @@ class MaskedPSN(base.MemoryModule):
             self.k,
             self.surrogate_function,
         )
-        return (spike,), (time_step, list(queue))
+        return (spike,), (time_step, queue)
 
     def multi_step_functional_forward(
         self,
@@ -433,7 +433,7 @@ class SlidingPSN(base.MemoryModule):
 """
 
         super().__init__()
-        self.register_memory("queue", [])
+        self.register_memory("queue", base._TensorQueue())
         self.step_mode = step_mode
         self.k = k
         self.surrogate_function = surrogate_function
@@ -473,7 +473,7 @@ class SlidingPSN(base.MemoryModule):
             self.bias,
             self.surrogate_function,
         )
-        return (spike,), (list(queue),)
+        return (spike,), (queue,)
 
     def multi_step_functional_forward(
         self,
