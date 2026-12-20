@@ -2228,7 +2228,7 @@ class TDScaledDotProductAttention(TDModule):
             is_causal=self.is_causal,
             scale=self.scale,
         )
-        output, y_cum = self._diff_output(output_cum, states[1])
+        output, y_cum = self._diff_output(output_cum, y_cum)
         return (output,), (x_cum, y_cum)
 
     def multi_step_functional_forward(
