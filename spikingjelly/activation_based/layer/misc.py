@@ -384,7 +384,7 @@ class Delay(base.MemoryModule):
         self._delay_steps = delay_steps
         self.step_mode = step_mode
 
-        self.register_memory("queue", base._TensorQueue())
+        self.register_memory("queue", base.TensorQueue())
 
     @property
     def delay_steps(self):
@@ -397,12 +397,7 @@ class Delay(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[Tensor, ...], tuple[object, ...]]:
         y, queue = functional.delay_step(inputs[0], tuple(states[0]), self.delay_steps)
-        return (y,), (queue,)
-
-    def single_step_forward(self, x: Tensor) -> Tensor:
-        (y,), (queue,) = self.single_step_functional_forward((x,), (self.queue,))
-        self.queue[:] = queue
-        return y
+        return (y,), (list(queue),)
 
     def multi_step_functional_forward(
         self,
@@ -415,7 +410,7 @@ class Delay(base.MemoryModule):
         for x in inputs[0]:
             y, queue = functional.delay_step(x, queue, self.delay_steps)
             outputs.append(y)
-        return (torch.stack(outputs),), (queue,)
+        return (torch.stack(outputs),), (list(queue),)
 
 
 class SpikeCountToBinary(nn.Module, base.MultiStepModule):

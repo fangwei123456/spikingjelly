@@ -1,5 +1,6 @@
 import copy
-from typing import Tuple, Generator, Optional, Callable
+from collections.abc import MutableSequence
+from typing import Callable, Generator, Iterable, Iterator, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -219,11 +220,161 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
-class _TensorQueue(list[torch.Tensor]):
-    """A flat history of tensor references, oldest first."""
+def _check_tensor(item: object) -> None:
+    if not isinstance(item, torch.Tensor):
+        raise TypeError(f"TensorQueue requires tensors, got {type(item).__name__}.")
 
-    def __deepcopy__(self, memo):
-        result = _TensorQueue()
+
+def _checked_tensors(tensors: Iterable[torch.Tensor]) -> list[torch.Tensor]:
+    items = list(tensors)
+    for item in items:
+        _check_tensor(item)
+    return items
+
+
+class TensorQueue(MutableSequence[torch.Tensor]):
+    __slots__ = ("_items",)
+
+    def __init__(self, tensors: Iterable[torch.Tensor] = ()) -> None:
+        r"""
+        **API Language** - :ref:`中文 <base-TensorQueue-cn>` | :ref:`English <base-TensorQueue-en>`
+
+        ----
+
+        .. _base-TensorQueue-cn:
+
+        * **中文**
+
+        按从旧到新的顺序保存张量引用的可变序列。使用 ``append(x)`` 入队，
+        使用 ``pop(0)`` 取出最旧的张量。索引和切片赋值只接受张量。将队列传给
+        :meth:`MemoryModule.register_memory` 后，张量随模块转换设备和数据类型。
+        :meth:`MemoryModule.reset` 恢复注册时的深拷贝，默认恢复为空队列。
+        :meth:`detach` 返回新队列，不修改传入的张量。
+
+        :param tensors: 初始张量的可迭代对象，默认空。张量的形状、设备和
+            数据类型由使用队列的模块决定。
+        :type tensors: Iterable[torch.Tensor]
+        :raises TypeError: 任一元素不是张量时。
+
+        ----
+
+        .. _base-TensorQueue-en:
+
+        * **English**
+
+        A mutable sequence of tensor references ordered from oldest to newest.
+        Use ``append(x)`` to enqueue and ``pop(0)`` to take the oldest tensor.
+        Index and slice assignments accept only tensors.
+        After :meth:`MemoryModule.register_memory`, queued tensors follow
+        the module's device and dtype conversions. :meth:`MemoryModule.reset`
+        restores a deep copy of the initial queue, empty by default.
+        :meth:`detach` returns a new queue and leaves the input tensors unchanged.
+
+        :param tensors: Initial iterable of tensors, empty by default. The module
+            using the queue determines shape, device and dtype requirements.
+        :type tensors: Iterable[torch.Tensor]
+        :raises TypeError: If any item is not a tensor.
+        """
+        self._items = _checked_tensors(tensors)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __iter__(self) -> Iterator[torch.Tensor]:
+        return iter(self._items)
+
+    def __getitem__(self, index: int | slice) -> torch.Tensor | list[torch.Tensor]:
+        return self._items[index]
+
+    def __setitem__(
+        self, index: int | slice, value: torch.Tensor | Iterable[torch.Tensor]
+    ) -> None:
+        if isinstance(index, slice):
+            value = (
+                value._items if type(value) is TensorQueue else _checked_tensors(value)
+            )
+        else:
+            _check_tensor(value)
+        self._items[index] = value
+
+    def __delitem__(self, index: int | slice) -> None:
+        del self._items[index]
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, TensorQueue):
+            other = other._items
+        return self._items == other
+
+    def insert(self, index: int, tensor: torch.Tensor) -> None:
+        r"""
+        **API Language** - :ref:`中文 <base-TensorQueue-insert-cn>` | :ref:`English <base-TensorQueue-insert-en>`
+
+        ----
+
+        .. _base-TensorQueue-insert-cn:
+
+        * **中文**
+
+        按列表索引在指定位置前插入张量引用。
+
+        :param index: 插入位置，负值从队尾计数。
+        :type index: int
+        :param tensor: 要插入的张量。
+        :type tensor: torch.Tensor
+        :raises TypeError: 元素不是张量时。
+
+        ----
+
+        .. _base-TensorQueue-insert-en:
+
+        * **English**
+
+        Insert a tensor reference before the given list index.
+
+        :param index: Insertion index. Negative indices count from the end.
+        :type index: int
+        :param tensor: Tensor to insert.
+        :type tensor: torch.Tensor
+        :raises TypeError: If the item is not a tensor.
+        """
+        _check_tensor(tensor)
+        self._items.insert(index, tensor)
+
+    def extend(self, tensors: Iterable[torch.Tensor]) -> None:
+        r"""
+        **API Language** - :ref:`中文 <base-TensorQueue-extend-cn>` | :ref:`English <base-TensorQueue-extend-en>`
+
+        ----
+
+        .. _base-TensorQueue-extend-cn:
+
+        * **中文**
+
+        检查所有元素后，按迭代顺序将张量引用追加到队尾。
+
+        :param tensors: 要追加的张量序列。
+        :type tensors: Iterable[torch.Tensor]
+        :raises TypeError: 任一元素不是张量时，队列保持不变。
+
+        ----
+
+        .. _base-TensorQueue-extend-en:
+
+        * **English**
+
+        Check all items before appending tensor references in iteration order.
+
+        :param tensors: Iterable of tensors to append.
+        :type tensors: Iterable[torch.Tensor]
+        :raises TypeError: If any item is not a tensor. The queue stays unchanged.
+        """
+        self._items.extend(_checked_tensors(tensors))
+
+    def __copy__(self) -> "TensorQueue":
+        return TensorQueue(self)
+
+    def __deepcopy__(self, memo: dict) -> "TensorQueue":
+        result = TensorQueue()
         for item in self:
             # PyTorch cannot deepcopy a non-leaf, including a converted reset value.
             if not item.is_leaf and id(item) not in memo:
@@ -233,75 +384,92 @@ class _TensorQueue(list[torch.Tensor]):
             result.append(copy.deepcopy(item, memo))
         return result
 
-    def _apply(self, fn: Callable[[torch.Tensor], torch.Tensor]) -> "_TensorQueue":
-        return _TensorQueue(map(fn, self))
+    def _apply(self, fn: Callable[[torch.Tensor], torch.Tensor]) -> "TensorQueue":
+        return TensorQueue(map(fn, self))
 
-    def detach(self) -> "_TensorQueue":
+    def detach(self) -> "TensorQueue":
+        r"""
+        **API Language** - :ref:`中文 <base-TensorQueue-detach-cn>` | :ref:`English <base-TensorQueue-detach-en>`
+
+        ----
+
+        .. _base-TensorQueue-detach-cn:
+
+        * **中文**
+
+        将每个张量与计算图分离。原队列和调用方的张量保持不变。
+
+        :return: 与原队列顺序相同的新队列。每个张量与原张量共享存储。
+        :rtype: TensorQueue
+
+        ----
+
+        .. _base-TensorQueue-detach-en:
+
+        * **English**
+
+        Detach each tensor from autograd, leaving the original queue and its
+        tensors unchanged.
+
+        :return: A new queue in the same order. Each tensor shares storage with
+            the original tensor.
+        :rtype: TensorQueue
+        """
         return self._apply(torch.Tensor.detach)
 
 
+def _check_memory(name: str, value: object, current: object = None) -> None:
+    if type(value) is torch.Tensor and (
+        current is None or type(current) is torch.Tensor
+    ):
+        return
+    if current is not None and isinstance(current, TensorQueue):
+        if not isinstance(value, TensorQueue):
+            raise TypeError(f"Memory {name!r} requires a TensorQueue.")
+    elif (
+        value is not None
+        and type(value) not in (int, float)
+        and not isinstance(value, (torch.Tensor, TensorQueue))
+    ):
+        raise TypeError(
+            f"Memory {name!r} must be a tensor, TensorQueue, int, float or None, "
+            f"got {type(value).__name__}."
+        )
+
+
+def _memory_from_state(name: str, current: object, state: object) -> object:
+    if type(state) in (list, tuple, TensorQueue) and isinstance(current, TensorQueue):
+        return TensorQueue(state)
+    _check_memory(name, state, current)
+    return state
+
+
 def _commit_states(memories: dict, states: tuple[object, ...]) -> None:
-    for name, value in zip(memories, states, strict=True):
+    if len(memories) == 1:
+        (name,) = memories
+        (value,) = states
         current = memories[name]
-        # Sequence-native PSNs return the streaming queue unchanged.
-        if type(current) is _TensorQueue and value is not current:
-            value = _TensorQueue(value)
-        memories[name] = value
-
-
-def _detach_state(value, memo=None):
-    """Return ``value`` with every tensor detached from the autograd graph.
-
-    Tensors are detached out of place, so tensors owned by the caller are never
-    modified. ``list`` and ``dict`` (and subclasses such as ``defaultdict``) are
-    copied with the same type and filled with detached items and keys. A
-    ``tuple`` is rebuilt only when one of its items changes, keeping namedtuple
-    and other subclass types; an unchanged tuple is returned as is. ``memo``
-    maps ``id`` of a visited container to its result, so a container that holds
-    itself ends the recursion and shared containers stay shared. Any other
-    object is returned unchanged.
-    """
-    if isinstance(value, torch.Tensor):
-        return value.detach()
-    if not isinstance(value, (tuple, list, dict)):
-        return value
-    if memo is None:
-        memo = {}
-    if id(value) in memo:
-        return memo[id(value)]
-    if isinstance(value, tuple):
-        items = [_detach_state(v, memo) for v in value]
-        if id(value) in memo:  # reached again through a container it holds
-            return memo[id(value)]
-        if all(new is old for new, old in zip(items, value)):
-            out = value
-        elif hasattr(value, "_fields"):  # namedtuple
-            out = type(value)._make(items)
-        elif type(value) is tuple:
-            out = tuple(items)
+        if type(value) is torch.Tensor and type(current) is torch.Tensor:
+            memories[name] = value
+            return
+        if type(value) is list and isinstance(current, TensorQueue):
+            current[:] = value
+            return
+    # Validate the complete update before replacing any state.
+    updates = []
+    for (name, current), value in zip(memories.items(), states, strict=True):
+        if value is current:
+            continue
+        if type(value) is not torch.Tensor or (
+            current is not None and type(current) is not torch.Tensor
+        ):
+            value = _memory_from_state(name, current, value)
+        updates.append((name, value))
+    for name, value in updates:
+        if type(value) is TensorQueue and isinstance(memories[name], TensorQueue):
+            memories[name][:] = value
         else:
-            try:
-                out = type(value)(items)
-            except TypeError:
-                out = None
-            # A constructor taking positional fields can fail or build different contents.
-            if (
-                out is None
-                or len(out) != len(items)
-                or any(a is not b for a, b in zip(out, items))
-            ):
-                out = tuple.__new__(type(value), items)
-        memo[id(value)] = out
-        return out
-    out = copy.copy(value)
-    memo[id(value)] = out
-    if isinstance(value, list):
-        out[:] = [_detach_state(v, memo) for v in value]
-    else:
-        out.clear()
-        for k, v in value.items():
-            out[_detach_state(k, memo)] = _detach_state(v, memo)
-    return out
+            memories[name] = value
 
 
 class MemoryModule(nn.Module, StepModule):
@@ -322,8 +490,8 @@ class MemoryModule(nn.Module, StepModule):
 
         ``Delay``、``MaskedPSN`` 和 ``SlidingPSN`` 的 ``queue`` 按从旧到新的顺序
         保存输入张量，默认在 ``reset()`` 时清空。队列及其重置值中的张量随模块
-        转换设备和数据类型。自定义列表、元组和字典状态支持递归分离张量，
-        不会随模块自动转换。
+        转换设备和数据类型。自定义模块可用 :class:`TensorQueue` 保存张量历史，
+        或将独立状态分别注册。
 
         ----
 
@@ -340,8 +508,8 @@ class MemoryModule(nn.Module, StepModule):
         The ``queue`` of ``Delay``, ``MaskedPSN`` and ``SlidingPSN`` holds input
         tensors from oldest to newest. By default, ``reset()`` empties the queue.
         Queued tensors and their reset values follow module device and dtype
-        conversions. User-defined lists, tuples and dictionaries support
-        recursive detachment but do not follow those conversions automatically.
+        conversions. Custom modules can use :class:`TensorQueue` for tensor
+        histories and register independent states separately.
         """
         super().__init__()
         self._memories = {}
@@ -585,6 +753,7 @@ class MemoryModule(nn.Module, StepModule):
         :return: 单步前向传播的输出
         :rtype: object
         :raises ValueError: 更新状态数量与已注册 memory 数量不一致时抛出
+        :raises TypeError: 更新的状态类型不受支持，或队列含非张量元素时。
 
         ----
 
@@ -602,6 +771,8 @@ class MemoryModule(nn.Module, StepModule):
         :return: Output of the single-step forward pass
         :rtype: object
         :raises ValueError: If the number of updated states does not match the registered memories
+        :raises TypeError: If an updated state is unsupported or a queue contains
+            a non-tensor item.
         """
         inputs = (x, *args)
         memories = self._memories
@@ -632,6 +803,7 @@ class MemoryModule(nn.Module, StepModule):
         :rtype: torch.Tensor
 
         :raises ValueError: 更新状态数量与已注册 memory 数量不一致时抛出
+        :raises TypeError: 更新的状态类型不受支持，或队列含非张量元素时。
 
         ----
 
@@ -650,6 +822,8 @@ class MemoryModule(nn.Module, StepModule):
         :rtype: torch.Tensor
 
         :raises ValueError: If the number of updated states does not match the registered memories
+        :raises TypeError: If an updated state is unsupported or a queue contains
+            a non-tensor item.
         """
         inputs = (x_seq, *args)
         memories = self._memories
@@ -727,7 +901,7 @@ class MemoryModule(nn.Module, StepModule):
         """
         return f"step_mode={self.step_mode}"
 
-    def register_memory(self, name: str, value):
+    def register_memory(self, name: str, value: object) -> None:
         r"""
         **API Language** - :ref:`中文 <MemoryModule.register_memory-cn>` | :ref:`English <MemoryModule.register_memory-en>`
 
@@ -737,8 +911,9 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        将变量存入用于保存有状态变量（例如脉冲神经元的膜电位）的字典中。这个变量将被初始化为 ``value`` 。
-        每次调用 ``self.reset()`` 函数后， ``self.name`` 都会被重置为 ``value`` 。
+        将 ``value`` 注册为可通过属性访问的状态，并保存深拷贝作为重置值。
+        :meth:`reset` 恢复该值。每个状态单独注册，张量历史使用
+        :class:`TensorQueue`。注册和后续赋值均不接受普通容器或自定义复合对象。
 
         .. warning::
 
@@ -746,10 +921,11 @@ class MemoryModule(nn.Module, StepModule):
 
         :param name: 状态变量的名字
         :type name: str
-        :param value: 状态变量的初始与重制值
+        :param value: 张量或 :class:`TensorQueue`。延迟初始化和计数也支持
+            ``None``、Python ``int`` 和 ``float``。
         :type value: object
-
-        :raises AssertionError: 当 ``name`` 已经是模块现有成员属性时抛出
+        :raises AssertionError: 当 ``name`` 已经是模块现有成员属性时抛出。
+        :raises TypeError: 状态类型不受支持时。
 
         ----
 
@@ -757,9 +933,10 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Register the state variable to memory dict, which saves stateful variables (e.g.,
-        the membrane potential of a spiking neuron). The variable will be initialized as
-        ``value`` . ``self.name`` will be set to ``value`` after calling ``self.reset()`` .
+        Register ``value`` as an attribute and store a deep copy for :meth:`reset`.
+        Register independent states separately and use :class:`TensorQueue` for
+        tensor histories. Registration and subsequent assignment reject ordinary
+        containers and custom composite objects.
 
         .. warning::
 
@@ -767,16 +944,17 @@ class MemoryModule(nn.Module, StepModule):
 
         :param name: state variable's name
         :type name: str
-        :param value: state variable's initial and reset value
+        :param value: A tensor or :class:`TensorQueue`. Lazy initialization and
+            counters also support ``None``, Python ``int`` and ``float``.
         :type value: object
-
-        :raises AssertionError: Raised when ``name`` already exists as an attribute of the module
+        :raises AssertionError: If the module already has an attribute called ``name``.
+        :raises TypeError: If the state type is unsupported.
         """
         assert not hasattr(self, name), f"{name} has been set as a member variable!"
-        self._memories[name] = value
         self.set_reset_value(name, value)
+        self._memories[name] = value
 
-    def reset(self):
+    def reset(self) -> None:
         r"""
         **API Language** - :ref:`中文 <MemoryModule.reset-cn>` | :ref:`English <MemoryModule.reset-en>`
 
@@ -786,9 +964,10 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        重置所有有状态变量为重制值。
+        将所有状态恢复为重置值。队列恢复为重置值的独立深拷贝，
+        标量和 ``None`` 保持原类型。
 
-        若当前状态与重制值均为同形状、同 dtype、同 device 的张量，则优先原地恢复；
+        若当前状态与重置值均为同形状、同 dtype、同 device 的张量，则优先原地恢复；
         否则使用复制或重新赋值恢复。
 
 
@@ -798,16 +977,18 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Reset all stateful variables to their reset values.
+        Restore all reset values. Queues are deep-copied independently.
+        Scalars and ``None`` keep their original types.
 
         If both the current state and the reset value are tensors with the same
         shape, dtype, and device, the state is restored in-place whenever
         possible; otherwise it falls back to copy or reassignment.
         """
-        for key in self._memories.keys():
-            cur = self._memories[key]
+        for key, cur in self._memories.items():
             rv = self._memories_rv[key]
-            if (
+            if rv is None or type(rv) in (int, float):
+                self._memories[key] = rv
+            elif (
                 isinstance(cur, torch.Tensor)
                 and isinstance(rv, torch.Tensor)
                 and cur.shape == rv.shape
@@ -823,10 +1004,6 @@ class MemoryModule(nn.Module, StepModule):
                     self._memories[key] = rv.detach().clone()
                 else:
                     cur.copy_(rv)
-            elif isinstance(cur, torch.Tensor) and isinstance(rv, (int, float)):
-                # Preserve Python-scalar sentinel semantics so the next forward
-                # can materialize a fresh tensor with the new runtime shape.
-                self._memories[key] = rv
             else:
                 self._memories[key] = copy.deepcopy(rv)
 
@@ -844,9 +1021,10 @@ class MemoryModule(nn.Module, StepModule):
 
         :param name: 状态变量名称
         :type name: str
-        :param value: 新的重置值。内置输入队列接受张量列表或元组。深拷贝的
-            队列保留 ``requires_grad``，其中的张量是独立的叶张量。
+        :param value: 新的重置值。队列状态须传入 :class:`TensorQueue`。
+            深拷贝的队列保留 ``requires_grad``，其中的张量是独立的叶张量。
         :type value: object
+        :raises TypeError: 重置值类型不受支持，或为队列状态传入非队列时。
 
         ----
 
@@ -858,13 +1036,14 @@ class MemoryModule(nn.Module, StepModule):
 
         :param name: Name of the state variable
         :type name: str
-        :param value: New reset value. Built-in input queues accept lists or
-            tuples of tensors. A deep copy of a queue preserves ``requires_grad``
-            and contains independent leaf tensors.
+        :param value: New reset value. Queue states require a :class:`TensorQueue`.
+            Deep copies of queues preserve ``requires_grad`` and contain
+            independent leaf tensors.
         :type value: object
+        :raises TypeError: If the type is unsupported or a queue state receives
+            a non-queue value.
         """
-        if isinstance(self._memories.get(name), _TensorQueue):
-            value = _TensorQueue(value)
+        _check_memory(name, value, self._memories.get(name))
         self._memories_rv[name] = copy.deepcopy(value)
 
     def get_reset_value(self, name: str) -> object:
@@ -918,8 +1097,7 @@ class MemoryModule(nn.Module, StepModule):
         #! use self.__dict__ instead of direct access to avoid infinite recursion
         _memories = self.__dict__.get("_memories")
         if _memories is not None and name in _memories:
-            if type(_memories[name]) is _TensorQueue:
-                value = _TensorQueue(value)
+            _check_memory(name, value, _memories[name])
             _memories[name] = value
         else:
             super().__setattr__(name, value)
@@ -1005,8 +1183,11 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        将状态张量与计算图分离，包括输入队列和自定义 ``list``、``tuple``、
-        ``dict`` 状态中的张量。保留队列顺序和数值，不原地修改调用方的张量。
+        分离张量和 :class:`TensorQueue` 状态，保留数值与队列顺序。
+        新张量与原张量共享存储，不原地修改调用方的张量或视图。标量和
+        ``None`` 保持不变。
+
+        :raises TypeError: 已存储的状态类型不受支持时。
 
         .. tip::
 
@@ -1019,9 +1200,11 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Detach state tensors, including those in input queues and user-defined
-        ``list``, ``tuple`` and ``dict`` memories. Queue order and values are preserved.
-        Caller-owned tensors are left unchanged.
+        Detach tensors and :class:`TensorQueue` histories, preserving values and
+        order. The new tensors share storage with the originals. Caller-owned
+        tensors and views, scalars and ``None`` are left unchanged.
+
+        :raises TypeError: If a stored memory has an unsupported type.
 
         .. admonition:: Tip
             :class: tip
@@ -1030,17 +1213,17 @@ class MemoryModule(nn.Module, StepModule):
         """
 
         for key, value in self._memories.items():
-            if isinstance(value, (torch.Tensor, _TensorQueue)):
+            if isinstance(value, (torch.Tensor, TensorQueue)):
                 self._memories[key] = value.detach()
-            elif isinstance(value, (list, tuple, dict)):
-                self._memories[key] = _detach_state(value)
+            else:
+                _check_memory(key, value)
 
     def _apply(self, fn):
         for memories in (self._memories, self._memories_rv):
             for key, value in memories.items():
                 if isinstance(value, torch.Tensor):
                     memories[key] = fn(value)
-                elif isinstance(value, _TensorQueue):
+                elif isinstance(value, TensorQueue):
                     memories[key] = value._apply(fn)
         return super()._apply(fn)
 
@@ -1050,8 +1233,8 @@ class MemoryModule(nn.Module, StepModule):
         replica._memories_rv = self._memories_rv.copy()
         for memories in (replica._memories, replica._memories_rv):
             for key, value in memories.items():
-                if isinstance(value, _TensorQueue):
-                    memories[key] = _TensorQueue(value)
+                if isinstance(value, TensorQueue):
+                    memories[key] = TensorQueue(value)
         return replica
 
 
@@ -1157,8 +1340,8 @@ def extract_memories(module: nn.Module) -> list:
 
     * **中文**
 
-    提取模块中所有的状态变量值并返回列表。内置输入队列以张量元组返回，
-    保留提取时的顺序和张量引用。后续入队和出队不会改变此元组。
+    提取模块中所有的状态变量值并返回列表。每个 :class:`TensorQueue` 以
+    普通列表返回。列表保留原张量引用，增删列表元素不会修改模块的队列。
 
     :param module: 目标模块
     :type module: torch.nn.Module
@@ -1174,9 +1357,9 @@ def extract_memories(module: nn.Module) -> list:
 
     * **English**
 
-    Return all memory values as a list. Each built-in input queue is a tuple of
-    tensor references in their current order. Later queue updates leave this
-    tuple unchanged.
+    Return all memory values as a list. Each :class:`TensorQueue` becomes a
+    plain list of the original tensor references. Adding or removing items
+    in that list leaves the module's queue unchanged.
 
     :param module: the target module
     :type module: torch.nn.Module
@@ -1187,7 +1370,7 @@ def extract_memories(module: nn.Module) -> list:
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
     return [
-        tuple(value) if isinstance(value, _TensorQueue) else value
+        list(value) if isinstance(value, TensorQueue) else value
         for value in memories(module)
     ]
 
@@ -1202,8 +1385,8 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
 
     * **中文**
 
-    将状态变量列表加载到模块中。内置输入队列接受张量元组或列表。模块复制
-    队列容器，保留张量引用及其计算图。
+    将状态变量列表加载到模块中。已注册的队列接受 :class:`TensorQueue`
+    或由张量组成的列表或元组。模块复制队列容器，保留张量引用及其计算图。
 
     :param module: 目标模块
     :type module: torch.nn.Module
@@ -1211,7 +1394,8 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     :param memory_list: 状态变量值列表
     :type memory_list: list
 
-    :raises ValueError: 当 ``memory_list`` 的长度与 ``module`` 当前状态变量数量不一致时抛出
+    :raises ValueError: 状态数量与模块不一致时。
+    :raises TypeError: 状态类型不受支持或队列含非张量元素时。
 
     ----
 
@@ -1219,9 +1403,9 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
 
     * **English**
 
-    Load memory variables from a list into the module. Built-in input queues
-    accept tuples or lists of tensors. The module copies the queue container
-    and preserves tensor references and their autograd history.
+    Load memory values from a list. Registered queues accept a
+    :class:`TensorQueue`, list or tuple of tensors. The module copies the
+    queue container and preserves tensor references and their autograd history.
 
     :param module: the target module
     :type module: torch.nn.Module
@@ -1229,7 +1413,9 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     :param memory_list: list of memory variable values
     :type memory_list: list
 
-    :raises ValueError: Raised when the length of ``memory_list`` does not match the number of current memory variables in ``module``
+    :raises ValueError: If the number of states differs from the module's.
+    :raises TypeError: If a state type is unsupported or a queue contains a
+        non-tensor item.
     """
 
     def _assign_memory_by_name(module: nn.Module, name: str, value):
@@ -1247,7 +1433,11 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
             f"but list contains {len(memory_list)}"
         )
 
-    for (name, _), value in zip(named, memory_list):
+    prepared = [
+        _memory_from_state(name, current, state)
+        for (name, current), state in zip(named, memory_list)
+    ]
+    for (name, _), value in zip(named, prepared):
         _assign_memory_by_name(module, name, value)
 
 

@@ -640,11 +640,12 @@ def test_queue_functional_states_and_gradients_match_managed_steps(queue_module)
     x = torch.randn(4, 2, 3, requires_grad=True)
     forward = base.to_functional_forward(queue_module)
     states = tuple(base.extract_memories(queue_module))
-    assert states[-1] == ()
+    assert isinstance(queue_module.queue, base.TensorQueue)
+    assert type(states[-1]) is list and not states[-1]
     outputs = []
     for step in x:
         (output,), states = forward((step,), states)
-        assert type(states[-1]) is tuple
+        assert type(states[-1]) is list
         outputs.append(output)
     assert not queue_module.queue
 
@@ -694,6 +695,7 @@ def test_multi_step_advances_only_delay_queue(queue_module):
     x = torch.randn(4, 2, 3)
     queue_module.step_mode = "m"
     (expected,), updated = queue_module.functional_forward((x,), states)
+    assert type(updated[-1]) is list and updated[-1] is not states[-1]
     torch.testing.assert_close(queue_module(x), expected)
     torch.testing.assert_close(tuple(base.extract_memories(queue_module)), updated)
     if isinstance(queue_module, layer.Delay):
@@ -701,6 +703,7 @@ def test_multi_step_advances_only_delay_queue(queue_module):
     else:
         assert queue_module.queue is queue
         torch.testing.assert_close(updated, states)
+        assert updated[-1][0] is states[-1][0]
 
 
 def test_queue_replication_and_reset_values_are_independent():
@@ -715,7 +718,7 @@ def test_queue_replication_and_reset_values_are_independent():
     module.reset()
     assert not module.queue
 
-    module.set_reset_value("queue", [x])
+    module.set_reset_value("queue", base.TensorQueue([x]))
     module.double().reset()
     assert module.queue[0].is_leaf and module.queue[0].requires_grad
     torch.testing.assert_close(module.queue[0], x.double())
@@ -750,3 +753,19 @@ def test_loading_delay_queue_isolates_explicit_state():
     assert states[0][0] is previous
     module.double()
     assert module.queue[0].dtype == torch.float64
+
+
+def test_delay_snapshots_keep_tensor_references_and_isolate_list_updates():
+    source, target = layer.Delay(1), layer.Delay(1)
+    x = torch.tensor([2.0], requires_grad=True)
+    z = torch.tensor([5.0], requires_grad=True)
+    source(x)
+    saved = base.extract_memories(source)
+    assert type(saved[0]) is list and saved[0][0] is x
+    base.load_memories(target, saved)
+    source(z)
+    assert saved[0][0] is x
+    saved[0].clear()
+    assert source.queue[0] is z and target.queue[0] is x
+    target(z).sum().backward()
+    torch.testing.assert_close(x.grad, torch.ones_like(x))

@@ -613,7 +613,7 @@ class BaseNode(base.MemoryModule):
             raise ValueError(
                 f"{self._get_name()} returned an incorrect number of states."
             )
-        memories.update(zip(memories, states))
+        base._commit_states(memories, states)
         self.v_seq = trace
         return outputs[0] if len(outputs) == 1 else outputs
 

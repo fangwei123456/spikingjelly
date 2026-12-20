@@ -29,6 +29,18 @@ The FX process runs under `no_grad` and restores training flags. A recipe for on
 raises `TypeError` on the other. `Converter` and `ConversionRecipe` are compatibility
 names for the FX path and never dispatch to the module-tree path.
 
+## Temporal-difference state
+
+Each cumulative input has its own tensor memory, followed by `y_cum`. The
+local explicit state follows the same order as registration. Unary operators
+use `(x_cum, y_cum)`, products use `(a_cum, b_cum, y_cum)`, and attention uses
+`(q_cum, k_cum, v_cum, y_cum)`. Multi-head attention accumulates projected
+heads. Its projection modules own their separate unary states.
+
+Multi-input `x_cum` reads the input slots as a tuple once initialized and is
+`None` after reset. A change to any input's shape, dtype or device restarts
+all input and output accumulators together.
+
 ## Known limitations
 
 - Rate coding has no max-pooling rule.

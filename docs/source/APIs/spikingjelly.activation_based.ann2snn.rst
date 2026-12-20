@@ -118,6 +118,37 @@ This means ``single_step_forward`` is not the ordinary ANN forward path for TD
 operators. Use ``ann_forward`` when comparing a TD module with the source
 PyTorch module at one non-temporal input.
 
+多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
+本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
+``(q_cum, k_cum, v_cum, y_cum)``。多头注意力保存投影并分头后的 Q/K/V。
+``base.extract_memories`` 还会在其后依次提取 Q、K、V 和输出投影各自的
+``(x_cum, y_cum)``。读取多输入算子的 ``x_cum`` 仍会得到元组，重置后为
+``None``。恢复旧的显式状态时，展开原来的输入元组。若尚未初始化，请从重置后
+的模块重新提取状态。
+
+Multi-input TD operators store one cumulative tensor per input in argument
+order, followed by ``y_cum``. Products use ``(a_cum, b_cum, y_cum)``. Attention
+uses ``(q_cum, k_cum, v_cum, y_cum)``. Multi-head attention stores projected
+Q/K/V split into heads. For this operator, ``base.extract_memories`` also appends
+the ``(x_cum, y_cum)`` pair for each projection in Q, K, V and output order.
+Reading ``x_cum`` on a multi-input operator still returns a tuple, or ``None``
+after reset. To restore an old explicit state, unpack the input tuple.
+For uninitialized states, extract fresh values from the reset module.
+
+.. code-block:: python
+
+   import torch
+   from spikingjelly.activation_based import base
+   from spikingjelly.activation_based.ann2snn.operators import SNNElementWiseProduct
+
+   op = SNNElementWiseProduct(step_mode="s")
+   a, b = torch.tensor([2.0]), torch.tensor([3.0])
+   old_state = [(a, b), a * b]
+   base.load_memories(op, [*old_state[0], *old_state[1:]])
+   assert op.x_cum[0] is a and op.x_cum[1] is b
+   delta = op(torch.ones_like(a), torch.ones_like(b))
+   torch.testing.assert_close(delta, (a + 1) * (b + 1) - a * b)
+
 .. automodule:: spikingjelly.activation_based.ann2snn.operators
    :members:
    :undoc-members:

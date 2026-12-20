@@ -18,7 +18,13 @@ Changes
 spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``extract_memories`` and functional forwards now return queue histories as tuples of tensor references. Use ``load_memories`` to restore a queue or ``module.queue`` to access it directly.
+- ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
+- ``extract_memories`` and ``load_memories`` copy queue containers while retaining tensor references. Use ``module.queue`` for live edits.
+
+spikingjelly.activation_based.ann2snn
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Multi-input TD operators store cumulative inputs separately. Unpack the old ``x_cum`` tuple before ``y_cum`` when restoring initialized explicit states.
 
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^
@@ -39,7 +45,7 @@ spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``Delay``, ``MaskedPSN`` and ``SlidingPSN`` queues now follow module device and dtype conversions and stay independent across DataParallel replicas.
-- ``MemoryModule.detach()`` now also detaches tensors held in list, tuple and dict memories (keeping namedtuple and ``defaultdict`` types), so truncated BPTT no longer backpropagates through earlier steps; it detaches out of place, leaving caller-owned tensors unchanged.
+- ``MemoryModule.detach()`` detaches tensors and ``TensorQueue`` histories out of place, truncating backpropagation without changing caller-owned tensors or views.
 
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
