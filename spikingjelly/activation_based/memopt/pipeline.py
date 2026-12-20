@@ -152,11 +152,13 @@ def _execute_example(
     example_forward: Callable[[nn.Module], object],
     *,
     backward: bool,
-) -> object:
+) -> None:
     # Probe on copies so in-place writes and backward cannot affect live history.
-    base.load_memories(model, [_clone_value(value) for value in base.memories(model)])
     buffer_copies = {}
     for module in model.modules():
+        if isinstance(module, base.MemoryModule):
+            for name, value in module.named_memories():
+                setattr(module, name, _clone_value(value))
         for name, buffer in module._buffers.items():
             if buffer is None:
                 continue
@@ -171,7 +173,6 @@ def _execute_example(
     outputs = example_forward(model)
     if backward:
         _backward_outputs(outputs)
-    return outputs
 
 
 def _measure_peak(
