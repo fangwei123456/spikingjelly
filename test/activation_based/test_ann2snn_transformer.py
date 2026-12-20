@@ -1797,6 +1797,34 @@ class TinyANNSharedMHATwiceBlock(TinyANNMHATransformerBlock):
         return x + self.fc2(self.act(self.fc1(self.norm2(x))))
 
 
+class TinyANNSharedLayerNormTwiceBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.fc2(self.act(self.fc1(self.norm1(self.norm1(x)))))
+
+
+class TinyANNSharedGELUTwiceBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.fc2(self.act(self.act(self.fc1(x))))
+
+
+class TinySharedDropoutTwiceBlock(nn.Module):
+    def __init__(self, embed_dim: int = 8) -> None:
+        super().__init__()
+        self.drop = nn.Dropout(0.0)
+        self.fc = nn.Linear(embed_dim, embed_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc(self.drop(x) + self.drop(x))
+
+
 class TinyANNFFNBlock(nn.Module):
     def __init__(self, embed_dim: int = 16, mlp_dim: int = 32, depth: int = 2) -> None:
         super().__init__()
@@ -2916,11 +2944,29 @@ def test_sta_spiking_encoder_shares_one_encoding_for_repeated_attention_reads():
     ],
     ids=["equivalent", "spiking_encoder"],
 )
-def test_sta_transformer_recipe_rejects_multi_call_attention_module(make_recipe):
-    model = TinyANNSharedMHATwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
+@pytest.mark.parametrize(
+    "make_model",
+    [
+        lambda: TinyANNSharedMHATwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
+        lambda: TinyANNSharedLayerNormTwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
+        lambda: TinyANNSharedGELUTwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
+    ],
+    ids=["multihead_attention", "layer_norm", "gelu"],
+)
+def test_sta_transformer_recipe_rejects_multi_call_module(make_recipe, make_model):
+    model = make_model().eval()
 
     with pytest.raises(ValueError, match="called more than once"):
         Converter(recipe=make_recipe()).convert(model)
+
+
+def test_sta_transformer_recipe_accepts_repeated_stateless_module():
+    model = TinySharedDropoutTwiceBlock(embed_dim=8).eval()
+    converted = Converter(
+        recipe=STATransformerRecipe(time_steps=4, mode="equivalent")
+    ).convert(model)
+
+    assert _run_converted_multistep(converted, torch.randn(2, 4, 8)) is not None
 
 
 def test_sta_transformer_recipe_rejects_mha_add_bias_kv():

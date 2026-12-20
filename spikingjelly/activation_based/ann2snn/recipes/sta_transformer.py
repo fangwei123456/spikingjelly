@@ -652,10 +652,10 @@ class STATransformerRecipe(ConversionRecipe):
 
         self._wrap_time_constants(fx_model)
         modules = dict(fx_model.named_modules())
-        # The converted attention module keeps one accumulator for all of its
-        # call sites, so a module called more than once would carry state from
-        # one call into the next. Reject that topology instead of converting it
-        # into silently different numbers.
+        # Each converted module keeps one accumulator for all of its call sites,
+        # so a module called more than once would carry state from one call into
+        # the next. Reject that topology instead of converting it into silently
+        # different numbers.
         call_counts: Dict[str, int] = {}
         for node in fx_model.graph.nodes:
             if node.op == "call_module" and isinstance(node.target, str):
@@ -664,19 +664,22 @@ class STATransformerRecipe(ConversionRecipe):
             if node.op != "call_module" or not isinstance(node.target, str):
                 continue
             module = modules.get(node.target)
+            if (
+                isinstance(module, (nn.LayerNorm, nn.GELU, nn.MultiheadAttention))
+                and call_counts[node.target] > 1
+            ):
+                raise ValueError(
+                    "STATransformerRecipe step-mode backend does not support a "
+                    "LayerNorm, GELU or MultiheadAttention module called more "
+                    "than once, because the converted module keeps one "
+                    "accumulator shared by all of its call sites."
+                )
             threshold = None
             if isinstance(module, (nn.LayerNorm, nn.GELU)):
                 observer = self._observers.get(node.target)
                 threshold = self._compute_scaled_threshold(observer)
                 replacement = _td_module_from_ann(module)
             elif isinstance(module, nn.MultiheadAttention):
-                if call_counts[node.target] > 1:
-                    raise ValueError(
-                        "STATransformerRecipe step-mode backend does not support "
-                        "a MultiheadAttention module called more than once, "
-                        "because the converted module keeps one accumulator "
-                        "shared by all of its call sites."
-                    )
                 self._validate_sequence_mha_node(node)
                 observer = self._observers.get(node.target)
                 threshold = self._compute_scaled_threshold(observer)
