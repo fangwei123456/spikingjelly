@@ -32,6 +32,11 @@ name.
 
 - An existing processed directory is reused with no content check, so distinct custom
   integrate functions need distinct directory names.
+- `ESImageNet` timestamps are step indices from 1 to 8. With `split_by="time"`,
+  it rejects eight or more frames before raw data preparation or cache reuse.
+- When splitting by time into multiple frames, the shared event integrator warns
+  if the integer frame width is zero. All events still go to the last frame.
+  Cache hits skip integration and this warning.
 - When integration behavior changes, users must delete cached directories, and the
   changelog must tell them to.
 - `<dir>.building` exists during a build and is left behind on failure. The next run

@@ -20,6 +20,8 @@ spikingjelly.datasets
 
 - Added ``I2EDataset`` for loading and decoding Hugging Face I2E datasets.
 - Hugging Face ``datasets`` (``>=5,<6``) is now a required dependency.
+- ``ESImageNet`` rejects ``split_by="time"`` with eight or more frames, even for cached data. Use ``custom_integrate_function`` to preserve the eight original steps.
+- For multiple frames, ``cal_fixed_frames_number_segment_index`` emits a ``RuntimeWarning`` when the time interval rounds down to zero and all events go to the last frame.
 
 spikingjelly.activation_based.encoding
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
