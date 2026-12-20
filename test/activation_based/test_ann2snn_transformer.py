@@ -1825,6 +1825,25 @@ class TinySharedDropoutTwiceBlock(nn.Module):
         return self.fc(self.drop(x) + self.drop(x))
 
 
+class TinySharedLinearTwiceBlock(nn.Module):
+    def __init__(self, embed_dim: int = 8) -> None:
+        super().__init__()
+        self.lin = nn.Linear(embed_dim, embed_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.lin(x) + self.lin(x)
+
+
+class TinySharedConvTwiceBlock(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(1, 1, 3, padding=1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = self.conv(x.unsqueeze(1))
+        return torch.flatten(y + self.conv(x.unsqueeze(1)), 1)
+
+
 class TinyANNFFNBlock(nn.Module):
     def __init__(self, embed_dim: int = 16, mlp_dim: int = 32, depth: int = 2) -> None:
         super().__init__()
@@ -2950,8 +2969,10 @@ def test_sta_spiking_encoder_shares_one_encoding_for_repeated_attention_reads():
         lambda: TinyANNSharedMHATwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
         lambda: TinyANNSharedLayerNormTwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
         lambda: TinyANNSharedGELUTwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16),
+        lambda: TinySharedLinearTwiceBlock(embed_dim=8),
+        lambda: TinySharedConvTwiceBlock(),
     ],
-    ids=["multihead_attention", "layer_norm", "gelu"],
+    ids=["multihead_attention", "layer_norm", "gelu", "linear", "conv2d"],
 )
 def test_sta_transformer_recipe_rejects_multi_call_module(make_recipe, make_model):
     model = make_model().eval()
