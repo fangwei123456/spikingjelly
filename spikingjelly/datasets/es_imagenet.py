@@ -51,18 +51,18 @@ class ESImageNetFrameCustomIntegrateBuilder(FrameCustomIntegrateBuilder):
 class ESImageNet(NeuromorphicDatasetFolder):
     def __init__(
         self,
-        root: str,
+        root: Union[str, Path],
         train: bool = True,
         data_type: str = "event",
-        frames_number: int = None,
-        split_by: str = None,
-        duration: int = None,
-        custom_integrate_function: Callable = None,
-        custom_integrated_frames_dir_name: str = None,
+        frames_number: Optional[int] = None,
+        split_by: Optional[str] = None,
+        duration: Optional[int] = None,
+        custom_integrate_function: Optional[Callable] = None,
+        custom_integrated_frames_dir_name: Optional[str] = None,
         transform: Optional[Callable] = None,
         target_transform: Optional[Callable] = None,
-    ):
-        """
+    ) -> None:
+        r"""
         **API Language** - :ref:`中文 <ESImageNet.__init__-cn>` | :ref:`English <ESImageNet.__init__-en>`
 
         ----
@@ -71,29 +71,25 @@ class ESImageNet(NeuromorphicDatasetFolder):
 
         * **中文**
 
-        ES-ImageNet 数据集，由 `ES-ImageNet: A Million Event-Stream Classification Dataset for Spiking Neural Networks <https://www.frontiersin.org/articles/10.3389/fnins.2021.726582/full>`_ 提出。
+        ES-ImageNet 数据集，见 `ES-ImageNet: A Million Event-Stream Classification
+        Dataset for Spiking Neural Networks
+        <https://www.frontiersin.org/articles/10.3389/fnins.2021.726582/full>`__。
 
-        有关参数的更多详细信息，请参考 :class:`NeuromorphicDatasetFolder <spikingjelly.datasets.base.NeuromorphicDatasetFolder>`
-
-        ----
-
-        .. _ESImageNet.__init__-en:
-
-        * **English**
-
-        The ES-ImageNet dataset, which is proposed by `ES-ImageNet: A Million Event-Stream Classification Dataset for Spiking Neural Networks <https://www.frontiersin.org/articles/10.3389/fnins.2021.726582/full>`_.
-
-        Refer to :class:`NeuromorphicDatasetFolder <spikingjelly.datasets.base.NeuromorphicDatasetFolder>` for more details about params information.
+        时间戳 ``t`` 是 1 到 8 的步号，跨度最多为 7。按时间分成 8 帧或更多帧时，
+        帧宽会向下取整为零。若要保留原始 8 步（包括空步），可用
+        ``custom_integrate_function`` 以 ``t.astype(int) - 1`` 为帧索引。其他约束见
+        :class:`~spikingjelly.datasets.base.NeuromorphicDatasetFolder`。
 
         :param root: 数据集的根路径
         :type root: Union[str, Path]
-        :param train: 是否使用训练集
-        :type train: Optional[bool]
-        :param data_type: ``\"event\"`` 或 ``\"frame\"``
+        :param train: ``True``（默认）使用训练集，``False`` 使用测试集。
+        :type train: bool
+        :param data_type: ``"event"``（默认）返回事件，``"frame"`` 返回帧。
         :type data_type: str
-        :param frames_number: 积分帧的数量
+        :param frames_number: 固定帧数。默认 ``None`` 表示不指定帧数。
         :type frames_number: Optional[int]
-        :param split_by: ``\"time\"`` 或 ``\"number\"``
+        :param split_by: 固定帧数时须指定 ``"time"`` 或 ``"number"``。
+            后者可能拆分同一步的事件。
         :type split_by: Optional[str]
         :param duration: 每帧的时间时长
         :type duration: Optional[int]
@@ -105,16 +101,36 @@ class ESImageNet(NeuromorphicDatasetFolder):
         :type transform: Optional[Callable]
         :param target_transform: 标签变换
         :type target_transform: Optional[Callable]
+        :raises ValueError: ``train`` 为 ``None``，或帧模式下按时间分成至少 8 帧。
+            在准备数据或读取缓存前检查此限制。
+
+        ----
+
+        .. _ESImageNet.__init__-en:
+
+        * **English**
+
+        The ES-ImageNet dataset was introduced in `ES-ImageNet: A Million Event-Stream
+        Classification Dataset for Spiking Neural Networks
+        <https://www.frontiersin.org/articles/10.3389/fnins.2021.726582/full>`__.
+
+        Timestamps ``t`` are step indices from 1 to 8, so the span is at most 7.
+        Splitting by time into eight or more frames would round the frame width
+        down to zero. To keep all eight steps, including empty ones, use
+        ``custom_integrate_function`` with ``t.astype(int) - 1`` as frame indices. See
+        :class:`~spikingjelly.datasets.base.NeuromorphicDatasetFolder` for other
+        parameter constraints.
 
         :param root: Root directory of the dataset
         :type root: Union[str, Path]
-        :param train: Whether to use training set or test set
-        :type train: Optional[bool]
-        :param data_type: ``\"event\"`` or ``\"frame\"``
+        :param train: ``True`` (default) for training, ``False`` for testing.
+        :type train: bool
+        :param data_type: Return events (``"event"``, default) or frames (``"frame"``).
         :type data_type: str
-        :param frames_number: Number of frames to integrate
+        :param frames_number: Fixed frame count. The default ``None`` leaves it unset.
         :type frames_number: Optional[int]
-        :param split_by: ``\"time\"`` or ``\"number\"``
+        :param split_by: A fixed frame count requires ``"time"`` or ``"number"``.
+            The latter may split events from the same step across frames.
         :type split_by: Optional[str]
         :param duration: Time duration per frame
         :type duration: Optional[int]
@@ -126,10 +142,25 @@ class ESImageNet(NeuromorphicDatasetFolder):
         :type transform: Optional[Callable]
         :param target_transform: Target transform function
         :type target_transform: Optional[Callable]
+        :raises ValueError: If ``train`` is ``None`` or frame mode requests at least
+            eight frames by time. Checked before data preparation or cache access.
         """
         if train is None:
             raise ValueError(
                 "The argument `train` must be specified as a boolean value."
+            )
+        if (
+            data_type == "frame"
+            and isinstance(frames_number, int)
+            and frames_number >= 8
+            and duration is None
+            and custom_integrate_function is None
+            and split_by == "time"
+        ):
+            raise ValueError(
+                "ESImageNet timestamps are step indices from 1 to 8. "
+                'With split_by="time", frames_number >= 8 would put all events '
+                "in the last frame. Use custom_integrate_function to keep all steps."
             )
         super().__init__(
             root,

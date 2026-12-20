@@ -1,8 +1,8 @@
-from spikingjelly.logger import logger
 import math
 import os
 import shutil
 import struct
+import warnings
 from pathlib import Path
 from typing import Callable, Optional, Union
 
@@ -14,6 +14,7 @@ from matplotlib import pyplot as plt
 from torchvision import transforms
 
 from .. import configure
+from ..logger import logger
 
 
 __all__ = [
@@ -455,6 +456,11 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} \mathop{\arg\max}\limits_{k} \{t_{k} | t_{k} < t_{0} + \Delta T \cdot (j + 1)\} + 1, & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
+    帧宽 :math:`\Delta T` 按输入时间戳的单位向下取整，余下的事件归入最后一帧。
+    若请求多帧且帧宽为零（包括时间戳全部相同的情况），则发出
+    :class:`RuntimeWarning`，所有事件仍归入最后一帧。请检查时间单位或减少帧数。
+    只有允许将同时发生的事件分到不同帧时，才考虑按事件数分帧。
+
     如果 ``split_by`` 为 ``'number'``，则
 
     .. math::
@@ -465,17 +471,18 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} [\frac{N}{M}] \cdot (j + 1), & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
-    :param events_t: 事件时间戳；``split_by='time'`` 时必须非降序排列，允许重复
+    :param events_t: 一维事件时间戳。``split_by='time'`` 时须非空且非降序，允许重复。
     :type events_t: numpy.ndarray
 
     :param split_by: 'time' 或 'number'
     :type split_by: str
 
-    :param frames_num: 帧的数量
+    :param frames_num: 帧的数量，须为正整数。
     :type frames_num: int
 
     :return: 一个元组 ``(j_l, j_r)``
     :rtype: tuple
+    :raises IndexError: ``split_by='time'`` 且 ``events_t`` 为空。
 
     ----
 
@@ -494,6 +501,13 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} \mathop{\arg\max}\limits_{k} \{t_{k} | t_{k} < t_{0} + \Delta T \cdot (j + 1)\} + 1, & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
+    The frame width :math:`\Delta T` is rounded down in the input timestamp units.
+    The last frame receives the remaining events. If multiple frames are requested
+    and the width is zero, including when all timestamps are equal, a
+    :class:`RuntimeWarning` is issued and all events still go to the last frame.
+    Check the timestamp units or use fewer frames. Split by event count only if
+    simultaneous events may be assigned to different frames.
+
     If ``split_by`` is ``'number'``, then
 
     .. math::
@@ -504,18 +518,19 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} [\frac{N}{M}] \cdot (j + 1), & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
-    :param events_t: Event timestamps; when ``split_by='time'``, they must be
-        nondecreasing. Duplicate timestamps are allowed.
+    :param events_t: One-dimensional event timestamps. For ``split_by='time'``,
+        the array must be nonempty and nondecreasing. Duplicates are allowed.
     :type events_t: numpy.ndarray
 
     :param split_by: 'time' or 'number'
     :type split_by: str
 
-    :param frames_num: the number of frames
+    :param frames_num: Number of frames, a positive integer.
     :type frames_num: int
 
     :return: a tuple ``(j_l, j_r)``
     :rtype: tuple
+    :raises IndexError: If ``split_by='time'`` and ``events_t`` is empty.
     """
     j_l = np.zeros(shape=[frames_num], dtype=int)
     j_r = np.zeros(shape=[frames_num], dtype=int)
@@ -530,6 +545,14 @@ def cal_fixed_frames_number_segment_index(
 
     elif split_by == "time":
         dt = (events_t[-1] - events_t[0]) // frames_num
+        if frames_num > 1 and dt == 0:
+            warnings.warn(
+                'With split_by="time", a zero frame width (dt=0) puts all events '
+                "in the last frame. Check timestamp units or use fewer frames. "
+                'Use split_by="number" only if simultaneous events may be split.',
+                RuntimeWarning,
+                stacklevel=2,
+            )
         for i in range(frames_num):
             t_l = dt * i + events_t[0]
             j_l[i] = np.searchsorted(events_t, t_l, side="left")

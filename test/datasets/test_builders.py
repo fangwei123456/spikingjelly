@@ -8,9 +8,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from spikingjelly.datasets import base
-from spikingjelly.datasets.es_imagenet import (
-    ESImageNetFrameFixedNumberBuilder,
-)
+from spikingjelly.datasets.es_imagenet import ESImageNet
 from spikingjelly.datasets.shd import (
     SHDFrameCustomIntegrateBuilder,
     SHDFrameFixedNumberBuilder,
@@ -262,33 +260,42 @@ def test_interrupted_raw_preparation_is_not_reused(tmp_path):
         FailingDataset(tmp_path)
 
 
-def test_es_imagenet_builder_only_overrides_event_format(tmp_path, monkeypatch):
-    root = tmp_path / "dataset"
-    raw_root = root / "events"
-    sample_dir = raw_root / "class0"
+@pytest.mark.parametrize(("frames_number", "cached"), [(8, True), (9, False)])
+def test_es_imagenet_rejects_time_split_before_preparation_or_cache_reuse(
+    tmp_path, frames_number, cached
+):
+    if cached:
+        (tmp_path / "events_np").mkdir()
+        sample_dir = tmp_path / f"frames_number_{frames_number}_split_by_time/train/0"
+        sample_dir.mkdir(parents=True)
+        np.savez(sample_dir / "sample.npz", frames=np.zeros((frames_number, 2, 1, 1)))
+    else:
+        (tmp_path / "events_np.building").touch()
+
+    with pytest.raises(ValueError, match="ESImageNet.*1 to 8"):
+        ESImageNet(
+            tmp_path, data_type="frame", frames_number=frames_number, split_by="time"
+        )
+
+
+def test_es_imagenet_builder_only_overrides_event_format(tmp_path):
+    sample_dir = tmp_path / "events_np/train/class0"
     sample_dir.mkdir(parents=True)
-    sample_file = sample_dir / "sample.npz"
     np.savez(
-        sample_file,
-        pos=np.array([[0, 1, 0], [1, 0, 2]]),
-        neg=np.array([[1, 1, 1]]),
+        sample_dir / "sample.npz",
+        pos=[[0, 1, t] for t in range(1, 8)],
+        neg=[[1, 0, 8]],
     )
-    expected = np.ones((2, 2, 2, 2))
-
-    def integrate(event_loader, events_file, output_dir, **_):
-        assert set(event_loader(events_file)) == {"x", "y", "t", "p"}
-        np.savez(output_dir / events_file.name, frames=expected)
-
-    monkeypatch.setattr(
-        base.utils,
-        "integrate_events_file_to_frames_file_by_fixed_frames_number",
-        integrate,
-    )
-    processed_root, loader = ESImageNetFrameFixedNumberBuilder(
-        _fixed_number_config(root), raw_root, 2, 2
-    ).build()
-
-    assert np.array_equal(loader(processed_root / "class0" / "sample.npz"), expected)
+    events, _ = ESImageNet(tmp_path, frames_number=8, split_by="time")[0]
+    assert set(events) == {"x", "y", "t", "p"}
+    np.testing.assert_array_equal(events["t"], np.arange(1, 9))
+    for mode, counts in (("time", [1] * 6 + [2]), ("number", [1] * 8)):
+        frames, _ = ESImageNet(
+            tmp_path, data_type="frame", frames_number=len(counts), split_by=mode
+        )[0]
+        np.testing.assert_array_equal(frames.sum(axis=(1, 2, 3)), counts)
+        assert frames[:, 1, 0, 1].sum() == 7
+        assert frames[-1, 0, 1, 0] == 1
 
 
 def test_shd_builder_reuses_common_split_and_thread_lifecycle(tmp_path, monkeypatch):
