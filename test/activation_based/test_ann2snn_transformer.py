@@ -1,5 +1,4 @@
 import copy
-import operator
 from collections import namedtuple
 
 import pytest
@@ -2905,44 +2904,23 @@ def test_sta_spiking_encoder_shares_one_encoding_for_repeated_attention_reads():
     )
 
 
-def test_sta_spiking_encoder_encodes_every_call_of_a_shared_attention_module():
-    torch.manual_seed(49)
-    model = TinyANNSharedMHATwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
-    calibration = torch.randn(2, 4, 8)
-    converted = Converter(
-        recipe=STATransformerRecipe(
-            dataloader=[(calibration.clone(),)],
+@pytest.mark.parametrize(
+    "make_recipe",
+    [
+        lambda: STATransformerRecipe(time_steps=4, mode="equivalent"),
+        lambda: STATransformerRecipe(
+            dataloader=[(torch.randn(2, 4, 8),)],
             time_steps=4,
             mode="spiking_encoder",
-        )
-    ).convert(model)
+        ),
+    ],
+    ids=["equivalent", "spiking_encoder"],
+)
+def test_sta_transformer_recipe_rejects_multi_call_attention_module(make_recipe):
+    model = TinyANNSharedMHATwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
 
-    attention_nodes = [
-        node
-        for node in converted.graph.nodes
-        if node.op == "call_module" and node.target == "attn"
-    ]
-    assert len(attention_nodes) == 2
-
-    encoder_targets = []
-    for node in attention_nodes:
-        reads = [
-            user
-            for user in node.users
-            if user.op == "call_function"
-            and user.target is operator.getitem
-            and user.args[1] == 0
-        ]
-        assert len(reads) == 1
-        encoders = [user for user in reads[0].users if user.op == "call_module"]
-        assert len(encoders) == 1
-        encoder_targets.append(encoders[0].target)
-
-    # A separate encoder per call site keeps their states from being shared.
-    assert len(set(encoder_targets)) == 2
-    assert converted.get_submodule(encoder_targets[0]) is not converted.get_submodule(
-        encoder_targets[1]
-    )
+    with pytest.raises(ValueError, match="called more than once"):
+        Converter(recipe=make_recipe()).convert(model)
 
 
 def test_sta_transformer_recipe_rejects_mha_add_bias_kv():

@@ -652,35 +652,39 @@ class STATransformerRecipe(ConversionRecipe):
 
         self._wrap_time_constants(fx_model)
         modules = dict(fx_model.named_modules())
-        replaced_mha_targets: set[str] = set()
+        # The converted attention module keeps one accumulator for all of its
+        # call sites, so a module called more than once would carry state from
+        # one call into the next. Reject that topology instead of converting it
+        # into silently different numbers.
+        call_counts: Dict[str, int] = {}
+        for node in fx_model.graph.nodes:
+            if node.op == "call_module" and isinstance(node.target, str):
+                call_counts[node.target] = call_counts.get(node.target, 0) + 1
         for node in fx_model.graph.nodes:
             if node.op != "call_module" or not isinstance(node.target, str):
                 continue
             module = modules.get(node.target)
             threshold = None
-            already_replaced = node.target in replaced_mha_targets
-            if already_replaced:
-                # One attention module stays shared by every call site, so only
-                # this call site still needs its own encoder.
-                replacement = module
-                threshold = self._compute_scaled_threshold(
-                    self._observers.get(node.target)
-                )
-            elif isinstance(module, (nn.LayerNorm, nn.GELU)):
+            if isinstance(module, (nn.LayerNorm, nn.GELU)):
                 observer = self._observers.get(node.target)
                 threshold = self._compute_scaled_threshold(observer)
                 replacement = _td_module_from_ann(module)
             elif isinstance(module, nn.MultiheadAttention):
+                if call_counts[node.target] > 1:
+                    raise ValueError(
+                        "STATransformerRecipe step-mode backend does not support "
+                        "a MultiheadAttention module called more than once, "
+                        "because the converted module keeps one accumulator "
+                        "shared by all of its call sites."
+                    )
                 self._validate_sequence_mha_node(node)
                 observer = self._observers.get(node.target)
                 threshold = self._compute_scaled_threshold(observer)
                 replacement = _make_td_multihead_attention(module)
-                replaced_mha_targets.add(node.target)
             else:
                 continue
-            if not already_replaced:
-                replace_submodule(fx_model, node.target, replacement)
-                modules[node.target] = replacement
+            replace_submodule(fx_model, node.target, replacement)
+            modules[node.target] = replacement
             if threshold is not None:
                 if isinstance(replacement, TDMultiheadAttention):
                     encoder_target = self._insert_sequence_mha_output_encoder(
