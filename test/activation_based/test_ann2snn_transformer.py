@@ -1,4 +1,5 @@
 import copy
+import operator
 from collections import namedtuple
 
 import pytest
@@ -1784,6 +1785,19 @@ class TinyANNRepeatedIndexedMHATransformerBlock(TinyANNIndexedMHATransformerBloc
         return x + self.fc2(self.act(self.fc1(self.norm2(x))))
 
 
+class TinyANNSharedMHATwiceBlock(TinyANNMHATransformerBlock):
+    def forward(
+        self,
+        x: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        norm = self.norm1(x)
+        first, _ = self.attn(norm, norm, norm, attn_mask=attn_mask, need_weights=False)
+        second, _ = self.attn(norm, norm, norm, attn_mask=attn_mask, need_weights=False)
+        x = x + first + second
+        return x + self.fc2(self.act(self.fc1(self.norm2(x))))
+
+
 class TinyANNFFNBlock(nn.Module):
     def __init__(self, embed_dim: int = 16, mlp_dim: int = 32, depth: int = 2) -> None:
         super().__init__()
@@ -2888,6 +2902,46 @@ def test_sta_spiking_encoder_shares_one_encoding_for_repeated_attention_reads():
         _run_converted_multistep(convert(shared), x),
         rtol=0.0,
         atol=0.0,
+    )
+
+
+def test_sta_spiking_encoder_encodes_every_call_of_a_shared_attention_module():
+    torch.manual_seed(49)
+    model = TinyANNSharedMHATwiceBlock(embed_dim=8, num_heads=2, mlp_dim=16).eval()
+    calibration = torch.randn(2, 4, 8)
+    converted = Converter(
+        recipe=STATransformerRecipe(
+            dataloader=[(calibration.clone(),)],
+            time_steps=4,
+            mode="spiking_encoder",
+        )
+    ).convert(model)
+
+    attention_nodes = [
+        node
+        for node in converted.graph.nodes
+        if node.op == "call_module" and node.target == "attn"
+    ]
+    assert len(attention_nodes) == 2
+
+    encoder_targets = []
+    for node in attention_nodes:
+        reads = [
+            user
+            for user in node.users
+            if user.op == "call_function"
+            and user.target is operator.getitem
+            and user.args[1] == 0
+        ]
+        assert len(reads) == 1
+        encoders = [user for user in reads[0].users if user.op == "call_module"]
+        assert len(encoders) == 1
+        encoder_targets.append(encoders[0].target)
+
+    # A separate encoder per call site keeps their states from being shared.
+    assert len(set(encoder_targets)) == 2
+    assert converted.get_submodule(encoder_targets[0]) is not converted.get_submodule(
+        encoder_targets[1]
     )
 
 

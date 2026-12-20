@@ -652,12 +652,21 @@ class STATransformerRecipe(ConversionRecipe):
 
         self._wrap_time_constants(fx_model)
         modules = dict(fx_model.named_modules())
+        replaced_mha_targets: set[str] = set()
         for node in fx_model.graph.nodes:
             if node.op != "call_module" or not isinstance(node.target, str):
                 continue
             module = modules.get(node.target)
             threshold = None
-            if isinstance(module, (nn.LayerNorm, nn.GELU)):
+            already_replaced = node.target in replaced_mha_targets
+            if already_replaced:
+                # One attention module stays shared by every call site, so only
+                # this call site still needs its own encoder.
+                replacement = module
+                threshold = self._compute_scaled_threshold(
+                    self._observers.get(node.target)
+                )
+            elif isinstance(module, (nn.LayerNorm, nn.GELU)):
                 observer = self._observers.get(node.target)
                 threshold = self._compute_scaled_threshold(observer)
                 replacement = _td_module_from_ann(module)
@@ -666,10 +675,12 @@ class STATransformerRecipe(ConversionRecipe):
                 observer = self._observers.get(node.target)
                 threshold = self._compute_scaled_threshold(observer)
                 replacement = _make_td_multihead_attention(module)
+                replaced_mha_targets.add(node.target)
             else:
                 continue
-            replace_submodule(fx_model, node.target, replacement)
-            modules[node.target] = replacement
+            if not already_replaced:
+                replace_submodule(fx_model, node.target, replacement)
+                modules[node.target] = replacement
             if threshold is not None:
                 if isinstance(replacement, TDMultiheadAttention):
                     encoder_target = self._insert_sequence_mha_output_encoder(
