@@ -99,6 +99,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - OTTT VGG models accept `fc_hw` instead of passing it to the neuron constructor and raising `TypeError`.
 - SpikeDHS `newFeature.get_params` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
+- SEW-ResNet `Bottleneck` blocks now compute `IAND` as `shortcut * (1 - residual)`, which can change outputs when reusing weights trained with `IAND`.
 
 #### spikingjelly.activation_based.functional
 
