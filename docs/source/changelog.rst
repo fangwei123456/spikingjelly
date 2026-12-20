@@ -51,7 +51,7 @@ spikingjelly.activation_based.base
 spikingjelly.activation_based.memopt
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``optimize_memory`` probes restore lazy ``None`` memories and preserve gradients through tensor and queue histories, even when the example forward raises.
+- ``optimize_memory`` probes isolate shared buffers, restore lazy ``None`` memories and preserve gradients through tensor and queue histories, even when the example forward raises.
 
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -44,7 +44,11 @@ def _capture_runtime(model: nn.Module):
             if torch.cuda.is_available()
             else None
         ),
-        "buffers": [(buffer, buffer.detach().clone()) for buffer in model.buffers()],
+        "buffers": [
+            (module, module._buffers.copy())
+            for module in model.modules()
+            if module._buffers
+        ],
         "memories": [
             (module, module._memories.copy())
             for module in model.modules()
@@ -61,9 +65,9 @@ def _restore_runtime(model: nn.Module, state) -> None:
     torch.set_rng_state(state["cpu_rng"])
     if state["cuda_rng"] is not None:
         torch.cuda.set_rng_state(state["cuda_rng"], torch.cuda.current_device())
-    with torch.no_grad():
-        for buffer, saved in state["buffers"]:
-            buffer.copy_(saved)
+    # Even a same-value copy_ invalidates buffers saved for backward.
+    for module, buffers in state["buffers"]:
+        module._buffers.update(buffers)
     # A probe can turn a lazy None into a queue that rejects loading None.
     for module, memories in state["memories"]:
         module._memories.update(memories)
@@ -151,6 +155,16 @@ def _execute_example(
 ) -> object:
     # Probe on copies so in-place writes and backward cannot affect live history.
     base.load_memories(model, [_clone_value(value) for value in base.memories(model)])
+    buffer_copies = {}
+    for module in model.modules():
+        for name, buffer in module._buffers.items():
+            if buffer is None:
+                continue
+            if buffer not in buffer_copies:
+                # Clone last so differentiable buffers still allow in-place updates.
+                detached = buffer.detach().requires_grad_(buffer.requires_grad)
+                buffer_copies[buffer] = detached.clone()
+            module._buffers[name] = buffer_copies[buffer]
     if backward:
         for parameter in model.parameters():
             parameter.grad = None
@@ -533,7 +547,8 @@ def optimize_memory(
     解包。``level=0`` 不修改模型。level 大于 0 时执行一次代表性前向；空间或时间
     搜索还会执行前向和反向并测量 CUDA 峰值显存。自动时间切分固定使用第 0 维。
     多进程调用时，``process_group`` 内的 rank 必须执行相同的模型结构和调用序列。
-    探测使用已注册状态的副本，正常返回或抛出异常时均恢复原状态张量及其计算图。
+    每次探测使用已注册状态和缓冲区的副本。共享同一缓冲区的名称共用一个副本。
+    正常返回或抛出异常时均恢复原张量及其计算图。
 
     自定义检查点结构应直接组合 :func:`checkpoint` 和 :func:`checkpoint_module`。
 
@@ -574,8 +589,9 @@ def optimize_memory(
     peak CUDA memory. Automatic temporal splitting always uses dimension 0. With
     multiple processes, every rank in ``process_group`` must execute the same model
     structure and call sequence.
-    Probes use copies of registered memories and restore the original tensors
-    and their autograd history on both success and failure.
+    Each probe uses copies of registered memories and buffers. Names bound to
+    the same buffer share one copy. The original tensors and their autograd
+    history are restored on both success and failure.
 
     Compose :func:`checkpoint` and :func:`checkpoint_module` for custom checkpoint
     structures.
