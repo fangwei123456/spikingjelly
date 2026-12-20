@@ -1148,13 +1148,23 @@ class TestTDScaledDotProductAttention:
             ),
         ],
     )
-    def test_supports_attention_mask(self, attn_mask):
+    @pytest.mark.parametrize(
+        "step_mode, positional", [("m", False), ("s", False), ("s", True)]
+    )
+    def test_supports_attention_mask(self, attn_mask, step_mode, positional):
         q_seq = torch.randn(5, 2, 3, 4)
         k_seq = torch.randn(5, 2, 4, 4)
         v_seq = torch.randn(5, 2, 4, 6)
-        op = TDScaledDotProductAttention()
+        op = TDScaledDotProductAttention(step_mode=step_mode)
 
-        y_seq = op(q_seq, k_seq, v_seq, attn_mask=attn_mask)
+        if step_mode == "m":
+            y_seq = op(q_seq, k_seq, v_seq, attn_mask=attn_mask)
+        else:
+            steps = zip(q_seq, k_seq, v_seq, strict=True)
+            if positional:
+                y_seq = torch.stack([op(*step, attn_mask) for step in steps])
+            else:
+                y_seq = torch.stack([op(*step, attn_mask=attn_mask) for step in steps])
         expected = F.scaled_dot_product_attention(
             q_seq.cumsum(dim=0),
             k_seq.cumsum(dim=0),
@@ -1308,16 +1318,23 @@ class TestTDScaledDotProductAttention:
                 torch.randn(4, 2, 6, 7),
             )
 
-    def test_rejects_mask_with_causal_attention(self):
-        op = TDScaledDotProductAttention(is_causal=True)
+    @pytest.mark.parametrize(
+        "step_mode, positional", [("m", False), ("s", False), ("s", True)]
+    )
+    def test_rejects_mask_with_causal_attention(self, step_mode, positional):
+        op = TDScaledDotProductAttention(is_causal=True, step_mode=step_mode)
+        shape = (4, 2, 3) if step_mode == "m" else (2, 3)
+        q, k, v = (torch.randn(*shape, d) for d in (4, 4, 6))
+        mask = torch.ones(3, 3, dtype=torch.bool)
+        op(q, k, v)
+        before = tuple(t.clone() for t in op.memories())
 
         with pytest.raises(ValueError, match="attn_mask"):
-            op(
-                torch.randn(4, 2, 3, 4),
-                torch.randn(4, 2, 3, 4),
-                torch.randn(4, 2, 3, 6),
-                attn_mask=torch.ones(3, 3, dtype=torch.bool),
-            )
+            if positional:
+                op(q, k, v, mask)
+            else:
+                op(q, k, v, attn_mask=mask)
+        torch.testing.assert_close(tuple(op.memories()), before, rtol=0, atol=0)
 
     def test_invalid_attention_shape_raises_from_pytorch(self):
         op = TDScaledDotProductAttention()

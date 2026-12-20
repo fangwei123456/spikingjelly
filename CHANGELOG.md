@@ -15,7 +15,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.ann2snn
 
-- Multi-input TD operators store cumulative inputs separately. Unpack the old `x_cum` tuple before `y_cum` when restoring initialized explicit states.
+- Multi-input TD operators store cumulative inputs separately and expose `x_cum` as a read-only property. Unpack the old tuple before `y_cum` when restoring initialized explicit states.
 
 #### spikingjelly.datasets
 

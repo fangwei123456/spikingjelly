@@ -242,7 +242,8 @@ class TensorQueue(MutableSequence[torch.Tensor]):
         * **中文**
 
         按从旧到新的顺序保存张量引用的可变序列。使用 ``append(x)`` 入队，
-        使用 ``pop(0)`` 取出最旧的张量。索引和切片赋值只接受张量。将队列传给
+        使用 ``pop(0)`` 取出最旧的张量。索引赋值接受单个张量，切片赋值接受
+        由张量组成的可迭代对象。将队列传给
         :meth:`MemoryModule.register_memory` 后，张量随模块转换设备和数据类型。
         :meth:`MemoryModule.reset` 恢复注册时的深拷贝，默认恢复为空队列。
         :meth:`detach` 返回新队列，不修改传入的张量。
@@ -260,7 +261,7 @@ class TensorQueue(MutableSequence[torch.Tensor]):
 
         A mutable sequence of tensor references ordered from oldest to newest.
         Use ``append(x)`` to enqueue and ``pop(0)`` to take the oldest tensor.
-        Index and slice assignments accept only tensors.
+        Assign a single tensor to an index and an iterable of tensors to a slice.
         After :meth:`MemoryModule.register_memory`, queued tensors follow
         the module's device and dtype conversions. :meth:`MemoryModule.reset`
         restores a deep copy of the initial queue, empty by default.
