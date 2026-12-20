@@ -374,6 +374,17 @@ def _masked_neg_inf_core(x, v):
     return spike, torch.clamp(h * (1.0 - spike), min=-1.0)
 
 
+def test_cuda_float64_selection_skips_triton_build(monkeypatch):
+    from spikingjelly._ops.triton_runtime import type_dict
+
+    # Exercise dtype selection with a nonempty table even without Triton or CUDA.
+    monkeypatch.setitem(type_dict, torch.float32, object())
+    module = FlexSN(_integer_spike_core, 1)
+    device = torch.device("cuda:0")
+    assert module._prepare_implementation(device, torch.float64) is False
+    assert module._triton_handle is None
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize("core", [_integer_spike_core, _masked_neg_inf_core])
@@ -384,17 +395,16 @@ def test_cuda_triton_core_with_round_and_non_finite_constants_matches_torch(
     half_integers = torch.tensor([-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, -0.95, 0.25])
     x = torch.stack([half_integers, half_integers.flip(0)]).to("cuda", dtype)
     module = FlexSN(core, 1).cuda()
-    initial = torch.zeros(8, device="cuda", dtype=dtype)
-    module.states = (initial,)
-
-    actual = module(x)
-    assert module._triton_capability[x.device, dtype] is True
-    spikes, final = [], initial
-    for step in x:
-        spike, final = core(step, final)
-        spikes.append(spike)
-    torch.testing.assert_close(actual, torch.stack(spikes), rtol=0, atol=0)
-    torch.testing.assert_close(module.states[0], final, rtol=0, atol=0)
+    for values, use_triton in ((x, True), (x.double(), False), (x, True)):
+        module.reset()
+        actual = module(values)
+        assert module._triton_capability[values.device, values.dtype] is use_triton
+        spikes, final = [], torch.zeros_like(values[0])
+        for step in values:
+            spike, final = core(step, final)
+            spikes.append(spike)
+        torch.testing.assert_close(actual, torch.stack(spikes), rtol=0, atol=0)
+        torch.testing.assert_close(module.states[0], final, rtol=0, atol=0)
 
 
 def test_constructor_rejects_invalid_or_captured_core_values():

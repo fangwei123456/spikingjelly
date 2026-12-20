@@ -62,6 +62,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate `tau`, thresholds and the surrogate `alpha` like CUDA, and explicit `neuron_storage` training rejects a non-positive `alpha`.
 - CUDA `FlexSN` modules can be first called under `torch.compile` instead of failing on fake tensors; with Torch 2.11 and later this includes `fullgraph=True`.
 - CUDA `FlexSN` Triton kernels round halves to even like `torch.round`, and cores with infinite or NaN constants compile instead of failing with `NameError`.
+- Multi-step CUDA `FlexSN` calls use Torch/HOP for input dtypes unsupported by the Triton runtime, including `torch.float64`.
 - `GatedLIFNode` draws its initial gates from Torch's generator, so `torch.manual_seed` makes them reproducible; seeded values differ from earlier releases.
 - `SimpleLIFNode` accepts `v_reset=None` (soft reset) like `LIFNode` instead of raising `TypeError`.
 - `DSRIFNode`, `DSRLIFNode` and `PSN` print their settings without stray commas; the DSR nodes also show `step_mode`.

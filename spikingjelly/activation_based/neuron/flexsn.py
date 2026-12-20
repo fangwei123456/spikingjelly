@@ -671,7 +671,18 @@ class FlexSN(base.MemoryModule):
 
     @torch.compiler.disable
     def _select_implementation(self, device: torch.device, dtype: torch.dtype) -> None:
+        from ..._ops.triton_runtime import type_dict
+
         key = (device, dtype)
+        if dtype not in type_dict:
+            self._triton_capability[key] = False
+            logger.info(
+                "FlexSN selection device={} dtype={} implementation=hop "
+                "reason=no Triton dtype mapping",
+                device,
+                dtype,
+            )
+            return
         if key in self._triton_capability:
             if self._triton_capability[key]:
                 # Rebuild after deepcopy, pickling, `.to()` or another dtype.
