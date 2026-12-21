@@ -99,13 +99,9 @@ def _collect_conv_bn_matches(fx_model: fx.GraphModule, modules, patterns):
 
 class _EvalFusionTracer(fx.Tracer):
     def is_leaf_module(self, m: nn.Module, module_qualified_name: str) -> bool:
-        if isinstance(
-            m,
-            (
-                _TrainConvBnWrapper,
-                base.StepModule,
-            ),
-        ):
+        if type(m) is layer.StepModeContainer and not self.root.training:
+            return m.step_mode != "s"
+        if isinstance(m, (_TrainConvBnWrapper, base.StepModule)):
             return True
         return super().is_leaf_module(m, module_qualified_name)
 
@@ -158,7 +154,7 @@ class _TrainConvBnWrapper(nn.Module):
 
 
 def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
-    """
+    r"""
     **API Language** - :ref:`中文 <fuse_conv_bn_eval_modules-cn>` | :ref:`English <fuse_conv_bn_eval_modules-en>`
 
     ----
@@ -176,9 +172,17 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     :class:`spikingjelly.activation_based.layer.BatchNorm2d`,
     :class:`spikingjelly.activation_based.layer.BatchNorm3d`.
 
-    输入模型必须处于 ``eval()`` 模式; 返回值是融合后的 ``fx.GraphModule``.
-    追踪期间会临时挂载 ``net`` 中已注册记忆的隔离副本, 并在返回或抛出异常时恢复原对象,
-    因此本函数不会修改它们.
+    追踪会展开单步模式下的内置 ``StepModeContainer`` 子模块，保留多步容器和原子步进模块。
+    追踪使用已注册记忆的隔离副本，并在成功或抛出异常时恢复原对象。
+
+    :param net: 已处于 ``eval()`` 模式的输入模型。
+    :type net: torch.nn.Module
+    :return: 融合后的 FX 图模块。
+    :rtype: torch.fx.GraphModule
+    :raises ValueError: 模型处于训练模式，或匹配的 BatchNorm 未跟踪运行统计量、
+        缺少运行均值或方差。
+
+    ----
 
     .. _fuse_conv_bn_eval_modules-en:
 
@@ -189,16 +193,17 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     SpikingJelly activation-based ``layer.Conv*`` / ``layer.BatchNorm*`` wrappers
     are supported.
 
-    The input model must be in ``eval()`` mode. The returned value is a fused
-    ``fx.GraphModule``. Tracing runs on isolated copies of the registered
-    memories of ``net``, and the original objects are restored on return or when
-    tracing fails, so this function leaves them unchanged.
+    Tracing descends into built-in single-step ``StepModeContainer`` children
+    but leaves multi-step containers and atomic step modules intact. It uses
+    isolated copies of registered memories and restores the original objects
+    on success or failure.
 
-    :param net: EN: Evaluation-mode module to transform. Chinese: 待变换的评估模式模型, 必须已经调用 ``eval()``。
+    :param net: Input model already in ``eval()`` mode.
     :type net: torch.nn.Module
-    :return: EN: Fused FX graph module. Chinese: 融合后的 FX 图模块。
+    :return: Fused FX graph module.
     :rtype: torch.fx.GraphModule
-    :raises ValueError: EN: Raised when ``net`` is still in training mode, or when a matched BatchNorm module does not track running statistics or lacks valid running mean/variance. Chinese: 当 ``net`` 仍处于训练模式时, 或者匹配到的 BatchNorm 模块未跟踪运行统计量、缺少有效的运行均值/方差时抛出。
+    :raises ValueError: If the model is in training mode or a matched BatchNorm
+        does not track running statistics or lacks a running mean or variance.
     """
 
     if net.training:

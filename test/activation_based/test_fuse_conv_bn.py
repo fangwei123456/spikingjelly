@@ -142,6 +142,24 @@ def test_fuse_conv_bn_eval_modules_treats_step_modules_as_leaves():
     assert not any(isinstance(m, layer.BatchNorm2d) for m in fused.modules())
 
 
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_fusion_only_opens_single_step_containers(step_mode):
+    block = layer.StepModeContainer(
+        False, step_mode, nn.Conv2d(2, 2, 1), nn.BatchNorm2d(2)
+    )
+    model = nn.Sequential(block).eval()
+    x = torch.randn(1, 2, 4, 4)
+    if step_mode == "m":
+        x = x.unsqueeze(0)
+
+    fused = fuse_conv_bn_eval_modules(model)
+
+    has_bn = any(isinstance(m, nn.BatchNorm2d) for m in fused.modules())
+    assert has_bn == (step_mode == "m")
+    assert block.step_mode == step_mode and isinstance(block[1], nn.BatchNorm2d)
+    torch.testing.assert_close(fused(x), model(x))
+
+
 def test_fuse_conv_bn_eval_modules_matches_native_block():
     torch.manual_seed(0)
     model = _NativeStepBlock().eval()

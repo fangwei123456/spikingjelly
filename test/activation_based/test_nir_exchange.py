@@ -565,17 +565,24 @@ def test_fuse_bn_keeps_unfusable_batch_norm_unsupported():
         nir_exchange.export_to_nir(no_stats, torch.rand(1, 2, 8, 8), fuse_bn=True)
 
 
-def test_fuse_bn_matches_explicit_fusion_and_keeps_net(tmp_path: Path):
+@pytest.mark.parametrize("step_container", [False, True])
+def test_fuse_bn_matches_explicit_fusion_and_keeps_net(
+    tmp_path: Path, step_container: bool
+):
     torch.manual_seed(0)
+    conv = layer.Conv2d(2, 3, 3, padding=1, bias=False)
+    bn = layer.BatchNorm2d(3)
+    layers = [conv, bn]
+    if step_container:
+        layers = [layer.StepModeContainer(False, "s", conv, bn)]
     net = nn.Sequential(
-        layer.Conv2d(2, 3, 3, padding=1, bias=False),
-        layer.BatchNorm2d(3),
+        *layers,
         neuron.LIFNode(tau=2.0, v_reset=0.0),
         layer.Flatten(),
     ).eval()
     with torch.no_grad():
-        net[1].running_mean.normal_()
-        net[1].running_var.uniform_(0.5, 1.5)
+        bn.running_mean.normal_()
+        bn.running_var.uniform_(0.5, 1.5)
     x = torch.rand(1, 2, 8, 8) * 4.0
     path = tmp_path / "fused.nir"
 
@@ -584,7 +591,7 @@ def test_fuse_bn_matches_explicit_fusion_and_keeps_net(tmp_path: Path):
         fuse_conv_bn_eval_modules(copy.deepcopy(net)), x
     )
 
-    assert isinstance(net[1], layer.BatchNorm2d)
+    assert bn in net.modules()
     assert not net.training
     assert sorted(graph.nodes) == sorted(explicit.nodes)
     for name, node in graph.nodes.items():

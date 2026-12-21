@@ -94,7 +94,9 @@ optimization through model builders.
   children are normally not `StepModule`s. Networks, blocks and attention stay plain
   `nn.Module`s. Explicit scheduling containers and modules that own independent
   temporal state may be exceptions, and must document why. The rule does not restrict
-  user modules.
+  user modules. Evaluation Conv–BatchNorm fusion traces through built-in
+  `StepModeContainer` children in single-step mode, where they act as ordinary
+  sequences. Multi-step containers and atomic step layers remain leaves.
 
 - **DropConnect state.** With `invariant=True`, `DropConnectLinear` caches boolean
   connection masks until reset and applies them to the current parameters each

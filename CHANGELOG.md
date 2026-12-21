@@ -59,7 +59,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.functional
 
-- `fuse_conv_bn_eval_modules` traces on isolated copies of the registered memories and restores the original objects on success and failure.
+- `fuse_conv_bn_eval_modules` now folds Conv–BatchNorm pairs inside single-step `StepModeContainer` blocks and restores registered memories after tracing, even on failure.
 - `t_last_seq_to_ann_forward` and `TLastSeqToANNContainer` accept random modules such as `nn.Dropout` in training mode, drawing independent values at each time-step.
 
 #### spikingjelly.activation_based.layer
