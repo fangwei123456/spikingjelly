@@ -209,6 +209,55 @@ def test_mpbn_learnable_vth_soft_reset_subtracts_the_firing_threshold(
     assert torch.allclose(grad_v, expected_grad, atol=1e-6)
 
 
+@pytest.mark.parametrize("shape", [(4, 8, 4), (4, 8, 4, 3, 5)])
+def test_mpbn_folded_learnable_vth_soft_reset_subtracts_the_folded_threshold(shape):
+    torch.manual_seed(0)
+    width = shape[2]
+    kwargs = {"out_features": width} if len(shape) == 3 else {"out_channels": width}
+    node = MPBNLIFNode(
+        tau=2.0,
+        v_reset=None,
+        learnable_vth=True,
+        step_mode="m",
+        store_v_seq=True,
+        **kwargs,
+    )
+    with torch.no_grad():
+        node.a.copy_(torch.linspace(-0.4, 0.4, width))
+        node.vbn.running_mean.copy_(torch.linspace(-0.3, 0.3, width))
+        node.vbn.running_var.copy_(torch.linspace(0.5, 1.5, width))
+        node.vbn.weight.copy_(torch.linspace(0.8, 1.4, width))
+        node.vbn.bias.copy_(torch.linspace(-0.2, 0.2, width))
+    learned = torch.exp(node.a.detach()).clone()
+    node.eval()
+    node.re_parameterize_v_threshold()
+    functional.reset_net(node)
+    x = torch.randn(*shape) * 2 + 0.5
+
+    spikes = node(x)
+
+    feature_shape = (1, -1) if len(shape) == 3 else (1, -1, 1, 1)
+    threshold = (
+        (learned - node.beta) * torch.sqrt(node.sigma2 + node.eps) / node.gamma
+        + node.mu
+    ).view(feature_shape)
+    v = torch.zeros_like(x[0])
+    expected_spikes, expected_v_seq = [], []
+    for step_input in x:
+        charged = functional.lif_charge(
+            step_input, v, node.tau, node.decay_input, node.v_reset
+        )
+        spike = (charged - threshold >= 0).to(spikes.dtype)
+        v = charged - spike * threshold
+        expected_spikes.append(spike)
+        expected_v_seq.append(v)
+
+    assert torch.equal(spikes, torch.stack(expected_spikes))
+    torch.testing.assert_close(
+        node.v_seq, torch.stack(expected_v_seq), atol=1e-5, rtol=1e-5
+    )
+
+
 def test_folded_mpbn_multi_step_functional_forward_threads_local_statistics():
     node = MPBNLIFNode(
         tau=2.0,

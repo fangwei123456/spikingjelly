@@ -72,7 +72,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.neuron
 
-- `MPBNLIFNode` with `learnable_vth=True` and soft reset (`v_reset=None`) now subtracts the learned threshold `exp(a)` in training, eval and folded inference. Existing models change their forward pass and the gradient of `a`.
+- `MPBNLIFNode` with `learnable_vth=True` and soft reset (`v_reset=None`) now subtracts the learned firing threshold in training, eval and folded inference, which changes the forward pass and the gradient of `a` for existing models.
 - Folded `MPBNLIFNode` with `learnable_vth=True` and soft reset broadcasts the per-channel threshold correctly for convolutional inputs.
 - Fixed residual normalization for `MPBNLIFNode` with soft reset (`v_reset=None`) and a fixed threshold (`learnable_vth=False`) when using `re_parameterize_v_threshold(normalize_residual=True)`.
 - ILC neurons no longer modify their input sequence in place, and ILC and noisy neurons accept `v_reset=None` (soft reset) instead of failing at initialization.

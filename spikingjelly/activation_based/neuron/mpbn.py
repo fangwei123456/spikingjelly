@@ -459,7 +459,13 @@ class MPBNLIFNode(MPBNBaseNode):
             ] + beta[mask]
             v = v.masked_scatter(mask, normalized_residual)
 
-        reset_threshold = threshold if self.learnable_vth else self.v_threshold
+        reset_threshold = self.v_threshold
+        if self.learnable_vth or (
+            self.fold_bn
+            and not self.normalize_residual
+            and isinstance(self.v_threshold, torch.Tensor)
+        ):
+            reset_threshold = threshold
         if isinstance(reset_threshold, torch.Tensor):
             reset_threshold = reset_threshold.view(feature_shape)
         v = functional.voltage_reset(
