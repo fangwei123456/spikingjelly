@@ -173,7 +173,8 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     :class:`spikingjelly.activation_based.layer.BatchNorm3d`.
 
     追踪会展开单步模式下的内置 ``StepModeContainer`` 子模块，保留多步容器和原子步进模块。
-    追踪使用已注册记忆的隔离副本，并在成功或抛出异常时恢复原对象。
+    追踪使用已注册记忆的隔离副本。无论成功还是失败，均恢复原对象，
+    并移除 FX 在输入模型上新增的张量常量。
 
     :param net: 已处于 ``eval()`` 模式的输入模型。
     :type net: torch.nn.Module
@@ -195,8 +196,9 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
 
     Tracing descends into built-in single-step ``StepModeContainer`` children
     but leaves multi-step containers and atomic step modules intact. It uses
-    isolated copies of registered memories and restores the original objects
-    on success or failure.
+    isolated copies of registered memories. On success or failure it restores
+    the original objects and removes tensor constants added by FX to the input
+    model.
 
     :param net: Input model already in ``eval()`` mode.
     :type net: torch.nn.Module
@@ -211,8 +213,19 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
 
     with base._temporary_memories(net):
         tracer = _EvalFusionTracer()
-        graph = tracer.trace(net)
-        fx_model = fx.GraphModule(tracer.root, graph)
+        original_attrs = set(vars(net))
+        try:
+            graph = tracer.trace(net)
+            fx_model = fx.GraphModule(tracer.root, graph)
+        finally:
+            # FX leaves constants on the root even after GraphModule has bound them.
+            for tensor, name in getattr(tracer, "tensor_attrs", {}).items():
+                if (
+                    isinstance(tensor, Tensor)
+                    and name not in original_attrs
+                    and vars(net).get(name) is tensor
+                ):
+                    delattr(net, name)
     modules = dict(fx_model.named_modules())
 
     matches = _collect_conv_bn_matches(fx_model, modules, _CONV_BN_PATTERNS)

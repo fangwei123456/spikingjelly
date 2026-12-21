@@ -270,13 +270,32 @@ def test_fusion_detaches_memory_constants(mode):
     net = Offset().eval()
     original = torch.ones(2, requires_grad=True)
     net.register_memory("offset", original)
+    net._tensor_constant0 = original
+    before = set(vars(net))
     with mode():
         fused = fuse_conv_bn_eval_modules(net)
+    assert set(vars(net)) == before
+    assert net._tensor_constant0 is original
     result = copy.deepcopy(fused)(torch.ones(2))
     assert not result.requires_grad
     torch.testing.assert_close(result, torch.full((2,), 3.0))
     assert net.offset is original
     torch.testing.assert_close(original, torch.ones(2))
+
+
+def test_failed_fusion_removes_only_fx_tensor_constants():
+    class FailingNet(base.MemoryModule):
+        def forward(self, x):
+            self._tensor_constant_user = torch.ones(2)
+            x = x + self.offset
+            raise RuntimeError("after capture")
+
+    net = FailingNet().eval()
+    net.register_memory("offset", torch.ones(2))
+    before = set(vars(net))
+    with pytest.raises(RuntimeError, match="after capture"):
+        fuse_conv_bn_eval_modules(net)
+    assert vars(net).keys() - before == {"_tensor_constant_user"}
 
 
 def test_pack_conv_bn_train_modules_matches_step_block():
