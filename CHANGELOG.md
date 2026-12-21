@@ -33,7 +33,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.nir_exchange
 
-- `export_to_nir` documents and reports how to export a BatchNorm that directly follows a Conv1d or Conv2d: call `net.eval()` and export `fuse_conv_bn_eval_modules(net)`. Other BatchNorm placements stay unsupported, and fusing does not lift other export restrictions.
+- `export_to_nir` accepts `fuse_bn=False`; with `fuse_bn=True` and an `eval()` model it fuses each BatchNorm that directly follows a Conv1d or Conv2d before export. Other BatchNorm placements and other export restrictions stay unsupported.
 
 ### Fixes
 

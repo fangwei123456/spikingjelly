@@ -15,6 +15,7 @@ from torch.nn.modules.batchnorm import _BatchNorm
 from torch.utils._pytree import tree_map
 
 from .. import base, layer, neuron
+from ..functional.conv_bn_fusion import fuse_conv_bn_eval_modules
 from ...logger import logger
 
 try:
@@ -43,9 +44,12 @@ class _ExportTracer(NIRTorchTracer):
     after a successful trace so that model and container errors propagate.
     """
 
-    def __init__(self, module_types: tuple[type[nn.Module], ...]):
+    def __init__(
+        self, module_types: tuple[type[nn.Module], ...], fuse_bn: bool = False
+    ):
         super().__init__(module_types)
         self.module_types = module_types
+        self.fuse_bn = fuse_bn
         self.unsupported: dict[str, nn.Module] = {}
 
     def trace(self, root: nn.Module, *args: Any, **kwargs: Any) -> fx.Graph:
@@ -57,7 +61,7 @@ class _ExportTracer(NIRTorchTracer):
             and (self.is_leaf_module(root, "") or isinstance(root, base.StepModule))
         ):
             wrapper = nn.Sequential(OrderedDict([(type(root).__name__, root)]))
-            _ExportTracer(self.module_types).trace(wrapper)
+            _ExportTracer(self.module_types, self.fuse_bn).trace(wrapper)
         graph = super().trace(root, *args, **kwargs)
         if self.unsupported:
             self._raise_unsupported(None)
@@ -108,14 +112,13 @@ class _ExportTracer(NIRTorchTracer):
             for name, module in self.unsupported.items()
         )
         message = f"NIR exchange does not support these modules: {modules}."
-        if any(isinstance(module, _BatchNorm) for module in self.unsupported.values()):
+        if not self.fuse_bn and any(
+            isinstance(module, _BatchNorm) for module in self.unsupported.values()
+        ):
             message += (
-                " For a BatchNorm that directly follows a Conv1d or Conv2d, call "
-                "net.eval() and export fuse_conv_bn_eval_modules(net) from "
-                "spikingjelly.activation_based.functional.conv_bn_fusion; the "
-                "BatchNorm must track running statistics, and fusing does not lift "
-                "other restrictions such as grouped convolutions or Conv3d. Other "
-                "BatchNorm placements, such as after a Linear, stay unsupported."
+                " Pass fuse_bn=True with an eval() model to fuse a BatchNorm that "
+                "directly follows a Conv1d or Conv2d; other BatchNorm placements "
+                "and other export restrictions stay unsupported."
             )
         raise NotImplementedError(message) from cause
 
@@ -126,9 +129,11 @@ class _ModuleMapper:
         net: nn.Module,
         example_input: torch.Tensor,
         dt: float = 1e-4,
+        fuse_bn: bool = False,
     ):
         self.dt = dt
         self.net = net
+        self.fuse_bn = fuse_bn
         self.module_io_shape = {}
         self.set_module_io_shape(example_input)
 
@@ -143,7 +148,7 @@ class _ModuleMapper:
             base.extract_memories(self.net),
         )
         try:
-            tracer = _ExportTracer(tuple(self.map_dict))
+            tracer = _ExportTracer(tuple(self.map_dict), self.fuse_bn)
             graph = tracer.trace(self.net)
             gm = fx.GraphModule(tracer.root, graph)
             with torch.no_grad():
@@ -343,6 +348,7 @@ def export_to_nir(
     example_input: torch.Tensor,
     save_path: Optional[Union[str, Path]] = None,
     dt: float = 1e-4,
+    fuse_bn: bool = False,
 ) -> nir.NIRGraph:
     r"""
     **API Language** - :ref:`中文 <export_to_nir-cn>` | :ref:`English <export_to_nir-en>`
@@ -361,14 +367,15 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
-    ``BatchNorm`` 不在支持范围内。当 ``BatchNorm`` 直接跟在卷积之后（``torch.nn`` 或
-    :mod:`spikingjelly.activation_based.layer` 的 ``Conv1d`` / ``Conv2d`` 与对应的
-    ``BatchNorm1d`` / ``BatchNorm2d``）时，可以先调用 ``net.eval()`` ，再用
+    ``BatchNorm`` 默认不在支持范围内。 ``fuse_bn=True`` 时，本函数要求 ``net`` 已经处于
+    ``eval()`` 模式，调用
     ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``
-    显式融合，并导出它返回的 ``fx.GraphModule`` 。该函数要求模型处于 ``eval()`` 模式、
-    ``BatchNorm`` 跟踪运行统计量，且不修改传入的模型；融合不会解除其它导出限制（例如分组卷积
-    或 ``Conv3d``）。 ``Linear`` 后接 ``BatchNorm`` 等其它组合仍不受支持；本函数不会自动融合
-    或修改 ``net`` 。报告的不支持层中包含 ``BatchNorm`` 时，错误信息会给出上述提示。
+    把紧跟在 ``Conv1d`` / ``Conv2d`` 之后的 ``BatchNorm1d`` / ``BatchNorm2d`` （ ``torch.nn`` 或
+    :mod:`spikingjelly.activation_based.layer` ）融合进卷积，再对返回的 ``fx.GraphModule``
+    做形状推导、诊断与追踪。 ``net`` 不会被修改，也不会被切换模式。 ``Linear`` 后接
+    ``BatchNorm`` 、不跟踪运行统计量的 ``BatchNorm`` 等无法融合的场景，以及分组卷积、 ``Conv3d``
+    等其它导出限制仍然生效。默认的 ``fuse_bn=False`` 行为不变；此时报告的不支持层中包含
+    ``BatchNorm`` ，错误信息会提示 ``fuse_bn=True`` 。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -385,10 +392,16 @@ def export_to_nir(
         与大多数兼容 NIR 的框架一致
     :type dt: float
 
+    :param fuse_bn: 是否在导出前融合紧跟在 ``Conv1d`` / ``Conv2d`` 之后的 ``BatchNorm`` 。
+        默认为 ``False`` ，即不做任何融合。设为 ``True`` 时， ``net`` 必须已经处于 ``eval()``
+        模式；本函数不会修改 ``net`` ，也不会切换其模式
+    :type fuse_bn: bool
+
     :return: 转换得到的 NIRGraph 对象
     :rtype: nir.NIRGraph
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
-    :raises ValueError: ``dt`` 非正，或 CUBALIF 衰减参数超出可转换范围
+    :raises ValueError: ``dt`` 非正，CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
+        ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
     :raises NotImplementedError: 模型使用 soft reset、grouped convolution 或 NIR 无法表示的层配置，
         或在上述诊断范围内调用了不支持的层，此时错误信息包含层的名称和类型
 
@@ -411,18 +424,19 @@ def export_to_nir(
     propagate unchanged. Unused modules do not prevent export; these diagnostics
     do not validate support for arbitrary FX operations.
 
-    ``BatchNorm`` is not supported. When a ``BatchNorm`` directly follows a
-    convolution (``Conv1d`` / ``Conv2d`` with the matching ``BatchNorm1d`` /
-    ``BatchNorm2d``, from ``torch.nn`` or :mod:`spikingjelly.activation_based.layer`),
-    call ``net.eval()`` first, fuse them explicitly with
-    ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``,
-    and export the ``fx.GraphModule`` it returns. That function requires an
-    ``eval()`` model whose ``BatchNorm`` tracks running statistics, and it leaves
-    the input model unchanged; fusing does not lift other export restrictions,
-    such as grouped convolutions or ``Conv3d``. Other combinations, such as
-    ``BatchNorm`` after a ``Linear``, stay unsupported; this function never fuses
-    or modifies ``net`` itself. The error message points to this workaround when
-    a reported unsupported layer is a ``BatchNorm``.
+    ``BatchNorm`` is not supported by default. With ``fuse_bn=True``, ``net`` must
+    already be in ``eval()`` mode, and
+    ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``
+    folds each ``BatchNorm1d`` / ``BatchNorm2d`` that directly follows a ``Conv1d``
+    / ``Conv2d`` (from ``torch.nn`` or :mod:`spikingjelly.activation_based.layer`)
+    into the convolution; shape inference, diagnostics, and tracing then run on the
+    returned ``fx.GraphModule``. ``net`` is neither modified nor switched between
+    modes. Combinations that cannot be fused, such as ``BatchNorm`` after a
+    ``Linear`` or a ``BatchNorm`` without running statistics, and other export
+    restrictions such as grouped convolutions or ``Conv3d``, still apply. The
+    default ``fuse_bn=False`` keeps the previous behaviour, and the error message
+    points to ``fuse_bn=True`` when a reported unsupported layer is a
+    ``BatchNorm``.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
@@ -442,12 +456,19 @@ def export_to_nir(
         consistent with other frameworks that support NIR
     :type dt: float
 
+    :param fuse_bn: whether to fuse each ``BatchNorm`` that directly follows a
+        ``Conv1d`` / ``Conv2d`` before export. Defaults to ``False``, which fuses
+        nothing. With ``True``, ``net`` must already be in ``eval()`` mode; this
+        function neither modifies ``net`` nor switches its mode
+    :type fuse_bn: bool
+
     :return: the converted NIRGraph object
     :rtype: nir.NIRGraph
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
-    :raises ValueError: If ``dt`` is not positive or CUBALIF decay parameters
-        cannot be represented
+    :raises ValueError: If ``dt`` is not positive, CUBALIF decay parameters cannot
+        be represented, or ``fuse_bn=True`` while ``net`` is still in training
+        mode or a matched ``BatchNorm`` does not track running statistics
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
         or another layer configuration that NIR cannot represent, or calls
         unsupported layers within the diagnostic scope above; the message
@@ -461,7 +482,10 @@ def export_to_nir(
     if dt <= 0:
         raise ValueError("dt must be positive.")
 
-    mapper = _ModuleMapper(net, example_input, dt=dt)
+    if fuse_bn:
+        net = fuse_conv_bn_eval_modules(net)
+
+    mapper = _ModuleMapper(net, example_input, dt=dt, fuse_bn=fuse_bn)
 
     graph = nirtorch.torch_to_nir(net, mapper.map_dict, type_check=True)
 

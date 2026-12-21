@@ -448,7 +448,7 @@ def test_rejects_invalid_lif_time_constants(tau: float, r: float, match: str):
         nir_exchange.import_from_nir(graph)
 
 
-def test_batch_norm_error_points_to_eval_fusion():
+def test_batch_norm_error_points_to_fuse_bn():
     net = nn.Sequential(
         layer.Conv2d(2, 2, 3, padding=1, bias=False),
         layer.BatchNorm2d(2),
@@ -456,14 +456,71 @@ def test_batch_norm_error_points_to_eval_fusion():
     ).eval()
     x = torch.rand(1, 2, 8, 8)
 
-    with pytest.raises(NotImplementedError, match="fuse_conv_bn_eval_modules"):
+    with pytest.raises(NotImplementedError, match="fuse_bn=True"):
         nir_exchange.export_to_nir(net, x)
     with pytest.raises(NotImplementedError) as error:
         nir_exchange.export_to_nir(nn.Sequential(nn.ReLU()).eval(), torch.rand(1, 2))
-    assert "fuse_conv_bn_eval_modules" not in str(error.value)
+    assert "fuse_bn" not in str(error.value)
 
-    graph = nir_exchange.export_to_nir(fuse_conv_bn_eval_modules(net), x)
-    assert sum(isinstance(node, nir.Conv2d) for node in graph.nodes.values()) == 1
+
+def test_fuse_bn_requires_an_eval_model():
+    net = nn.Sequential(
+        layer.Conv2d(2, 2, 3, padding=1, bias=False), layer.BatchNorm2d(2)
+    ).train()
+
+    with pytest.raises(ValueError, match="eval"):
+        nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
+    assert net.training
+
+
+def test_fuse_bn_keeps_unfusable_batch_norm_unsupported():
+    linear_bn = nn.Sequential(layer.Linear(4, 4), layer.BatchNorm1d(4)).eval()
+    with pytest.raises(NotImplementedError) as error:
+        nir_exchange.export_to_nir(linear_bn, torch.rand(1, 4), fuse_bn=True)
+    assert "fuse_bn" not in str(error.value)
+
+    no_stats = nn.Sequential(
+        nn.Conv2d(2, 2, 3, padding=1, bias=False),
+        nn.BatchNorm2d(2, track_running_stats=False),
+    ).eval()
+    with pytest.raises(ValueError, match="running stats"):
+        nir_exchange.export_to_nir(no_stats, torch.rand(1, 2, 8, 8), fuse_bn=True)
+
+
+def test_fuse_bn_matches_explicit_fusion_and_keeps_net(tmp_path: Path):
+    torch.manual_seed(0)
+    net = nn.Sequential(
+        layer.Conv2d(2, 3, 3, padding=1, bias=False),
+        layer.BatchNorm2d(3),
+        neuron.LIFNode(tau=2.0, v_reset=0.0),
+        layer.Flatten(),
+    ).eval()
+    with torch.no_grad():
+        net[1].running_mean.normal_()
+        net[1].running_var.uniform_(0.5, 1.5)
+    x = torch.rand(1, 2, 8, 8) * 4.0
+    path = tmp_path / "fused.nir"
+
+    graph = nir_exchange.export_to_nir(net, x, path, fuse_bn=True)
+    explicit = nir_exchange.export_to_nir(
+        fuse_conv_bn_eval_modules(copy.deepcopy(net)), x
+    )
+
+    assert isinstance(net[1], layer.BatchNorm2d)
+    assert not net.training
+    assert sorted(graph.nodes) == sorted(explicit.nodes)
+    for name, node in graph.nodes.items():
+        other = explicit.nodes[name]
+        assert type(node) is type(other)
+        if isinstance(node, nir.Conv2d):
+            assert np.array_equal(node.weight, other.weight)
+            assert np.array_equal(node.bias, other.bias)
+
+    functional.reset_net(net)
+    with torch.no_grad():
+        expected = net(x)
+    actual, _ = nir_exchange.import_from_nir(path, step_mode="s")(x)
+    torch.testing.assert_close(actual, expected)
 
 
 def test_rejects_invalid_public_arguments():
