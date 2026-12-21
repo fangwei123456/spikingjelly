@@ -227,13 +227,17 @@ def test_fuse_conv_bn_eval_modules_preserves_memories():
             raise RuntimeError("trace failed")
 
     net = CountingNet().eval()
+    held = net.trace_count
     fuse_conv_bn_eval_modules(net)
-    assert torch.equal(net.trace_count, torch.tensor(0))
+    assert net.trace_count is held
+    assert torch.equal(held, torch.tensor(0))
 
     failing = FailingNet().eval()
+    held_failing = failing.trace_count
     with pytest.raises(RuntimeError, match="trace failed"):
         fuse_conv_bn_eval_modules(failing)
-    assert torch.equal(failing.trace_count, torch.tensor(0))
+    assert failing.trace_count is held_failing
+    assert torch.equal(held_failing, torch.tensor(0))
 
 
 def test_pack_conv_bn_train_modules_matches_step_block():

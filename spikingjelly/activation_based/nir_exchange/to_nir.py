@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import operator
 from collections import OrderedDict
 from pathlib import Path
@@ -12,7 +11,6 @@ import torch.nn as nn
 from torch import fx
 from torch.fx.passes.shape_prop import ShapeProp
 from torch.nn.modules.batchnorm import _BatchNorm
-from torch.utils._pytree import tree_map
 
 from .. import base, layer, neuron
 from ..functional.conv_bn_fusion import fuse_conv_bn_eval_modules
@@ -138,23 +136,12 @@ class _ModuleMapper:
         self.set_module_io_shape(example_input)
 
     def set_module_io_shape(self, example_input: torch.Tensor):
-        # Memory slots can contain nested non-leaf tensors, which deepcopy rejects.
-        memories = tree_map(
-            lambda value: (
-                value.detach().clone()
-                if isinstance(value, torch.Tensor)
-                else copy.deepcopy(value)
-            ),
-            base.extract_memories(self.net),
-        )
-        try:
+        with base._isolated_memories(self.net):
             tracer = _ExportTracer(tuple(self.map_dict), self.fuse_bn)
             graph = tracer.trace(self.net)
             gm = fx.GraphModule(tracer.root, graph)
             with torch.no_grad():
                 ShapeProp(gm).propagate(example_input)
-        finally:
-            base.load_memories(self.net, memories)
 
         for node in gm.graph.nodes:
             if node.op != "call_module":
@@ -476,7 +463,8 @@ def export_to_nir(
 
     mapper = _ModuleMapper(net, example_input, dt=dt, fuse_bn=fuse_bn)
 
-    graph = nirtorch.torch_to_nir(net, mapper.map_dict, type_check=True)
+    with base._isolated_memories(net):
+        graph = nirtorch.torch_to_nir(net, mapper.map_dict, type_check=True)
 
     if save_path is not None:
         nir.write(save_path, graph)

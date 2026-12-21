@@ -39,7 +39,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.nir_exchange
 
-- `export_to_nir` accepts `fuse_bn=False`; with `fuse_bn=True` and an `eval()` model it fuses each BatchNorm that directly follows a Conv1d or Conv2d before export. Other BatchNorm placements and other export restrictions stay unsupported.
+- `export_to_nir` accepts `fuse_bn=False`; with `fuse_bn=True` and an `eval()` model it fuses each BatchNorm that directly follows a Conv1d or Conv2d before export. Other BatchNorm placements and other export restrictions stay unsupported. Tracing runs on isolated copies of registered memories and restores the original objects.
 
 ### Fixes
 
@@ -58,7 +58,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.functional
 
-- `fuse_conv_bn_eval_modules` restores the registered memories of the input model after tracing, including when tracing fails.
+- `fuse_conv_bn_eval_modules` traces on isolated copies of the registered memories and restores the original objects on success and failure.
 - `t_last_seq_to_ann_forward` and `TLastSeqToANNContainer` accept random modules such as `nn.Dropout` in training mode, drawing independent values at each time-step.
 
 #### spikingjelly.activation_based.layer

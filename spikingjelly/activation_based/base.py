@@ -1,5 +1,6 @@
 import copy
 from collections.abc import MutableSequence
+from contextlib import contextmanager
 from typing import Callable, Generator, Iterable, Iterator, Optional, Tuple
 
 import torch
@@ -1452,6 +1453,32 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     ]
     for (name, _), value in zip(named, prepared):
         _assign_memory_by_name(module, name, value)
+
+
+@contextmanager
+def _isolated_memories(module: nn.Module) -> Iterator[None]:
+    # Trace on isolated copies so in-place writes cannot reach the original
+    # tensors, then put the original objects back. Restoring writes ``_memories``
+    # directly because a failed trace must not be masked by a restore error.
+    originals = [
+        (owner, name, value)
+        for owner in module.modules()
+        if isinstance(owner, MemoryModule)
+        for name, value in owner._memories.items()
+    ]
+    for owner, name, value in originals:
+        if isinstance(value, TensorQueue):
+            working = TensorQueue([item.detach().clone() for item in value])
+        elif isinstance(value, torch.Tensor):
+            working = value.detach().clone()
+        else:
+            continue
+        setattr(owner, name, working)
+    try:
+        yield
+    finally:
+        for owner, name, value in originals:
+            owner._memories[name] = value
 
 
 def to_functional_forward(

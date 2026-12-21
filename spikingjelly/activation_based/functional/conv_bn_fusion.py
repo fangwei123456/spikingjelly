@@ -1,11 +1,9 @@
-import copy
 from contextlib import contextmanager
 
 import torch
 import torch.nn as nn
 from torch import Tensor, fx
 from torch.nn.utils.fusion import fuse_conv_bn_eval
-from torch.utils._pytree import tree_map
 
 from .. import base, layer
 from spikingjelly.logger import logger
@@ -179,7 +177,8 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     :class:`spikingjelly.activation_based.layer.BatchNorm3d`.
 
     输入模型必须处于 ``eval()`` 模式; 返回值是融合后的 ``fx.GraphModule``.
-    追踪前后会保存并恢复 ``net`` 中已注册的记忆, 因此本函数不会修改它们, 追踪失败时同样恢复.
+    追踪期间会临时挂载 ``net`` 中已注册记忆的隔离副本, 并在返回或抛出异常时恢复原对象,
+    因此本函数不会修改它们.
 
     .. _fuse_conv_bn_eval_modules-en:
 
@@ -191,9 +190,9 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     are supported.
 
     The input model must be in ``eval()`` mode. The returned value is a fused
-    ``fx.GraphModule``. Registered memories of ``net`` are saved before tracing and
-    restored afterwards, including when tracing fails, so this function leaves them
-    unchanged.
+    ``fx.GraphModule``. Tracing runs on isolated copies of the registered
+    memories of ``net``, and the original objects are restored on return or when
+    tracing fails, so this function leaves them unchanged.
 
     :param net: EN: Evaluation-mode module to transform. Chinese: 待变换的评估模式模型, 必须已经调用 ``eval()``。
     :type net: torch.nn.Module
@@ -205,21 +204,10 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     if net.training:
         raise ValueError("fuse_conv_bn_eval_modules only supports eval() models.")
 
-    # Memory slots can contain nested non-leaf tensors, which deepcopy rejects.
-    memories = tree_map(
-        lambda value: (
-            value.detach().clone()
-            if isinstance(value, torch.Tensor)
-            else copy.deepcopy(value)
-        ),
-        base.extract_memories(net),
-    )
-    try:
+    with base._isolated_memories(net):
         tracer = _EvalFusionTracer()
         graph = tracer.trace(net)
         fx_model = fx.GraphModule(tracer.root, graph)
-    finally:
-        base.load_memories(net, memories)
     modules = dict(fx_model.named_modules())
 
     matches = _collect_conv_bn_matches(fx_model, modules, _CONV_BN_PATTERNS)

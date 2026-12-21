@@ -172,12 +172,14 @@ def test_export_restores_memories_when_tracing_fails(nested: bool, fuse_bn: bool
             raise RuntimeError("trace failed")
 
     net = FailingNet()
+    held = net.trace_count
     model = nn.Sequential(nn.ReLU(), net) if nested else net
     if fuse_bn:
         model.eval()
     with pytest.raises(RuntimeError, match="trace failed"):
         nir_exchange.export_to_nir(model, torch.rand(1, 2), fuse_bn=fuse_bn)
-    assert torch.equal(net.trace_count, torch.tensor(0))
+    assert net.trace_count is held
+    assert torch.equal(held, torch.tensor(0))
 
 
 def test_fuse_bn_preserves_memories_traced_by_fusion():
@@ -193,8 +195,64 @@ def test_fuse_bn_preserves_memories_traced_by_fusion():
             return self.bn(self.conv(x))
 
     net = CountingNet().eval()
+    held = net.trace_count
     nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
-    assert torch.equal(net.trace_count, torch.tensor(0))
+    assert net.trace_count is held
+    assert torch.equal(held, torch.tensor(0))
+
+
+@pytest.mark.parametrize("fuse_bn", [False, True])
+def test_export_keeps_memory_objects_and_queues(fuse_bn: bool):
+    class Net(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("count", torch.tensor(0))
+            self.register_memory("queue", base.TensorQueue([torch.zeros(2)]))
+            self.conv = layer.Conv2d(2, 2, 3, padding=1, bias=False)
+            self.node = neuron.LIFNode(tau=2.0, v_reset=0.0)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            self.count.add_(1)
+            self.queue[0].add_(1)
+            self.queue.append(torch.ones(2))
+            return self.node(self.conv(x))
+
+    net = Net().eval()
+    held_count = net.count
+    held_queue = net.queue
+    held_item = held_queue[0]
+
+    nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=fuse_bn)
+
+    assert net.count is held_count
+    assert torch.equal(held_count, torch.tensor(0))
+    assert net.queue is held_queue
+    assert len(held_queue) == 1
+    assert held_queue[0] is held_item
+    assert torch.equal(held_item, torch.zeros(2))
+
+
+def test_fuse_bn_keeps_non_leaf_memory_graph():
+    leaf = torch.zeros(2, requires_grad=True)
+    state = leaf * 2
+
+    class Net(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("state", torch.zeros(2))
+            self.state = state
+            self.conv = layer.Conv2d(2, 2, 3, padding=1, bias=False)
+            self.bn = layer.BatchNorm2d(2)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.bn(self.conv(x))
+
+    net = Net().eval()
+    nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
+
+    assert net.state is state
+    net.state.sum().backward()
+    assert torch.equal(leaf.grad, torch.full((2,), 2.0))
 
 
 def test_exports_linear_subclass_with_mapped_child():
