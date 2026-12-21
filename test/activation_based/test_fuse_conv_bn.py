@@ -240,6 +240,27 @@ def test_fuse_conv_bn_eval_modules_preserves_memories():
     assert torch.equal(held_failing, torch.tensor(0))
 
 
+@pytest.mark.parametrize(
+    "mode", [torch.enable_grad, torch.no_grad, torch.inference_mode]
+)
+def test_fusion_detaches_memory_constants(mode):
+    class Offset(base.MemoryModule):
+        def forward(self, x):
+            self.offset.add_(1)
+            return x + self.offset
+
+    net = Offset().eval()
+    original = torch.ones(2, requires_grad=True)
+    net.register_memory("offset", original)
+    with mode():
+        fused = fuse_conv_bn_eval_modules(net)
+    result = copy.deepcopy(fused)(torch.ones(2))
+    assert not result.requires_grad
+    torch.testing.assert_close(result, torch.full((2,), 3.0))
+    assert net.offset is original
+    torch.testing.assert_close(original, torch.ones(2))
+
+
 def test_pack_conv_bn_train_modules_matches_step_block():
     torch.manual_seed(0)
     model = _StepBlock().train()

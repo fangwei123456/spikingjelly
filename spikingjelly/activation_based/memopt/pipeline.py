@@ -1,4 +1,3 @@
-import copy
 import math
 from collections.abc import Callable, Sequence
 from typing import Literal, Optional
@@ -28,14 +27,6 @@ __all__ = ["optimize_memory"]
 _BUDGET_RATIOS = {"speed": 0.5, "balanced": 0.75, "memory": 1.0}
 
 
-def _clone_value(value):
-    return (
-        value.detach().clone().requires_grad_(value.requires_grad)
-        if isinstance(value, torch.Tensor)
-        else copy.deepcopy(value)
-    )
-
-
 def _capture_runtime(model: nn.Module):
     return {
         "cpu_rng": torch.get_rng_state(),
@@ -48,11 +39,6 @@ def _capture_runtime(model: nn.Module):
             (module, module._buffers.copy())
             for module in model.modules()
             if module._buffers
-        ],
-        "memories": [
-            (module, module._memories.copy())
-            for module in model.modules()
-            if isinstance(module, base.MemoryModule)
         ],
         "grads": [
             None if parameter.grad is None else parameter.grad.detach().clone()
@@ -68,8 +54,6 @@ def _restore_runtime(model: nn.Module, state) -> None:
     # Even a same-value copy_ invalidates buffers saved for backward.
     for module, buffers in state["buffers"]:
         module._buffers.update(buffers)
-    for module, memories in state["memories"]:
-        module._memories.update(memories)
     for parameter, grad in zip(model.parameters(), state["grads"]):
         parameter.grad = None if grad is None else grad.detach().clone()
 
@@ -155,9 +139,6 @@ def _execute_example(
     # Probe on copies so in-place writes and backward cannot affect live history.
     buffer_copies = {}
     for module in model.modules():
-        if isinstance(module, base.MemoryModule):
-            for name, value in module.named_memories():
-                setattr(module, name, _clone_value(value))
         for name, buffer in module._buffers.items():
             if buffer is None:
                 continue
@@ -169,9 +150,10 @@ def _execute_example(
     if backward:
         for parameter in model.parameters():
             parameter.grad = None
-    outputs = example_forward(model)
-    if backward:
-        _backward_outputs(outputs)
+    with base._temporary_memories(model, preserve_grad=True):
+        outputs = example_forward(model)
+        if backward:
+            _backward_outputs(outputs)
 
 
 def _measure_peak(
@@ -547,7 +529,8 @@ def optimize_memory(
     解包。``level=0`` 不修改模型。level 大于 0 时执行一次代表性前向；空间或时间
     搜索还会执行前向和反向并测量 CUDA 峰值显存。自动时间切分固定使用第 0 维。
     多进程调用时，``process_group`` 内的 rank 必须执行相同的模型结构和调用序列。
-    每次探测使用已注册状态和缓冲区的副本。共享同一缓冲区的名称共用一个副本。
+    每次探测分别复制已注册状态和缓冲区。状态及队列中指向同一张量的引用共用一个副本，
+    共享同一缓冲区的名称也共用一个副本。
     正常返回或抛出异常时均恢复原张量及其计算图。
 
     自定义检查点结构应直接组合 :func:`checkpoint` 和 :func:`checkpoint_module`。
@@ -589,8 +572,9 @@ def optimize_memory(
     peak CUDA memory. Automatic temporal splitting always uses dimension 0. With
     multiple processes, every rank in ``process_group`` must execute the same model
     structure and call sequence.
-    Each probe uses copies of registered memories and buffers. Names bound to
-    the same buffer share one copy. The original tensors and their autograd
+    Each probe copies registered memories and buffers separately. Repeated
+    references to a tensor across memories and queue entries share one copy,
+    as do names bound to the same buffer. The original tensors and their autograd
     history are restored on both success and failure.
 
     Compose :func:`checkpoint` and :func:`checkpoint_module` for custom checkpoint

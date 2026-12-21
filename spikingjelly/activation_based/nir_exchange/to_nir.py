@@ -136,7 +136,7 @@ class _ModuleMapper:
         self.set_module_io_shape(example_input)
 
     def set_module_io_shape(self, example_input: torch.Tensor):
-        with base._isolated_memories(self.net):
+        with base._temporary_memories(self.net):
             tracer = _ExportTracer(tuple(self.map_dict), self.fuse_bn)
             graph = tracer.trace(self.net)
             gm = fx.GraphModule(tracer.root, graph)
@@ -463,7 +463,7 @@ def export_to_nir(
 
     mapper = _ModuleMapper(net, example_input, dt=dt, fuse_bn=fuse_bn)
 
-    with base._isolated_memories(net):
+    with base._temporary_memories(net):
         graph = nirtorch.torch_to_nir(net, mapper.map_dict, type_check=True)
 
     if save_path is not None:

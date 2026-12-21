@@ -204,7 +204,7 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     if net.training:
         raise ValueError("fuse_conv_bn_eval_modules only supports eval() models.")
 
-    with base._isolated_memories(net):
+    with base._temporary_memories(net):
         tracer = _EvalFusionTracer()
         graph = tracer.trace(net)
         fx_model = fx.GraphModule(tracer.root, graph)

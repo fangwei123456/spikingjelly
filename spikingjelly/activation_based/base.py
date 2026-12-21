@@ -1,7 +1,7 @@
 import copy
 from collections.abc import MutableSequence
 from contextlib import contextmanager
-from typing import Callable, Generator, Iterable, Iterator, Optional, Tuple
+from typing import Callable, Generator, Iterable, Iterator, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
@@ -1455,30 +1455,62 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
         _assign_memory_by_name(module, name, value)
 
 
-@contextmanager
-def _isolated_memories(module: nn.Module) -> Iterator[None]:
-    # Trace on isolated copies so in-place writes cannot reach the original
-    # tensors, then put the original objects back. Restoring writes ``_memories``
-    # directly because a failed trace must not be masked by a restore error.
-    originals = [
-        (owner, name, value)
-        for owner in module.modules()
-        if isinstance(owner, MemoryModule)
-        for name, value in owner._memories.items()
+def _clone_memories(values: list, preserve_grad: bool) -> list:
+    copies = {}
+    keep_grad = (
+        preserve_grad
+        and torch.is_grad_enabled()
+        and not torch.is_inference_mode_enabled()
+    )
+
+    def clone(value):
+        if not isinstance(value, torch.Tensor):
+            return value
+        key = id(value)
+        if key not in copies:
+            detached = value.detach()
+            if keep_grad and value.requires_grad:
+                # Clone last so the probe can update a differentiable copy in place.
+                detached.requires_grad_(True)
+            copies[key] = detached.clone()
+        return copies[key]
+
+    return [
+        [clone(item) for item in value] if isinstance(value, list) else clone(value)
+        for value in values
     ]
-    for owner, name, value in originals:
-        if isinstance(value, TensorQueue):
-            working = TensorQueue([item.detach().clone() for item in value])
-        elif isinstance(value, torch.Tensor):
-            working = value.detach().clone()
-        else:
-            continue
-        setattr(owner, name, working)
+
+
+@contextmanager
+def _temporary_memories(
+    module: nn.Module,
+    memory_list: Optional[Sequence[object]] = None,
+    *,
+    preserve_grad: bool = False,
+) -> Iterator[None]:
+    """Bind explicit states by reference, or probe on copies of the current states."""
+    if memory_list is not None and preserve_grad:
+        raise ValueError("preserve_grad applies only to copies of current memories.")
+
+    originals = [
+        (owner, owner._memories)
+        for owner in module.modules()
+        if isinstance(owner, MemoryModule) and owner._memories
+    ]
     try:
+        for owner, memories in originals:
+            owner.__dict__["_memories"] = memories.copy()
+        if memory_list is not None:
+            load_memories(module, list(memory_list))
+        elif originals:
+            load_memories(
+                module, _clone_memories(extract_memories(module), preserve_grad)
+            )
         yield
     finally:
-        for owner, name, value in originals:
-            owner._memories[name] = value
+        # Loading the original values would rebuild queues instead of restoring them.
+        for owner, memories in originals:
+            owner.__dict__["_memories"] = memories
 
 
 def to_functional_forward(
@@ -1510,7 +1542,8 @@ def to_functional_forward(
     .. note::
 
         转换优先直接使用 MemoryModule 的 functional 实现，并使用同一方式组合
-        扁平的 ``nn.Sequential``。其他模块通过既有 memory 接口临时换入显式状态。
+        扁平的 ``nn.Sequential``。其他模块临时换入显式状态，调用结束或抛出异常时
+        恢复模块原有的状态对象，包括队列。
 
     .. warning::
 
@@ -1556,7 +1589,8 @@ def to_functional_forward(
 
         Conversion first uses a MemoryModule functional implementation directly and
         composes flat ``nn.Sequential`` modules in the same way. Other modules
-        temporarily load explicit states through the existing memory interface.
+        temporarily load explicit states and restore the module's original state
+        objects, including queues, on success or failure.
 
     .. warning::
 
@@ -1708,17 +1742,13 @@ def to_functional_forward(
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         check_state_count(states)
-        original_states = extract_memories(module)
-        load_memories(module, list(states))
-        try:
+        with _temporary_memories(module, states):
             outputs = forward_fn(*inputs, **kwargs)
             if isinstance(outputs, (tuple, list)):
                 outputs = tuple(outputs)
             else:
                 outputs = (outputs,)
             updated_states = tuple(extract_memories(module))
-        finally:
-            load_memories(module, original_states)
         return outputs, updated_states
 
     return fallback_forward

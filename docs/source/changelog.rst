@@ -61,12 +61,13 @@ spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``Delay``, ``MaskedPSN`` and ``SlidingPSN`` queues now follow module device and dtype conversions and stay independent across DataParallel replicas.
+- ``to_functional_forward`` and checkpoint recomputation preserve the original queue objects when restoring module state.
 - ``MemoryModule.detach()`` detaches tensors and ``TensorQueue`` histories out of place, truncating backpropagation without changing caller-owned tensors or views.
 
 spikingjelly.activation_based.memopt
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``optimize_memory`` probes isolate shared buffers, restore lazy tensor states and preserve gradients through tensor and queue histories, even when the example forward raises.
+- ``optimize_memory`` probes preserve shared memory tensors and shared buffers, restore lazy states and protect gradient history even when the example forward raises.
 
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -124,18 +124,14 @@ def _run_functional(
         outputs, updated_states = functional_forward(args, states, **kwargs)
         return outputs, updated_states, ()
 
-    original_states = base.extract_memories(module)
-    base.load_memories(module, list(states))
-    working_buffers = {
-        name: value.clone() for name, value in zip(buffer_names, buffers)
-    }
-    try:
+    with base._temporary_memories(module, states):
+        working_buffers = {
+            name: value.clone() for name, value in zip(buffer_names, buffers)
+        }
         outputs = torch.func.functional_call(
             module, (dict(module.named_parameters()), working_buffers), args, kwargs
         )
         updated_states = tuple(base.extract_memories(module))
-    finally:
-        base.load_memories(module, original_states)
     if not isinstance(outputs, (tuple, list)):
         outputs = (outputs,)
     return tuple(outputs), updated_states, tuple(working_buffers.values())
@@ -303,7 +299,8 @@ def checkpoint_module(
 
     返回保留参数名称、参数对象和 ``state_dict`` 键的 checkpoint wrapper。包含
     :class:`~spikingjelly.activation_based.base.MemoryModule` 的模块使用显式状态重算；
-    神经元状态和 buffer 只提交一次；可求导 buffer 的快照保留与原 buffer 的梯度连接。
+    神经元状态和 buffer 只提交一次，重算不会替换已提交的队列对象。
+    可求导 buffer 的快照保留与原 buffer 的梯度连接。
     非叶 buffer 通过重新绑定提交，并保留模块内共享别名，不原地修改反向所需的源张量；
     叶 buffer 保持原对象并原地提交。
     ``chunks > 1`` 时，``chunked_args`` 指定的
@@ -336,8 +333,9 @@ def checkpoint_module(
     Return a checkpoint wrapper that preserves parameter names, parameter objects,
     and ``state_dict`` keys. Modules containing
     :class:`~spikingjelly.activation_based.base.MemoryModule` use explicit state
-    during recomputation; neuron state and buffers are committed once. Snapshots
-    preserve gradient connections to buffers that require gradients. Non-leaf
+    during recomputation. Neuron state and buffers are committed once, and
+    recomputation preserves the committed queue objects. Snapshots preserve
+    gradient connections to buffers that require gradients. Non-leaf
     buffer commits update shared module bindings together
     without modifying source tensors needed for backward. Leaf buffers retain
     their objects and are committed in-place. When ``chunks > 1``, tensors

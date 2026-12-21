@@ -157,6 +157,30 @@ def test_probe_preserves_mode_rng_buffers_memories_and_grads(fail):
     torch.testing.assert_close(source.grad, expected_grad)
 
 
+def test_backward_probe_isolates_shared_differentiable_memories():
+    model = base.MemoryModule()
+    model.delay = layer.Delay(1)
+    model.register_memory("state", None)
+    source = torch.ones(2, requires_grad=True)
+    model.state = history = source * 2
+    model.delay.queue.append(history)
+    queue = model.delay.queue
+
+    def example(current):
+        assert current.state is current.delay.queue[0]
+        current.state.add_(1)
+        return current.state.square()
+
+    pipeline._execute_example(model, example, backward=True)
+
+    assert model.state is history
+    assert model.delay.queue is queue and queue[0] is history
+    assert source.grad is None
+    torch.testing.assert_close(history, torch.full_like(source, 2.0))
+    history.sum().backward()
+    torch.testing.assert_close(source.grad, torch.full_like(source, 2.0))
+
+
 def test_training_probes_isolate_shared_batch_norm_buffers():
     bn = nn.BatchNorm1d(2)
     model = nn.Sequential(bn)

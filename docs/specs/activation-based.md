@@ -59,6 +59,14 @@ optimization through model builders.
   Loading state and replicating a module copy the queue container without
   severing gradients. Deep copies use independent leaf tensors, preserving
   `requires_grad` and repeated references.
+- **Temporary memories.** For a fixed set of registrations, `base._temporary_memories`
+  uses `load_memories` to bind explicit states without cloning their tensors. Callers
+  must not modify those tensors in place. Without explicit states, it clones tensors
+  from `extract_memories` independently of their autograd history. Repeated references
+  to one tensor share a copy, but distinct views need not share storage. Fusion and
+  NIR tracing use detached copies. Each scope restores the original memory dictionaries
+  on exit, including setup or execution failures, so nested calls preserve queue
+  identity. This does not isolate writes through external aliases or other attributes.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple
