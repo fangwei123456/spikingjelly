@@ -110,11 +110,13 @@ SSA 接收形状为 ``[T, B, N, C]`` 的序列，其中 T 是时间步数，B �
     functional.set_step_mode(net, 'm')
     x_seq = torch.rand([4, 2, 3, 32, 32])
     with torch.no_grad():
-        y_seq = net(x_seq)
-    print(f'y_seq.shape={y_seq.shape}')
+        logits = net(x_seq)
+    print(logits.shape)
     functional.reset_net(net)
 
-输出为 ``y_seq.shape=torch.Size([4, 2, 10])``，即每个时间步、每张图像各有一个类别得分向量。分类时用 ``y_seq.mean(0)`` 沿时间维取平均，处理下一批独立图像前重置神经元状态。
+输出为 ``torch.Size([2, 10])``。Spikformer 对分类头在四个时间步的输出取平均，
+每张图像得到一个类别得分向量，可以直接用于计算交叉熵。请移除旧代码中模型调用后的
+``.mean(0)``，否则会把不同图像的得分平均。处理下一批独立图像前重置神经元状态。
 
 ``spikformer_ti`` 是微型配置。``spikformer_s`` 和 ``spikformer_cifar10`` 分别提供小型 ImageNet 和 CIFAR-10 模型配置。训练默认参数由相应的训练配置类提供。
 

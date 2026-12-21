@@ -297,7 +297,7 @@ assert nodes and all(type(node) is neuron.IFNode for node in nodes)
 assert all(node.v_threshold == 0.7 for node in nodes)
 assert all(isinstance(node.surrogate_function, surrogate.Rect) for node in nodes)
 assert all(node.surrogate_function.alpha == 1.5 for node in nodes)
-assert logits.shape == (1, 1, 2) and torch.isfinite(logits).all()
+assert logits.shape == (1, 2) and torch.isfinite(logits).all()
 torch.testing.assert_close(
     logits.cpu(), torch.load(reference_path, weights_only=True), rtol=0, atol=0
 )
@@ -1052,7 +1052,7 @@ try:
                 expected = []
                 for chunk in value.chunk(2):
                     functional.reset_net(canonical)
-                    expected.append(canonical(chunk.unsqueeze(0).expand(2, -1, -1, -1, -1)).mean(0))
+                    expected.append(canonical(chunk))
                 torch.testing.assert_close(
                     actual, torch.cat(expected), rtol=1e-4, atol=1e-5,
                 )
@@ -1540,7 +1540,10 @@ def test_vision_async_checkpoint_does_not_collect_interrupts(monkeypatch):
 
 
 def test_spikformer_pipeline_keeps_every_transformer_block():
-    model = spikformer_s(img_size_h=32, img_size_w=32)
+    torch.manual_seed(860)
+    model = spikformer_s(
+        T=2, img_size_h=32, img_size_w=32, num_classes=7, v_threshold=0.1
+    ).eval()
 
     stages = [_pipeline_stage(model, rank, 4) for rank in range(4)]
     block_counts = [
@@ -1549,6 +1552,18 @@ def test_spikformer_pipeline_keeps_every_transformer_block():
     ]
 
     assert block_counts == [0, 2, 2, 2]
+
+    pipeline = nn.Sequential(*stages)
+    sequence = torch.randn(2, 3, 3, 32, 32)
+    with torch.no_grad():
+        expected = model(sequence)
+        outputs = []
+        for chunk in sequence.chunk(2, dim=1):
+            functional.reset_net(model)
+            outputs.append(pipeline(chunk))
+    per_step = torch.cat(outputs, dim=1)
+    assert per_step.shape == (2, 3, 7)
+    torch.testing.assert_close(execution._classification_logits(per_step), expected)
 
 
 def test_four_block_spikformer_rejects_pipeline_size_four():
