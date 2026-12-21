@@ -556,10 +556,11 @@ class Spikformer(nn.Module):
 
         * **中文**
 
-        Spikformer 脉冲视觉 Transformer 模型，用于图像分类。输入图像首先通过 ``SpikformerPatchStem`` 进行分块嵌入，
-        然后经过多个 ``SpikformerBlock`` 处理，最后通过线性分类头输出类别预测。支持多步 (multi-step) 时序处理。
+        Spikformer 是用于图像分类的脉冲视觉 Transformer。输入图像经 ``SpikformerPatchStem``
+        分块嵌入，再由多个 ``SpikformerBlock`` 处理。模型沿时间维对线性分类头的输出
+        取平均，返回形状为 ``[N, num_classes]`` 的分类得分，其中 ``N`` 为批大小。
 
-        :param T: 时间步数。默认为 4
+        :param T: 静态图像的时间步数。默认为 4
         :type T: int
 
         :param in_channels: 输入图像的通道数。默认为 3
@@ -601,10 +602,12 @@ class Spikformer(nn.Module):
 
         * **English**
 
-        Spikformer spiking vision Transformer for image classification. Input images are first patch-embedded by ``SpikformerPatchStem``,
-        then processed by multiple ``SpikformerBlock`` modules, and finally classified by a linear head. Supports multi-step temporal processing.
+        Spikformer is a spiking vision Transformer for image classification.
+        ``SpikformerPatchStem`` embeds image patches and ``SpikformerBlock`` modules
+        process them. The model averages the linear head's logits over time and
+        returns ``[N, num_classes]`` logits, where ``N`` is the batch size.
 
-        :param T: Number of time steps. Default: 4
+        :param T: Number of time steps for static images. Default: 4
         :type T: int
 
         :param in_channels: Number of channels in the input image. Default: 3
@@ -697,10 +700,50 @@ class Spikformer(nn.Module):
             x_seq = block(x_seq)
         return x_seq.flatten(3).mean(dim=-1)
 
-    def forward(self, x: torch.Tensor):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        r"""
+        **API Language** - :ref:`中文 <Spikformer.forward-cn>` |
+        :ref:`English <Spikformer.forward-en>`
+
+        ----
+
+        .. _Spikformer.forward-cn:
+
+        * **中文**
+
+        静态图像沿时间维重复 ``self.T`` 次，序列则保留输入的时间步数。
+        在独立批次之间调用 ``functional.reset_net(model)`` 重置神经元状态。
+
+        :param x: 与模型参数同设备、同浮点类型的图像 ``[N, C, H, W]`` 或序列
+            ``[T, N, C, H, W]``，其中 ``N`` 为批大小，``C``、``H``、``W`` 为通道数、高和宽。
+        :type x: torch.Tensor
+        :return: 训练和评估时均返回沿时间维取平均的分类得分，形状为
+            ``[N, num_classes]``，设备与输入相同，浮点类型与分类头输出相同。
+        :rtype: torch.Tensor
+        :raises ValueError: 输入不是四维或五维张量。
+
+        ----
+
+        .. _Spikformer.forward-en:
+
+        * **English**
+
+        The model repeats static images for ``self.T`` steps and preserves the
+        length of input sequences. Call ``functional.reset_net(model)`` between
+        independent batches to reset neuron state.
+
+        :param x: Images ``[N, C, H, W]`` or a sequence ``[T, N, C, H, W]`` matching
+            the device and floating-point dtype of the model parameters. ``N`` is
+            the batch size. ``C``, ``H`` and ``W`` denote channels, height and width.
+        :type x: torch.Tensor
+        :return: Time-averaged logits shaped ``[N, num_classes]`` in both training
+            and evaluation, on the input device with the classifier's output dtype.
+        :rtype: torch.Tensor
+        :raises ValueError: If the input has neither four nor five dimensions.
+        """
         x_seq = self._to_sequence(x)
         x_seq = self.forward_features(x_seq)
-        return self.head(x_seq)
+        return self.head(x_seq).mean(0)
 
 
 def spikformer_ti(
@@ -723,7 +766,7 @@ def spikformer_ti(
 
     返回一个 Spikformer-Ti (tiny) 模型，其 ``embed_dims=256, num_heads=8, depths=4``。
 
-    :param T: 时间步数。默认为 4
+    :param T: 静态图像的时间步数。默认为 4
     :type T: int
     :param in_channels: 输入图像的通道数。默认为 3
     :type in_channels: int
@@ -737,7 +780,8 @@ def spikformer_ti(
     :type spiking_neuron: Optional[Callable[..., neuron.BaseNode]]
     :param kwargs: 传给所有内部神经元的参数
     :type kwargs: Any
-    :return: 模型实例
+    :return: 模型实例。其 :meth:`~Spikformer.forward` 返回形状为
+        ``[N, num_classes]`` 的时间平均分类得分，其中 ``N`` 为批大小。
     :rtype: Spikformer
 
     ----
@@ -748,7 +792,7 @@ def spikformer_ti(
 
     Return a Spikformer-Ti (tiny) model with ``embed_dims=256, num_heads=8, depths=4``.
 
-    :param T: Number of time steps. Default: 4
+    :param T: Number of time steps for static images. Default: 4
     :type T: int
     :param in_channels: Number of input channels. Default: 3
     :type in_channels: int
@@ -762,7 +806,8 @@ def spikformer_ti(
     :type spiking_neuron: Optional[Callable[..., neuron.BaseNode]]
     :param kwargs: Arguments passed to internal neurons
     :type kwargs: Any
-    :return: Model instance
+    :return: A model whose :meth:`~Spikformer.forward` returns time-averaged
+        logits shaped ``[N, num_classes]``, where ``N`` is the batch size.
     :rtype: Spikformer
     """
     return Spikformer(
@@ -800,7 +845,7 @@ def spikformer_s(
 
     返回一个 Spikformer-S (small) 模型，其 ``embed_dims=384, num_heads=12, depths=6``。
 
-    :param T: 时间步数。默认为 4
+    :param T: 静态图像的时间步数。默认为 4
     :type T: int
     :param in_channels: 输入图像的通道数。默认为 3
     :type in_channels: int
@@ -814,7 +859,8 @@ def spikformer_s(
     :type spiking_neuron: Optional[Callable[..., neuron.BaseNode]]
     :param kwargs: 传给所有内部神经元的参数
     :type kwargs: Any
-    :return: 模型实例
+    :return: 模型实例。其 :meth:`~Spikformer.forward` 返回形状为
+        ``[N, num_classes]`` 的时间平均分类得分，其中 ``N`` 为批大小。
     :rtype: Spikformer
 
     ----
@@ -825,7 +871,7 @@ def spikformer_s(
 
     Return a Spikformer-S (small) model with ``embed_dims=384, num_heads=12, depths=6``.
 
-    :param T: Number of time steps. Default: 4
+    :param T: Number of time steps for static images. Default: 4
     :type T: int
     :param in_channels: Number of input channels. Default: 3
     :type in_channels: int
@@ -839,7 +885,8 @@ def spikformer_s(
     :type spiking_neuron: Optional[Callable[..., neuron.BaseNode]]
     :param kwargs: Arguments passed to internal neurons
     :type kwargs: Any
-    :return: Model instance
+    :return: A model whose :meth:`~Spikformer.forward` returns time-averaged
+        logits shaped ``[N, num_classes]``, where ``N`` is the batch size.
     :rtype: Spikformer
     """
     return Spikformer(
@@ -873,18 +920,19 @@ def spikformer_cifar10(
     * **中文**
 
     构建官方 CIFAR-10 Spikformer：32×32 输入、4×4 patch、384 维、12 个
-    attention heads 和 4 个 Transformer blocks。输入图像会重复 ``T`` 次；
+    attention heads 和 4 个 Transformer blocks。静态图像会重复 ``T`` 次。
     独立样本间应重置网络状态。
 
-    :param T: 静态图像的仿真时间步数。
+    :param T: 静态图像的仿真时间步数，默认为 4。
     :type T: int
-    :param num_classes: 分类类别数。
+    :param num_classes: 分类类别数，默认为 10。
     :type num_classes: int
     :param spiking_neuron: 自定义神经元类；``None`` 保留论文默认神经元。
     :type spiking_neuron: Optional[Callable[..., neuron.BaseNode]]
     :param kwargs: 传给所有内部神经元的参数；指定自定义类时统一生效。
     :type kwargs: Any
-    :return: CIFAR-10 Spikformer。
+    :return: CIFAR-10 模型实例。其 :meth:`~Spikformer.forward` 返回形状为
+        ``[N, num_classes]`` 的时间平均分类得分，其中 ``N`` 为批大小。
     :rtype: Spikformer
 
     ----
@@ -894,19 +942,20 @@ def spikformer_cifar10(
     * **English**
 
     Build the official CIFAR-10 Spikformer with 32×32 input, 4×4 patches, 384
-    channels, 12 attention heads, and 4 Transformer blocks. Each image is repeated
-    for ``T`` time steps; reset the model between independent samples.
+    channels, 12 attention heads, and 4 Transformer blocks. Static images repeat
+    for ``T`` time steps. Reset the model between independent samples.
 
-    :param T: Number of simulation steps for static images.
+    :param T: Number of simulation steps for static images. Defaults to 4.
     :type T: int
-    :param num_classes: Number of classification classes.
+    :param num_classes: Number of classes. Defaults to 10.
     :type num_classes: int
     :param spiking_neuron: Custom neuron class; ``None`` keeps the paper defaults.
     :type spiking_neuron: Optional[Callable[..., neuron.BaseNode]]
     :param kwargs: Arguments passed to every internal neuron; with a custom class,
         they apply uniformly.
     :type kwargs: Any
-    :return: CIFAR-10 Spikformer.
+    :return: A CIFAR-10 model whose :meth:`~Spikformer.forward` returns
+        time-averaged logits shaped ``[N, num_classes]``, where ``N`` is the batch size.
     :rtype: Spikformer
     """
     return Spikformer(
