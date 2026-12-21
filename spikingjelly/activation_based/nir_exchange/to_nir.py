@@ -37,6 +37,18 @@ def _to_numpy(x: torch.Tensor) -> np.ndarray:
     return x.detach().cpu().numpy()
 
 
+def _snapshot_memories(net: nn.Module) -> list:
+    # Memory slots can contain nested non-leaf tensors, which deepcopy rejects.
+    return tree_map(
+        lambda value: (
+            value.detach().clone()
+            if isinstance(value, torch.Tensor)
+            else copy.deepcopy(value)
+        ),
+        base.extract_memories(net),
+    )
+
+
 class _ExportTracer(NIRTorchTracer):
     """Diagnose called unmapped leaves and built-in atomic step layers.
 
@@ -138,15 +150,7 @@ class _ModuleMapper:
         self.set_module_io_shape(example_input)
 
     def set_module_io_shape(self, example_input: torch.Tensor):
-        # Memory slots can contain nested non-leaf tensors, which deepcopy rejects.
-        memories = tree_map(
-            lambda value: (
-                value.detach().clone()
-                if isinstance(value, torch.Tensor)
-                else copy.deepcopy(value)
-            ),
-            base.extract_memories(self.net),
-        )
+        memories = _snapshot_memories(self.net)
         try:
             tracer = _ExportTracer(tuple(self.map_dict), self.fuse_bn)
             graph = tracer.trace(self.net)
@@ -472,7 +476,12 @@ def export_to_nir(
         raise ValueError("dt must be positive.")
 
     if fuse_bn:
-        net = fuse_conv_bn_eval_modules(net)
+        original = net
+        memories = _snapshot_memories(original)
+        try:
+            net = fuse_conv_bn_eval_modules(original)
+        finally:
+            base.load_memories(original, memories)
 
     mapper = _ModuleMapper(net, example_input, dt=dt, fuse_bn=fuse_bn)
 

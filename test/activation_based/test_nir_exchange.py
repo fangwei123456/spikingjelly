@@ -160,7 +160,8 @@ def test_export_preserves_memories():
 
 
 @pytest.mark.parametrize("nested", [False, True])
-def test_export_restores_memories_when_tracing_fails(nested: bool):
+@pytest.mark.parametrize("fuse_bn", [False, True])
+def test_export_restores_memories_when_tracing_fails(nested: bool, fuse_bn: bool):
     class FailingNet(base.MemoryModule):
         def __init__(self):
             super().__init__()
@@ -172,8 +173,27 @@ def test_export_restores_memories_when_tracing_fails(nested: bool):
 
     net = FailingNet()
     model = nn.Sequential(nn.ReLU(), net) if nested else net
+    if fuse_bn:
+        model.eval()
     with pytest.raises(RuntimeError, match="trace failed"):
-        nir_exchange.export_to_nir(model, torch.rand(1, 2))
+        nir_exchange.export_to_nir(model, torch.rand(1, 2), fuse_bn=fuse_bn)
+    assert torch.equal(net.trace_count, torch.tensor(0))
+
+
+def test_fuse_bn_preserves_memories_traced_by_fusion():
+    class CountingNet(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("trace_count", torch.tensor(0))
+            self.conv = layer.Conv2d(2, 2, 3, padding=1, bias=False)
+            self.bn = layer.BatchNorm2d(2)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            self.trace_count.add_(1)
+            return self.bn(self.conv(x))
+
+    net = CountingNet().eval()
+    nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
     assert torch.equal(net.trace_count, torch.tensor(0))
 
 
