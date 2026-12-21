@@ -97,6 +97,18 @@ def _vision_tp_worker(rank: int, store_path: str, device_type: str) -> None:
             reference_output.square().mean().backward()
             candidate_output.square().mean().backward()
             torch.testing.assert_close(x_candidate.grad, x_reference.grad)
+
+            if isinstance(config, SpikformerConfig):
+                assert candidate_output.shape == (1, 7)
+                functional.reset_net(reference)
+                functional.reset_net(candidate)
+                dense_steps = reference.head(reference.forward_features(x_reference))
+                tp_steps = candidate.head(candidate.forward_features(x_candidate))
+                torch.testing.assert_close(tp_steps, dense_steps)
+                torch.testing.assert_close(
+                    torch.autograd.grad(tp_steps.square().mean(), x_candidate),
+                    torch.autograd.grad(dense_steps.square().mean(), x_reference),
+                )
     finally:
         dist.destroy_process_group()
 

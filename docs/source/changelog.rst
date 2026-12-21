@@ -27,6 +27,13 @@ spikingjelly.activation_based.encoding
 - Added the I2EEncoder image-to-event encoder with directional difference kernels and
   separate positive and negative spike channels.
 
+spikingjelly.activation_based.model
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- **Breaking change** — ``Spikformer`` now returns time-averaged logits shaped
+  ``[N, num_classes]`` for images and sequences. Replace ``model(x).mean(0)`` with
+  ``model(x)`` to preserve the batch dimension.
+
 Fixes
 ~~~~~
 

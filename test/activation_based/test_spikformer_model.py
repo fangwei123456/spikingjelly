@@ -36,14 +36,30 @@ def test_spikformer_forward_accepts_image_and_sequence_inputs():
     assert model.patch_embed.stages[0].neuron.step_mode == "m"
 
     x_img = torch.randn(3, 3, 64, 64)
-    _reset_net(model)
-    y_img = model(x_img)
-    assert y_img.shape == (2, 3, 11)
+    x_seq = torch.randn(4, 3, 3, 64, 64)
+    with torch.no_grad():
+        for x in (x_img, x_seq):
+            _reset_net(model)
+            assert model(x).shape == (3, 11)
 
-    x_seq = torch.randn(2, 3, 3, 64, 64)
-    _reset_net(model)
-    y_seq = model(x_seq)
-    assert y_seq.shape == (2, 3, 11)
+    model.train()
+    target = torch.tensor([0, 1, 2])
+    for x in (x_img, x_seq):
+        x.requires_grad_()
+        inputs = (x, *model.parameters())
+        _reset_net(model)
+        sequence = x if x.ndim == 5 else x.unsqueeze(0).repeat(model.T, 1, 1, 1, 1)
+        per_step = model.head(model.forward_features(sequence))
+        expected = per_step.mean(0)
+        expected_loss = torch.nn.functional.cross_entropy(expected, target)
+        expected_grads = torch.autograd.grad(expected_loss, inputs)
+
+        _reset_net(model)
+        logits = model(x)
+        torch.testing.assert_close(logits, expected)
+        loss = torch.nn.functional.cross_entropy(logits, target)
+        torch.testing.assert_close(loss, expected_loss)
+        torch.testing.assert_close(torch.autograd.grad(loss, inputs), expected_grads)
 
 
 def test_spikformer_ti_factory_builds_trainable_model():
@@ -58,10 +74,10 @@ def test_spikformer_ti_factory_builds_trainable_model():
 
     _reset_net(model)
     y = model(x)
-    loss = torch.nn.functional.cross_entropy(y.mean(0), target)
+    loss = torch.nn.functional.cross_entropy(y, target)
     loss.backward()
 
-    assert y.shape == (2, 2, 7)
+    assert y.shape == (2, 7)
     assert any(p.grad is not None for p in model.parameters())
 
 
@@ -92,7 +108,7 @@ def test_spikformer_cifar10_factory_runs_official_shape():
 
     output = model(torch.randn(1, 3, 32, 32))
 
-    assert output.shape == (1, 1, 10)
+    assert output.shape == (1, 10)
     assert model.patch_embed.grid_size == (8, 8)
     assert len(model.blocks) == 4
 
