@@ -57,8 +57,7 @@ class MPBNBaseNode(BaseNode):
         :param out_channels: 特征通道数，用于 2D 卷积层后
         :type out_channels: int
 
-        :param learnable_vth: 阈值是否可训练。为 ``True`` 时发放阈值为 ``exp(a)``；
-            软重置（``v_reset=None``）时训练与推理均减去该阈值，而非 ``v_threshold``
+        :param learnable_vth: 阈值是否可训练
         :type learnable_vth: bool
 
         :param bn_momentum: 阈值重参数化后，更新统计量时使用的动量
@@ -100,10 +99,7 @@ class MPBNBaseNode(BaseNode):
         :param out_channels: number of channels, when used after `Conv2d`
         :type out_channels: int
 
-        :param learnable_vth: whether to train a (positive) threshold. When ``True``,
-            the firing threshold is ``exp(a)``, and soft reset (``v_reset=None``)
-            subtracts that threshold in both training and inference instead of
-            ``v_threshold``
+        :param learnable_vth: whether to train a (positive) threshold
         :type learnable_vth: bool
 
         :param bn_momentum: the momentum used in statistics update after threshold re-parameterization
