@@ -200,7 +200,6 @@ def test_mpbn_learnable_vth_soft_reset_subtracts_the_firing_threshold(
     assert torch.equal(spike, expected_spike.to(spike.dtype))
     assert torch.allclose(node.v, normalized - spike * threshold)
 
-    # detach_reset only detaches the spike, so the threshold keeps its gradient.
     grad_spike = torch.autograd.grad(spike.sum(), node.a, retain_graph=True)[0]
     grad_v = torch.autograd.grad(node.v.sum(), node.a)[0]
     fired = spike.sum(dim=tuple(i for i in range(len(shape)) if i != 1))

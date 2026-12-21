@@ -167,12 +167,10 @@ class MPBNBaseNode(BaseNode):
         折叠后膜电位位于归一化之前的原始电位域，发放阈值为
         :math:`(V_{th}-\beta)\sqrt{\sigma^{2}+\epsilon}/\gamma+\mu`；
         ``learnable_vth=True`` 时其中的 :math:`V_{th}` 为 ``exp(a)``。
-        软重置（``v_reset=None``）在 ``normalize_residual=True`` 时先把残差映射回归一化域，
-        再减去归一化域的发放阈值，因此折叠前后输出一致；``normalize_residual=False`` 时不保证一致。
         调用后 ``vbn`` 被替换为 :class:`torch.nn.Identity`；若 ``learnable_vth=True``，
         本神经元不再持有 ``a``，``v_threshold`` 变为逐通道张量。
 
-        :param normalize_residual: 是否把发放后的残差电位映射回归一化域；软重置下只有为 ``True`` 才能保证折叠前后一致
+        :param normalize_residual: 是否把发放后的残差电位映射回归一化域
         :type normalize_residual: bool
         :param running_stats: 折叠后训练时是否用动量更新 ``mu`` 与 ``sigma2``；为 ``False`` 时使用当前批统计量
         :type running_stats: bool
@@ -188,15 +186,12 @@ class MPBNBaseNode(BaseNode):
         folding, the membrane potential lives in the original pre-normalization
         domain and the firing threshold is
         :math:`(V_{th}-\beta)\sqrt{\sigma^{2}+\epsilon}/\gamma+\mu`, where
-        :math:`V_{th}` is ``exp(a)`` when ``learnable_vth=True``. With soft reset
-        (``v_reset=None``) and ``normalize_residual=True``, the residual potential is
-        mapped back to the normalized domain before the threshold is subtracted, so
-        the folded neuron matches the unfolded one; ``normalize_residual=False`` does
-        not guarantee that. After the call ``vbn`` is replaced by
-        :class:`torch.nn.Identity`; when ``learnable_vth=True`` the neuron no longer
-        holds ``a`` and ``v_threshold`` becomes a per-channel tensor.
+        :math:`V_{th}` is ``exp(a)`` when ``learnable_vth=True``. After the call
+        ``vbn`` is replaced by :class:`torch.nn.Identity`; when ``learnable_vth=True``
+        the neuron no longer holds ``a`` and ``v_threshold`` becomes a per-channel
+        tensor.
 
-        :param normalize_residual: whether to map the post-spike residual back to the normalized domain; with soft reset only ``True`` keeps the folded neuron equal to the unfolded one
+        :param normalize_residual: whether to map the post-spike residual back to the normalized domain
         :type normalize_residual: bool
         :param running_stats: whether to update ``mu`` and ``sigma2`` with momentum when training after folding; ``False`` uses the current batch statistics
         :type running_stats: bool
@@ -464,8 +459,6 @@ class MPBNLIFNode(MPBNBaseNode):
             ] + beta[mask]
             v = v.masked_scatter(mask, normalized_residual)
 
-        # Soft reset subtracts the threshold used for firing; a folded learned
-        # threshold is per channel and needs the same view as the firing one.
         reset_threshold = threshold if self.learnable_vth else self.v_threshold
         if isinstance(reset_threshold, torch.Tensor):
             reset_threshold = reset_threshold.view(feature_shape)
