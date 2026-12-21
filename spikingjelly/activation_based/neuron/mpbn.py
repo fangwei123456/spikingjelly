@@ -154,6 +154,48 @@ class MPBNBaseNode(BaseNode):
     def re_parameterize_v_threshold(
         self, normalize_residual: bool = False, running_stats: bool = False
     ):
+        r"""
+        **API Language** - :ref:`中文 <MPBNBaseNode.re_parameterize_v_threshold-cn>` | :ref:`English <MPBNBaseNode.re_parameterize_v_threshold-en>`
+
+        ----
+
+        .. _MPBNBaseNode.re_parameterize_v_threshold-cn:
+
+        * **中文**
+
+        将膜电位批量归一化折叠进发放阈值，使神经元在推理时不再执行批量归一化。
+        折叠后膜电位位于归一化之前的原始电位域，发放阈值为
+        :math:`(V_{th}-\beta)\sqrt{\sigma^{2}+\epsilon}/\gamma+\mu`；
+        ``learnable_vth=True`` 时其中的 :math:`V_{th}` 为 ``exp(a)``。
+        调用后 ``vbn`` 被替换为 :class:`torch.nn.Identity`；若 ``learnable_vth=True``，
+        本神经元不再持有 ``a``，``v_threshold`` 变为逐通道张量。
+
+        :param normalize_residual: 是否把发放后的残差电位映射回归一化域
+        :type normalize_residual: bool
+        :param running_stats: 折叠后训练时是否用动量更新 ``mu`` 与 ``sigma2``；为 ``False`` 时使用当前批统计量
+        :type running_stats: bool
+
+        ----
+
+        .. _MPBNBaseNode.re_parameterize_v_threshold-en:
+
+        * **English**
+
+        Fold the membrane potential batch normalization into the firing threshold so
+        that the neuron no longer runs batch normalization at inference. After
+        folding, the membrane potential lives in the original pre-normalization
+        domain and the firing threshold is
+        :math:`(V_{th}-\beta)\sqrt{\sigma^{2}+\epsilon}/\gamma+\mu`, where
+        :math:`V_{th}` is ``exp(a)`` when ``learnable_vth=True``. After the call
+        ``vbn`` is replaced by :class:`torch.nn.Identity`; when ``learnable_vth=True``
+        the neuron no longer holds ``a`` and ``v_threshold`` becomes a per-channel
+        tensor.
+
+        :param normalize_residual: whether to map the post-spike residual back to the normalized domain
+        :type normalize_residual: bool
+        :param running_stats: whether to update ``mu`` and ``sigma2`` with momentum when training after folding; ``False`` uses the current batch statistics
+        :type running_stats: bool
+        """
         # "re-parameterize" threshold to enable TTA capability
         if isinstance(self.vbn, nn.Identity):
             return
@@ -417,7 +459,16 @@ class MPBNLIFNode(MPBNBaseNode):
             ] + beta[mask]
             v = v.masked_scatter(mask, normalized_residual)
 
+        reset_threshold = self.v_threshold
+        if self.learnable_vth or (
+            self.fold_bn
+            and not self.normalize_residual
+            and isinstance(self.v_threshold, torch.Tensor)
+        ):
+            reset_threshold = threshold
+        if isinstance(reset_threshold, torch.Tensor):
+            reset_threshold = reset_threshold.view(feature_shape)
         v = functional.voltage_reset(
-            v, spike, self.v_threshold, self.v_reset, self.detach_reset
+            v, spike, reset_threshold, self.v_reset, self.detach_reset
         )
         return spike, v
