@@ -367,15 +367,10 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
-    ``BatchNorm`` 默认不在支持范围内。 ``fuse_bn=True`` 时，本函数要求 ``net`` 已经处于
-    ``eval()`` 模式，调用
-    ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``
-    把紧跟在 ``Conv1d`` / ``Conv2d`` 之后的 ``BatchNorm1d`` / ``BatchNorm2d`` （ ``torch.nn`` 或
-    :mod:`spikingjelly.activation_based.layer` ）融合进卷积，再对返回的 ``fx.GraphModule``
-    做形状推导、诊断与追踪。 ``net`` 不会被修改，也不会被切换模式。 ``Linear`` 后接
-    ``BatchNorm`` 、不跟踪运行统计量的 ``BatchNorm`` 等无法融合的场景，以及分组卷积、 ``Conv3d``
-    等其它导出限制仍然生效。默认的 ``fuse_bn=False`` 行为不变；此时报告的不支持层中包含
-    ``BatchNorm`` ，错误信息会提示 ``fuse_bn=True`` 。
+    ``BatchNorm`` 默认不在支持范围内。 ``fuse_bn=True`` 时， ``net`` 必须已处于 ``eval()`` 模式，
+    本函数会先把紧跟在 ``Conv1d`` / ``Conv2d`` 之后的 ``BatchNorm1d`` / ``BatchNorm2d`` 融合进卷积
+    再导出，且不修改 ``net`` 或切换其模式。 ``Linear`` 后接 ``BatchNorm`` 等无法融合的场景与其它
+    导出限制仍然生效；默认 ``fuse_bn=False`` 时，错误信息会提示 ``fuse_bn=True`` 。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -425,18 +420,12 @@ def export_to_nir(
     do not validate support for arbitrary FX operations.
 
     ``BatchNorm`` is not supported by default. With ``fuse_bn=True``, ``net`` must
-    already be in ``eval()`` mode, and
-    ``spikingjelly.activation_based.functional.conv_bn_fusion.fuse_conv_bn_eval_modules``
-    folds each ``BatchNorm1d`` / ``BatchNorm2d`` that directly follows a ``Conv1d``
-    / ``Conv2d`` (from ``torch.nn`` or :mod:`spikingjelly.activation_based.layer`)
-    into the convolution; shape inference, diagnostics, and tracing then run on the
-    returned ``fx.GraphModule``. ``net`` is neither modified nor switched between
-    modes. Combinations that cannot be fused, such as ``BatchNorm`` after a
-    ``Linear`` or a ``BatchNorm`` without running statistics, and other export
-    restrictions such as grouped convolutions or ``Conv3d``, still apply. The
-    default ``fuse_bn=False`` keeps the previous behaviour, and the error message
-    points to ``fuse_bn=True`` when a reported unsupported layer is a
-    ``BatchNorm``.
+    already be in ``eval()`` mode, and each ``BatchNorm1d`` / ``BatchNorm2d`` that
+    directly follows a ``Conv1d`` / ``Conv2d`` is folded into the convolution before
+    export; ``net`` is neither modified nor switched between modes. Combinations
+    that cannot be fused, such as ``BatchNorm`` after a ``Linear``, and other
+    export restrictions still apply. With the default ``fuse_bn=False``, the error
+    message points to ``fuse_bn=True``.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
