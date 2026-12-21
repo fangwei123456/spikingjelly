@@ -76,6 +76,7 @@ spikingjelly.activation_based.learning
 spikingjelly.activation_based.functional
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- ``fuse_conv_bn_eval_modules`` restores the registered memories of the input model after tracing, including when tracing fails.
 - ``t_last_seq_to_ann_forward`` and ``TLastSeqToANNContainer`` accept random modules such as ``nn.Dropout`` in training mode, drawing independent values at each time-step.
 
 spikingjelly.activation_based.layer

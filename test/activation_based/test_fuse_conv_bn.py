@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from spikingjelly.activation_based import layer
+from spikingjelly.activation_based import base, layer
 from spikingjelly.activation_based.functional.conv_bn_fusion import (
     _TrainConvBnWrapper,
     fuse_conv_bn_eval_modules,
@@ -203,6 +203,37 @@ def test_fuse_conv_bn_eval_modules_skips_partial_conv_bn_callsites():
 
     torch.testing.assert_close(y_fused, y_ref, atol=1e-5, rtol=1e-4)
     assert any(isinstance(m, nn.BatchNorm2d) for m in fused.modules())
+
+
+def test_fuse_conv_bn_eval_modules_preserves_memories():
+    class CountingNet(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("trace_count", torch.tensor(0))
+            self.conv = nn.Conv2d(2, 2, 3, padding=1, bias=False)
+            self.bn = nn.BatchNorm2d(2)
+
+        def forward(self, x):
+            self.trace_count.add_(1)
+            return self.bn(self.conv(x))
+
+    class FailingNet(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("trace_count", torch.tensor(0))
+
+        def forward(self, x):
+            self.trace_count.add_(1)
+            raise RuntimeError("trace failed")
+
+    net = CountingNet().eval()
+    fuse_conv_bn_eval_modules(net)
+    assert torch.equal(net.trace_count, torch.tensor(0))
+
+    failing = FailingNet().eval()
+    with pytest.raises(RuntimeError, match="trace failed"):
+        fuse_conv_bn_eval_modules(failing)
+    assert torch.equal(failing.trace_count, torch.tensor(0))
 
 
 def test_pack_conv_bn_train_modules_matches_step_block():
