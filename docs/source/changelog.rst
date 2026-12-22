@@ -52,6 +52,12 @@ spikingjelly.activation_based.model
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.encoding
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Linear ``LatencyEncoder`` uses FP32 for FP16 and BF16 inputs to prevent low-precision
+  rounding from shifting spikes or producing out-of-range firing times.
+
 spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
