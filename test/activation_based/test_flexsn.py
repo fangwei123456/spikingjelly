@@ -502,6 +502,9 @@ def test_cuda_runtime_time_loop_matches_reference(
 
     if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 required")
+    use_triton = dtype != torch.bfloat16 or torch.cuda.is_bf16_supported(
+        including_emulation=False
+    )
     monkeypatch.setattr(configure, "triton_neuron_kernel_static_range_max_T", 16)
     scale = torch.nn.Parameter(torch.tensor(1.25, device="cuda", dtype=dtype))
     module = FlexSN(_division_core, 1, (scale,), store_state_seqs=store_state_seqs)
@@ -518,13 +521,13 @@ def test_cuda_runtime_time_loop_matches_reference(
 
     with torch.set_grad_enabled(training):
         actual = module(x)
-        assert module._triton_capability[x.device, dtype] is True
+        assert module._triton_capability[x.device, dtype] is use_triton
         spikes, states = [], []
         final = initial
-        # Broadcast once so both backward passes sum across time before neurons.
-        scale_per_neuron = scale.expand_as(initial)
+        # Match gradient reduction order. Only Triton broadcasts before the loop.
+        reference_scale = scale.expand_as(initial) if use_triton else scale
         for step in x:
-            spike, final = _division_core(step, final, scale_per_neuron)
+            spike, final = _division_core(step, final, reference_scale)
             spikes.append(spike)
             states.append(final)
         got = (actual, module.states[0])

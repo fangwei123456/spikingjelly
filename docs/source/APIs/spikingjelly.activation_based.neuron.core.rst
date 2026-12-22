@@ -70,10 +70,10 @@ Parallel Spiking Neuron Family
 FlexSN
 -------------
 
-FlexSN automatically uses its Torch implementation on CPU. On CUDA it selects
-the fused Triton implementation for supported cores and uses the Torch/HOP path
-for supported compositions that cannot be fused. Its constructor has no backend
-parameter.
+FlexSN uses Torch on CPU. Multi-step CUDA calls use fused Triton kernels when
+both the core and input dtype are supported. Unsupported input dtypes such as
+``torch.float64`` and cores that cannot be fused use Torch/HOP.
+The constructor has no backend parameter.
 
 
 .. automodule:: spikingjelly.activation_based.neuron.flexsn
