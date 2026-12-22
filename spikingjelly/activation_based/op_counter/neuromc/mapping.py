@@ -122,7 +122,8 @@ def _map_base_memory(fragment: _Fragment, config: MemoryHierarchyConfig):
     output_elements = fragment.output_numel
 
     if fragment.core_type in {"wg", "ann_we"}:
-        input_spatial_factor = min(fragment.loop_dims["K"], 16)
+        # An input only feeds the output channels of its own group.
+        input_spatial_factor = min(fragment.loop_dims["K"] // fragment.groups, 16)
         weight_spatial_factor = min(fragment.loop_dims["C"], 16)
         input_sram_elements = (mac + input_spatial_factor - 1) // input_spatial_factor
         weight_sram_elements = (

@@ -1,9 +1,11 @@
 import pytest
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from spikingjelly.activation_based import layer, neuron, op_counter
+from spikingjelly.activation_based.op_counter.neuromc import core as neuromc_core
 from spikingjelly.activation_based.op_counter.neuromc.core import (
     NeuroMCRuntimeEnergyReport,
 )
@@ -1179,3 +1181,63 @@ def test_neuromc_forward_mapping_counts_partial_sum_traffic():
     assert report.energy_base_memory_pj == pytest.approx(43_398.080536705806)
     assert memory["sram"]["rh2l"] >= output_numel * (reduction_chunks - 1) * 16
     assert memory["sram"]["wl2h"] >= output_numel * reduction_chunks * 16
+
+
+class _ModuleAndFunctionalConv(nn.Module):
+    def __init__(self, conv, weight, stride):
+        super().__init__()
+        self.conv = conv
+        self.weight = nn.Parameter(weight)
+        self.stride = stride
+
+    def forward(self, a, b):
+        return self.conv(a).sum() + F.conv2d(b, self.weight, stride=self.stride).sum()
+
+
+@pytest.mark.parametrize(
+    ("conv", "weight_shape", "stride", "a_shape", "b_shape"),
+    [
+        # Same per-group signature as the functional call only because of groups.
+        (
+            nn.Conv2d(8, 8, 1, groups=2, bias=False),
+            (8, 4, 1, 1),
+            (1, 2),
+            (1, 8, 2, 2),
+            (1, 4, 2, 4),
+        ),
+        (nn.Conv2d(4, 8, 1, bias=False), (8, 4, 1, 1), 1, (1, 4, 2, 2), (1, 4, 2, 2)),
+    ],
+)
+def test_neuromc_counts_functional_conv_matching_a_module_conv(
+    conv, weight_shape, stride, a_shape, b_shape
+):
+    model = _ModuleAndFunctionalConv(conv, torch.randn(weight_shape), stride)
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, (torch.randn(a_shape), torch.randn(b_shape))
+    )
+
+    assert report.primitive_counts["totals"]["mac"] == 2 * 8 * 2 * 2 * 4
+
+
+def test_neuromc_weight_gradient_does_not_reuse_inputs_across_groups(monkeypatch):
+    sram_reads = []
+    map_base_memory = neuromc_core._map_base_memory
+
+    def record(fragment, config):
+        totals, energy = map_base_memory(fragment, config)
+        if fragment.op_name == "conv.backward.grad_weight":
+            sram_reads.append(totals["sram"]["rh2l"])
+        return totals, energy
+
+    monkeypatch.setattr(neuromc_core, "_map_base_memory", record)
+    conv = nn.Conv2d(32, 32, 1, groups=32, bias=False)
+    op_counter.estimate_neuromc_runtime_energy(
+        conv,
+        torch.randn(1, 32, 2, 2),
+        target=torch.randn(1, 32, 2, 2),
+        loss_fn=nn.MSELoss(),
+        optimizer=torch.optim.SGD(conv.parameters(), lr=0.1),
+    )
+
+    # 128 distinct 16-bit inputs plus 128 16-bit output gradients, none shared.
+    assert sram_reads == [(128 + 128) * 16]

@@ -103,6 +103,7 @@ spikingjelly.activation_based.op_counter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - NeuroMC counts grouped and depthwise convolutions with their per-group input channels, as the reference model does, instead of overstating MACs by a factor of ``groups``. Their input-gradient partial-sum traffic now also reduces over per-group output channels.
+- NeuroMC weight gradients no longer reuse an input across convolution groups, and a functional convolution with the same shapes as a module convolution is counted instead of dropped.
 - Lemaire energy estimation accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
 
 spikingjelly.activation_based.neuron

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -1092,6 +1092,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                     weight_numel=_tensor_numel(grad_out),
                     output_numel=_tensor_numel(module.weight),
                     mac_count=self._mac_count(base_loop),
+                    groups=int(module.groups),
                     source="module",
                 )
             )
@@ -1909,16 +1910,18 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             supplemental_only=bool(fragments)
         )
         if fragments:
-            existing_signatures = {
+            # Each module fragment hides one matching trace event, not all of them.
+            unmatched = Counter(
                 _module_overlap_signature(fragment)
                 for fragment in fragments
                 if fragment.source == "module"
-            }
-            fragments.extend(
-                fragment
-                for fragment in trace_fragments
-                if _module_overlap_signature(fragment) not in existing_signatures
             )
+            for fragment in trace_fragments:
+                signature = _module_overlap_signature(fragment)
+                if unmatched[signature] > 0:
+                    unmatched[signature] -= 1
+                else:
+                    fragments.append(fragment)
         else:
             fragments = trace_fragments
 
