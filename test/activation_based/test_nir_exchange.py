@@ -233,9 +233,17 @@ def test_fuse_bn_preserves_memories_traced_by_fusion():
 
     net = CountingNet().eval()
     held = net.trace_count
+    leaf = torch.zeros(2, requires_grad=True)
+    net.register_memory("state", torch.zeros(2))
+    net.state = state = leaf * 2
+
     nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
+
     assert net.trace_count is held
     assert torch.equal(held, torch.tensor(0))
+    assert net.state is state
+    net.state.sum().backward()
+    assert torch.equal(leaf.grad, torch.full((2,), 2.0))
 
 
 @pytest.mark.parametrize("fuse_bn", [False, True])
@@ -267,29 +275,6 @@ def test_export_keeps_memory_objects_and_queues(fuse_bn: bool):
     assert len(held_queue) == 1
     assert held_queue[0] is held_item
     assert torch.equal(held_item, torch.zeros(2))
-
-
-def test_fuse_bn_keeps_non_leaf_memory_graph():
-    leaf = torch.zeros(2, requires_grad=True)
-    state = leaf * 2
-
-    class Net(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("state", torch.zeros(2))
-            self.state = state
-            self.conv = layer.Conv2d(2, 2, 3, padding=1, bias=False)
-            self.bn = layer.BatchNorm2d(2)
-
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
-            return self.bn(self.conv(x))
-
-    net = Net().eval()
-    nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
-
-    assert net.state is state
-    net.state.sum().backward()
-    assert torch.equal(leaf.grad, torch.full((2,), 2.0))
 
 
 def test_exports_linear_subclass_with_mapped_child():

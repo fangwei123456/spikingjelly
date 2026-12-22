@@ -223,7 +223,8 @@ def test_fuse_conv_bn_eval_modules_skips_partial_conv_bn_callsites():
     assert any(isinstance(m, nn.BatchNorm2d) for m in fused.modules())
 
 
-def test_fuse_conv_bn_eval_modules_preserves_memories():
+@pytest.mark.parametrize("fail", [False, True])
+def test_fuse_conv_bn_eval_modules_preserves_memories(fail):
     class CountingNet(base.MemoryModule):
         def __init__(self):
             super().__init__()
@@ -233,29 +234,19 @@ def test_fuse_conv_bn_eval_modules_preserves_memories():
 
         def forward(self, x):
             self.trace_count.add_(1)
+            if fail:
+                raise RuntimeError("trace failed")
             return self.bn(self.conv(x))
-
-    class FailingNet(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("trace_count", torch.tensor(0))
-
-        def forward(self, x):
-            self.trace_count.add_(1)
-            raise RuntimeError("trace failed")
 
     net = CountingNet().eval()
     held = net.trace_count
-    fuse_conv_bn_eval_modules(net)
+    if fail:
+        with pytest.raises(RuntimeError, match="trace failed"):
+            fuse_conv_bn_eval_modules(net)
+    else:
+        fuse_conv_bn_eval_modules(net)
     assert net.trace_count is held
     assert torch.equal(held, torch.tensor(0))
-
-    failing = FailingNet().eval()
-    held_failing = failing.trace_count
-    with pytest.raises(RuntimeError, match="trace failed"):
-        fuse_conv_bn_eval_modules(failing)
-    assert failing.trace_count is held_failing
-    assert torch.equal(held_failing, torch.tensor(0))
 
 
 @pytest.mark.parametrize(

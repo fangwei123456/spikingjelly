@@ -42,9 +42,7 @@ class _ExportTracer(NIRTorchTracer):
     after a successful trace so that model and container errors propagate.
     """
 
-    def __init__(
-        self, module_types: tuple[type[nn.Module], ...], fuse_bn: bool = False
-    ):
+    def __init__(self, module_types: tuple[type[nn.Module], ...], fuse_bn: bool):
         super().__init__(module_types)
         self.module_types = module_types
         self.fuse_bn = fuse_bn
@@ -76,7 +74,7 @@ class _ExportTracer(NIRTorchTracer):
             return super().call_module(m, forward, args, kwargs)
         name = self.path_of_module(m)
         if self.is_leaf_module(m, name):
-            self._record_unsupported(name, m)
+            self.unsupported[name] = m
             return super().call_module(m, forward, args, kwargs)
         if (
             not isinstance(m, base.StepModule)
@@ -91,18 +89,15 @@ class _ExportTracer(NIRTorchTracer):
         try:
             output = super().call_module(m, forward, args, kwargs)
         except (fx.proxy.TraceError, TypeError) as error:
-            self._record_unsupported(name, m)
+            self.unsupported[name] = m
             self._raise_unsupported(error)
         if any(
             (node.op == "call_function" and node.target is not operator.add)
             or (node.op == "call_method" and node.target != "add")
             for node in list(self.graph.nodes)[num_nodes:]
         ):
-            self._record_unsupported(name, m)
+            self.unsupported[name] = m
         return output
-
-    def _record_unsupported(self, name: str, module: nn.Module) -> None:
-        self.unsupported[name] = module
 
     def _raise_unsupported(self, cause: Optional[Exception]) -> None:
         modules = ", ".join(
@@ -126,19 +121,14 @@ class _ModuleMapper:
         self,
         net: nn.Module,
         example_input: torch.Tensor,
-        dt: float = 1e-4,
-        fuse_bn: bool = False,
+        dt: float,
+        fuse_bn: bool,
     ):
         self.dt = dt
-        self.net = net
-        self.fuse_bn = fuse_bn
         self.module_io_shape = {}
-        self.set_module_io_shape(example_input)
-
-    def set_module_io_shape(self, example_input: torch.Tensor):
-        with base._temporary_memories(self.net):
-            tracer = _ExportTracer(tuple(self.map_dict), self.fuse_bn)
-            gm = _trace_graph_module(self.net, tracer)
+        with base._temporary_memories(net):
+            tracer = _ExportTracer(tuple(self.map_dict), fuse_bn)
+            gm = _trace_graph_module(net, tracer)
             with torch.no_grad():
                 ShapeProp(gm).propagate(example_input)
 
