@@ -125,8 +125,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - `SpeechCommands` builds training sample weights when labels are not `0..K-1`, such as `_silence_` mapped to 0, instead of raising `IndexError`.
 - `Bullying10kClassification` sorts categories and files before its every-fifth-file test split, so the split no longer depends on the file system. Delete `events_np/` and frame directories to rebuild it.
-- NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Delete `events_np/` and frame directories to rebuild them.
-- `create_sub_dataset(use_soft_link=True)` copies files when Windows denies the symlink privilege, like the dataset builders.
+- NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. To rebuild `events_np/` and frame directories, first check that `navgesture-walk.zip` or `navgesture-sit.zip` is in `download/`: SpikingJelly cannot download them, and the rebuild fails without them.
+- `create_sub_dataset(use_soft_link=True)` copies files when Windows denies the symlink privilege, like the dataset builders, and its debug summary counts copies separately from links.
 
 #### spikingjelly.activation_based.model
 

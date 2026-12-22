@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from spikingjelly.datasets import transform, utils
+from spikingjelly.logger import logger
 
 
 def test_link_or_copy_falls_back_only_for_windows_privilege_error(
@@ -207,6 +208,37 @@ def test_create_sub_dataset_soft_link_falls_back_to_copy(tmp_path, monkeypatch):
     copied = target / "a" / "0.dat"
     assert copied.read_text() == "0"
     assert not copied.is_symlink()
+
+
+def test_create_sub_dataset_summary_reports_copies_after_link_fallback(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "source"
+    (source / "a").mkdir(parents=True)
+    for i in range(3):
+        (source / "a" / f"{i}.dat").write_text(str(i))
+    error = OSError("privilege not held")
+    error.winerror = 1314
+
+    def fail_link(*_):
+        raise error
+
+    monkeypatch.setattr(Path, "symlink_to", fail_link)
+    messages = []
+    logger.enable("spikingjelly")
+    sink = logger.add(lambda m: messages.append(m.record["message"]), level="DEBUG")
+    try:
+        utils.create_sub_dataset(
+            str(source), str(tmp_path / "target"), ratio=1.0, use_soft_link=True
+        )
+    finally:
+        logger.remove(sink)
+        logger.disable("spikingjelly")
+
+    summaries = [m for m in messages if "files in" in m]
+    assert len(summaries) == 1
+    assert "[0] files" in summaries[0]
+    assert "linked and [3] copied" in summaries[0]
 
 
 @pytest.mark.parametrize("batch_first", [False, True])

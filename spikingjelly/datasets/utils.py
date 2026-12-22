@@ -41,13 +41,16 @@ __all__ = [
 np_savez = np.savez_compressed if configure.save_datasets_compressed else np.savez
 
 
-def _link_or_copy(source: Path, target: Path) -> None:
+def _link_or_copy(source: Path, target: Path) -> bool:
+    """Return ``True`` if ``target`` is a link, ``False`` if it is a copy."""
     try:
         target.symlink_to(source)
     except OSError as error:
         if getattr(error, "winerror", None) != 1314:
             raise
         shutil.copyfile(source, target)
+        return False
+    return True
 
 
 def save_as_pic(
@@ -1266,20 +1269,20 @@ def create_sub_dataset(
                 )
             if randomly:
                 np.random.shuffle(e_files)
+            linked = 0
             for i, e_file in enumerate(e_files):
                 if i >= samples_number:
                     break
                 source_file = os.path.join(e_root, e_file)
                 target_file = os.path.join(output_dir, os.path.basename(source_file))
                 if use_soft_link:
-                    _link_or_copy(Path(source_file), Path(target_file))
+                    linked += _link_or_copy(Path(source_file), Path(target_file))
                 else:
                     shutil.copyfile(source_file, target_file)
-            operation = "linked" if use_soft_link else "copied"
             logger.debug(
-                "[{}] files in [{}] were {} to [{}].",
-                samples_number,
+                "[{}] files in [{}] were linked and [{}] copied to [{}].",
+                linked,
                 e_root,
-                operation,
+                samples_number - linked,
                 output_dir,
             )
