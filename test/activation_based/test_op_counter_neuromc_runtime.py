@@ -1219,7 +1219,17 @@ def test_neuromc_counts_functional_conv_matching_a_module_conv(
     assert report.primitive_counts["totals"]["mac"] == 2 * 8 * 2 * 2 * 4
 
 
-def test_neuromc_weight_gradient_does_not_reuse_inputs_across_groups(monkeypatch):
+@pytest.mark.parametrize(
+    ("make_input", "input_bits"),
+    [
+        (lambda: torch.randn(1, 32, 2, 2), 16),
+        (lambda: (torch.rand(1, 32, 2, 2) > 0.5).float(), 1),
+    ],
+    ids=["ann_we", "wg"],
+)
+def test_neuromc_weight_gradient_does_not_reuse_inputs_across_groups(
+    monkeypatch, make_input, input_bits
+):
     sram_reads = []
     map_base_memory = neuromc_core._map_base_memory
 
@@ -1233,11 +1243,11 @@ def test_neuromc_weight_gradient_does_not_reuse_inputs_across_groups(monkeypatch
     conv = nn.Conv2d(32, 32, 1, groups=32, bias=False)
     op_counter.estimate_neuromc_runtime_energy(
         conv,
-        torch.randn(1, 32, 2, 2),
+        make_input(),
         target=torch.randn(1, 32, 2, 2),
         loss_fn=nn.MSELoss(),
         optimizer=torch.optim.SGD(conv.parameters(), lr=0.1),
     )
 
-    # 128 distinct 16-bit inputs plus 128 16-bit output gradients, none shared.
-    assert sram_reads == [(128 + 128) * 16]
+    # 128 distinct inputs plus 128 16-bit output gradients, none shared.
+    assert sram_reads == [128 * input_bits + 128 * 16]
