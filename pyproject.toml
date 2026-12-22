@@ -68,7 +68,7 @@ fp8 = [
     "transformer-engine[pytorch]>=2.16,<3",
 ]
 qwen = [
-    "transformers==5.13.0",
+    "transformers==5.25.0",
 ]
 
 [dependency-groups]
