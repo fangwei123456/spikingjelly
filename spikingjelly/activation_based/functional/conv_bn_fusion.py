@@ -153,6 +153,22 @@ class _TrainConvBnWrapper(nn.Module):
         return self.bn(self.conv(x))
 
 
+def _trace_graph_module(net: nn.Module, tracer: fx.Tracer) -> fx.GraphModule:
+    original_attrs = set(vars(net))
+    try:
+        graph = tracer.trace(net)
+        return fx.GraphModule(tracer.root, graph)
+    finally:
+        # FX leaves constants on the root even after GraphModule has bound them.
+        for tensor, name in getattr(tracer, "tensor_attrs", {}).items():
+            if (
+                isinstance(tensor, Tensor)
+                and name not in original_attrs
+                and vars(net).get(name) is tensor
+            ):
+                delattr(net, name)
+
+
 def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     r"""
     **API Language** - :ref:`中文 <fuse_conv_bn_eval_modules-cn>` | :ref:`English <fuse_conv_bn_eval_modules-en>`
@@ -212,20 +228,7 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
         raise ValueError("fuse_conv_bn_eval_modules only supports eval() models.")
 
     with base._temporary_memories(net):
-        tracer = _EvalFusionTracer()
-        original_attrs = set(vars(net))
-        try:
-            graph = tracer.trace(net)
-            fx_model = fx.GraphModule(tracer.root, graph)
-        finally:
-            # FX leaves constants on the root even after GraphModule has bound them.
-            for tensor, name in getattr(tracer, "tensor_attrs", {}).items():
-                if (
-                    isinstance(tensor, Tensor)
-                    and name not in original_attrs
-                    and vars(net).get(name) is tensor
-                ):
-                    delattr(net, name)
+        fx_model = _trace_graph_module(net, _EvalFusionTracer())
     modules = dict(fx_model.named_modules())
 
     matches = _collect_conv_bn_matches(fx_model, modules, _CONV_BN_PATTERNS)

@@ -13,7 +13,7 @@ from torch.fx.passes.shape_prop import ShapeProp
 from torch.nn.modules.batchnorm import _BatchNorm
 
 from .. import base, layer, neuron
-from ..functional.conv_bn_fusion import fuse_conv_bn_eval_modules
+from ..functional.conv_bn_fusion import _trace_graph_module, fuse_conv_bn_eval_modules
 from ...logger import logger
 
 try:
@@ -138,8 +138,7 @@ class _ModuleMapper:
     def set_module_io_shape(self, example_input: torch.Tensor):
         with base._temporary_memories(self.net):
             tracer = _ExportTracer(tuple(self.map_dict), self.fuse_bn)
-            graph = tracer.trace(self.net)
-            gm = fx.GraphModule(tracer.root, graph)
+            gm = _trace_graph_module(self.net, tracer)
             with torch.no_grad():
                 ShapeProp(gm).propagate(example_input)
 
@@ -354,6 +353,10 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
+    形状推导会在追踪成功或失败后移除 FX 添加到模型上的张量常量。
+    默认 ``fuse_bn=False`` 时，NIRTorch 会再次追踪原模型；这次追踪捕获的张量常量
+    可能留在模型上，重复导出时可能累积。
+
     ``BatchNorm`` 默认不在支持范围内。 ``fuse_bn=True`` 时， ``net`` 必须已处于 ``eval()`` 模式，
     本函数会先把紧跟在 ``Conv1d`` / ``Conv2d`` 之后的 ``BatchNorm1d`` / ``BatchNorm2d`` 融合进卷积
     再导出，且不修改 ``net`` 或切换其模式。 ``Linear`` 后接 ``BatchNorm`` 等无法融合的场景与其它
@@ -405,6 +408,11 @@ def export_to_nir(
     Tracing errors from models, custom modules, and composition containers
     propagate unchanged. Unused modules do not prevent export; these diagnostics
     do not validate support for arbitrary FX operations.
+
+    Shape inference removes tensor constants added to the model by FX on both
+    success and failure. With the default ``fuse_bn=False``, NIRTorch traces
+    the original model again. Tensor constants captured by this second trace
+    can remain on the model and accumulate across exports.
 
     ``BatchNorm`` is not supported by default. With ``fuse_bn=True``, ``net`` must
     already be in ``eval()`` mode, and each ``BatchNorm1d`` / ``BatchNorm2d`` that

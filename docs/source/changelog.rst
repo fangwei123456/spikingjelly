@@ -52,7 +52,8 @@ spikingjelly.activation_based.model
 spikingjelly.activation_based.nir_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``export_to_nir`` accepts ``fuse_bn=False``; with ``fuse_bn=True`` and an ``eval()`` model it fuses each BatchNorm that directly follows a Conv1d or Conv2d before export. Other BatchNorm placements and other export restrictions stay unsupported. Tracing runs on isolated copies of registered memories and restores the original objects.
+- ``export_to_nir`` optionally folds BatchNorm directly after Conv1d or Conv2d in evaluation mode with ``fuse_bn=True`` (default ``False``); other export restrictions still apply.
+- NIR export isolates registered memories and removes temporary FX tensor constants from shape inference, but NIRTorch’s separate conversion trace can still leave constants on the model.
 
 Fixes
 ~~~~~

@@ -182,6 +182,43 @@ def test_export_restores_memories_when_tracing_fails(nested: bool, fuse_bn: bool
     assert torch.equal(held, torch.tensor(0))
 
 
+@pytest.mark.parametrize("fail_at", [None, 1, 2])
+def test_export_releases_shape_trace_constants(fail_at):
+    offsets = []
+    user_tensor = torch.ones(2)
+
+    class Net(base.MemoryModule):
+        def forward(self, x):
+            offsets.append(self.offset)
+            x = x + self.offset
+            if len(offsets) == 1:
+                self._tensor_constant_user = user_tensor
+            if len(offsets) == fail_at:
+                raise RuntimeError("after capture")
+            return self.linear(x)
+
+    net = Net()
+    net.linear = nn.Linear(2, 2)
+    net.eval()
+    net._tensor_constant0 = user_tensor
+    leaf = torch.ones(2, requires_grad=True)
+    net.register_memory("offset", None)
+    net.offset = offset = leaf * 2
+    x = torch.zeros(1, 2)
+    if fail_at is None:
+        nir_exchange.export_to_nir(net, x)
+    else:
+        with pytest.raises(RuntimeError, match="after capture"):
+            nir_exchange.export_to_nir(net, x)
+
+    assert len(offsets) == (fail_at or 2)
+    assert all(value is not offsets[0] for value in vars(net).values())
+    assert net._tensor_constant0 is net._tensor_constant_user is user_tensor
+    assert net.offset is offset
+    net.offset.sum().backward()
+    torch.testing.assert_close(leaf.grad, torch.full_like(leaf, 2.0))
+
+
 def test_fuse_bn_preserves_memories_traced_by_fusion():
     class CountingNet(base.MemoryModule):
         def __init__(self):

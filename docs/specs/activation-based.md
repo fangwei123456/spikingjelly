@@ -66,9 +66,10 @@ optimization through model builders.
   to one tensor share a copy, but distinct views need not share storage. Fusion and
   NIR tracing use detached copies. Each scope restores the original memory dictionaries
   on exit, including setup or execution failures, so nested calls preserve queue
-  identity. Evaluation fusion also removes tensor constants that FX attaches to
-  the input model so it does not retain the copies. This does not isolate writes
-  through external aliases or other attributes.
+  identity. Evaluation fusion and NIR shape inference remove tensor constants
+  attached by their own FX tracers. The separate NIRTorch conversion trace can
+  still leave constants on the original model when `fuse_bn=False`. Temporary
+  memories do not isolate writes through external aliases or other attributes.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple
