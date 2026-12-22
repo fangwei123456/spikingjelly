@@ -22,13 +22,11 @@ parent: activation-based
   need no conversion. It commits neuron state once. Recomputing with explicit
   states leaves the committed queue objects in place.
 - `optimize_memory` changes the model in place and must run before DDP or FSDP
-  wrapping. Each probe runs on copies of registered memories and buffers.
-  Each example uses `base._temporary_memories` through forward and any backward.
-  In grad mode, differentiable memories have differentiable working copies
-  disconnected from the caller's graph. Runtime snapshots handle RNG, buffers
-  and parameter gradients separately. Names bound to the same buffer share one
-  copy. Even if a probe raises, it restores the original bindings, including
-  lazy tensor slots, without writing to buffers saved for backward.
+  wrapping. During forward and backward probes, `base._temporary_memories`
+  preserves differentiability in grad mode but disconnects the caller's graph.
+  Runtime snapshots handle RNG, buffers and parameter gradients separately.
+  Shared buffers use one copy. Even on failure, probes restore original bindings,
+  including lazy tensor slots, without writing to buffers saved for backward.
 - Levels are cumulative: 1 selective checkpointing, 2 spatial split, 3 temporal split,
   4 greedy unwrapping.
 - Spatial splitting needs `split_fn`, and temporal splitting needs `can_chunk`. Without

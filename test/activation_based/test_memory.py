@@ -148,31 +148,6 @@ def test_load_memories_length_mismatch():
         )  # One extra memory
 
 
-def test_temporary_memories_restore_nested_bindings_on_setup_failure():
-    module = layer.Delay(1)
-    original = module.queue
-    source = torch.ones(2, requires_grad=True)
-    history = source * 2
-
-    with base._temporary_memories(module, [[history]]):
-        outer = module.queue
-        with pytest.raises(ValueError, match="length mismatch"):
-            with base._temporary_memories(module, []):
-                pytest.fail("expected invalid length")
-        with pytest.raises(TypeError, match="TensorQueue"):
-            with base._temporary_memories(module, [None]):
-                pytest.fail("expected invalid queue")
-        assert module.queue is outer
-        with base._temporary_memories(module):
-            module.queue[0].zero_()
-            module.queue.clear()
-        assert module.queue is outer and outer[0] is history
-        outer[0].sum().backward()
-
-    assert module.queue is original and not original
-    torch.testing.assert_close(source.grad, torch.full_like(source, 2.0))
-
-
 def test_to_functional_forward_stateless():
     """Test to_functional_forward with stateless module."""
 

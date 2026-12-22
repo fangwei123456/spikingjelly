@@ -59,17 +59,14 @@ optimization through model builders.
   Loading state and replicating a module copy the queue container without
   severing gradients. Deep copies use independent leaf tensors, preserving
   `requires_grad` and repeated references.
-- **Temporary memories.** For a fixed set of registrations, `base._temporary_memories`
-  uses `load_memories` to bind explicit states without cloning their tensors. Callers
-  must not modify those tensors in place. Without explicit states, it clones tensors
-  from `extract_memories` independently of their autograd history. Repeated references
-  to one tensor share a copy, but distinct views need not share storage. Fusion and
-  NIR tracing use detached copies. Each scope restores the original memory dictionaries
-  on exit, including setup or execution failures, so nested calls preserve queue
-  identity. Evaluation fusion and NIR shape inference remove tensor constants
-  attached by their own FX tracers. The separate NIRTorch conversion trace can
-  still leave constants on the original model when `fuse_bn=False`. Temporary
-  memories do not isolate writes through external aliases or other attributes.
+- **Temporary memories.** With fixed registrations, `base._temporary_memories`
+  binds explicit states via `load_memories` (no in-place tensor writes allowed)
+  or clones current tensors without autograd history. Repeated references share
+  one copy; distinct views need not share storage. Nested scopes restore original
+  bindings and queue identities even on setup or execution failure. External
+  aliases and other attributes are not isolated. Evaluation fusion and NIR shape
+  inference use detached copies and remove their FX tensor constants. NIRTorch's
+  separate trace can leave constants on the original model with `fuse_bn=False`.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple

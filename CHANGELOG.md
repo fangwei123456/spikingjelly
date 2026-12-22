@@ -39,8 +39,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.nir_exchange
 
-- `export_to_nir` optionally folds BatchNorm directly after Conv1d or Conv2d in evaluation mode with `fuse_bn=True` (default `False`); other export restrictions still apply.
-- NIR export isolates registered memories and removes temporary FX tensor constants from shape inference, but NIRTorch’s separate conversion trace can still leave constants on the model.
+- `export_to_nir(..., fuse_bn=True)` folds BatchNorm directly after Conv1d or Conv2d in evaluation mode.
+- NIR export restores registered memories and clears FX shape-inference constants, but NIRTorch’s conversion trace can still leave constants on the model.
 
 ### Fixes
 
@@ -60,7 +60,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.functional
 
-- `fuse_conv_bn_eval_modules` folds Conv–BatchNorm pairs inside single-step `StepModeContainer` blocks, restores registered memories and removes temporary FX constants from the input model even if tracing fails.
+- `fuse_conv_bn_eval_modules` fuses pairs inside single-step `StepModeContainer` blocks, restores memories and removes temporary FX constants even if tracing fails.
 - `t_last_seq_to_ann_forward` and `TLastSeqToANNContainer` accept random modules such as `nn.Dropout` in training mode, drawing independent values at each time-step.
 
 #### spikingjelly.activation_based.layer

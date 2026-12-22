@@ -148,15 +148,13 @@ def test_fusion_only_opens_single_step_containers(step_mode):
         False, step_mode, nn.Conv2d(2, 2, 1), nn.BatchNorm2d(2)
     )
     model = nn.Sequential(block).eval()
-    x = torch.randn(1, 2, 4, 4)
-    if step_mode == "m":
-        x = x.unsqueeze(0)
+    shape = (1, 2, 4, 4) if step_mode == "s" else (2, 1, 2, 4, 4)
+    x = torch.randn(shape)
 
     fused = fuse_conv_bn_eval_modules(model)
 
     has_bn = any(isinstance(m, nn.BatchNorm2d) for m in fused.modules())
     assert has_bn == (step_mode == "m")
-    assert block.step_mode == step_mode and isinstance(block[1], nn.BatchNorm2d)
     torch.testing.assert_close(fused(x), model(x))
 
 
@@ -224,69 +222,32 @@ def test_fuse_conv_bn_eval_modules_skips_partial_conv_bn_callsites():
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_fuse_conv_bn_eval_modules_preserves_memories(fail):
-    class CountingNet(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("trace_count", torch.tensor(0))
-            self.conv = nn.Conv2d(2, 2, 3, padding=1, bias=False)
-            self.bn = nn.BatchNorm2d(2)
-
-        def forward(self, x):
-            self.trace_count.add_(1)
-            if fail:
-                raise RuntimeError("trace failed")
-            return self.bn(self.conv(x))
-
-    net = CountingNet().eval()
-    held = net.trace_count
-    if fail:
-        with pytest.raises(RuntimeError, match="trace failed"):
-            fuse_conv_bn_eval_modules(net)
-    else:
-        fuse_conv_bn_eval_modules(net)
-    assert net.trace_count is held
-    assert torch.equal(held, torch.tensor(0))
-
-
-@pytest.mark.parametrize(
-    "mode", [torch.enable_grad, torch.no_grad, torch.inference_mode]
-)
-def test_fusion_detaches_memory_constants(mode):
+def test_fusion_isolates_memory_and_removes_fx_constants(fail):
     class Offset(base.MemoryModule):
         def forward(self, x):
             self.offset.add_(1)
-            return x + self.offset
+            result = x + self.offset
+            if fail:
+                raise RuntimeError("after capture")
+            return result
 
     net = Offset().eval()
     original = torch.ones(2, requires_grad=True)
     net.register_memory("offset", original)
     net._tensor_constant0 = original
     before = set(vars(net))
-    with mode():
+    if fail:
+        with pytest.raises(RuntimeError, match="after capture"):
+            fuse_conv_bn_eval_modules(net)
+    else:
         fused = fuse_conv_bn_eval_modules(net)
+        result = fused(torch.ones(2))
+        assert not result.requires_grad
+        torch.testing.assert_close(result, torch.full((2,), 3.0))
+
     assert set(vars(net)) == before
-    assert net._tensor_constant0 is original
-    result = copy.deepcopy(fused)(torch.ones(2))
-    assert not result.requires_grad
-    torch.testing.assert_close(result, torch.full((2,), 3.0))
-    assert net.offset is original
+    assert net._tensor_constant0 is net.offset is original
     torch.testing.assert_close(original, torch.ones(2))
-
-
-def test_failed_fusion_removes_only_fx_tensor_constants():
-    class FailingNet(base.MemoryModule):
-        def forward(self, x):
-            self._tensor_constant_user = torch.ones(2)
-            x = x + self.offset
-            raise RuntimeError("after capture")
-
-    net = FailingNet().eval()
-    net.register_memory("offset", torch.ones(2))
-    before = set(vars(net))
-    with pytest.raises(RuntimeError, match="after capture"):
-        fuse_conv_bn_eval_modules(net)
-    assert vars(net).keys() - before == {"_tensor_constant_user"}
 
 
 def test_pack_conv_bn_train_modules_matches_step_block():

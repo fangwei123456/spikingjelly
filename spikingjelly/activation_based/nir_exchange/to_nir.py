@@ -46,7 +46,7 @@ class _ExportTracer(NIRTorchTracer):
         super().__init__(module_types)
         self.module_types = module_types
         self.fuse_bn = fuse_bn
-        self.unsupported: dict[str, nn.Module] = {}
+        self.unsupported: dict[str, type[nn.Module]] = {}
 
     def is_library_root(self, root: nn.Module) -> bool:
         # User-defined roots are networks, even when they subclass a mapped layer.
@@ -75,7 +75,7 @@ class _ExportTracer(NIRTorchTracer):
             return super().call_module(m, forward, args, kwargs)
         name = self.path_of_module(m)
         if self.is_leaf_module(m, name):
-            self.unsupported[name] = m
+            self.unsupported[name] = type(m)
             return super().call_module(m, forward, args, kwargs)
         if (
             not isinstance(m, base.StepModule)
@@ -90,24 +90,24 @@ class _ExportTracer(NIRTorchTracer):
         try:
             output = super().call_module(m, forward, args, kwargs)
         except (fx.proxy.TraceError, TypeError) as error:
-            self.unsupported[name] = m
+            self.unsupported[name] = type(m)
             self._raise_unsupported(error)
         if any(
             (node.op == "call_function" and node.target is not operator.add)
             or (node.op == "call_method" and node.target != "add")
             for node in list(self.graph.nodes)[num_nodes:]
         ):
-            self.unsupported[name] = m
+            self.unsupported[name] = type(m)
         return output
 
     def _raise_unsupported(self, cause: Optional[Exception]) -> None:
         modules = ", ".join(
-            f"'{name}' ({type(module).__module__}.{type(module).__qualname__})"
-            for name, module in self.unsupported.items()
+            f"'{name}' ({cls.__module__}.{cls.__qualname__})"
+            for name, cls in self.unsupported.items()
         )
         message = f"NIR exchange does not support these modules: {modules}."
         if not self.fuse_bn and any(
-            isinstance(module, _BatchNorm) for module in self.unsupported.values()
+            issubclass(cls, _BatchNorm) for cls in self.unsupported.values()
         ):
             message += (
                 " Pass fuse_bn=True with an eval() model to fuse a BatchNorm that "
@@ -122,19 +122,9 @@ class _ModuleMapper:
         self.dt = dt
         self.module_io_shape = {}
 
-    def prepare_for_export(
-        self, net: nn.Module, example_input: torch.Tensor, fuse_bn: bool
-    ) -> nn.Module:
-        tracer = _ExportTracer(tuple(self.map_dict), fuse_bn)
-        if fuse_bn:
-            if net.training:
-                raise ValueError("fuse_bn=True requires an eval() model.")
-            # Tracing a leaf as the FX root would inline its implementation.
-            if not tracer.is_library_root(net) or (
-                type(net) is layer.StepModeContainer and net.step_mode == "s"
-            ):
-                net = fuse_conv_bn_eval_modules(net)
-
+    def set_module_io_shape(
+        self, net: nn.Module, example_input: torch.Tensor, tracer: _ExportTracer
+    ) -> None:
         with base._temporary_memories(net):
             gm = _trace_graph_module(net, tracer)
             with torch.no_grad():
@@ -153,7 +143,6 @@ class _ModuleMapper:
                     input_shapes.append(in_node.meta["tensor_meta"].shape)
             input_shape = input_shapes[0]  # most modules has only one input
             self.module_io_shape[module] = input_shape
-        return net
 
     @property
     def map_dict(self) -> dict:
@@ -352,14 +341,8 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
-    形状推导会在追踪成功或失败后移除 FX 添加到模型上的张量常量。
-    默认 ``fuse_bn=False`` 时，NIRTorch 会再次追踪原模型；这次追踪捕获的张量常量
-    可能留在模型上，重复导出时可能累积。
-
-    ``BatchNorm`` 默认不在支持范围内。 ``fuse_bn=True`` 时， ``net`` 必须已处于 ``eval()`` 模式，
-    本函数会先把紧跟在 ``Conv1d`` / ``Conv2d`` 之后的 ``BatchNorm1d`` / ``BatchNorm2d`` 融合进卷积
-    再导出，且不修改 ``net`` 或切换其模式。 ``Linear`` 后接 ``BatchNorm`` 等无法融合的场景与其它
-    导出限制仍然生效；默认 ``fuse_bn=False`` 时，错误信息会提示 ``fuse_bn=True`` 。
+    导出成功或失败后均恢复原有记忆对象，并清理形状推导时 FX 新增的张量常量。
+    默认导出时，NIRTorch 再次追踪原模型所产生的常量可能累积。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -376,9 +359,10 @@ def export_to_nir(
         与大多数兼容 NIR 的框架一致
     :type dt: float
 
-    :param fuse_bn: 是否在导出前融合紧跟在 ``Conv1d`` / ``Conv2d`` 之后的 ``BatchNorm`` 。
-        默认为 ``False`` ，即不做任何融合。设为 ``True`` 时， ``net`` 必须已经处于 ``eval()``
-        模式；本函数不会修改 ``net`` ，也不会切换其模式
+    :param fuse_bn: 默认 ``False`` ，不支持 ``BatchNorm`` 。设为 ``True`` 时，
+        将紧跟在 ``Conv1d`` / ``Conv2d`` 后的 ``BatchNorm1d`` / ``BatchNorm2d``
+        融合进卷积。模型须已处于 ``eval()`` 模式，融合不原地修改模型或切换模式。
+        其他限制仍适用，例如不支持 ``Linear`` 后的 ``BatchNorm`` 。
     :type fuse_bn: bool
 
     :return: 转换得到的 NIRGraph 对象
@@ -408,18 +392,9 @@ def export_to_nir(
     propagate unchanged. Unused modules do not prevent export; these diagnostics
     do not validate support for arbitrary FX operations.
 
-    Shape inference removes tensor constants added to the model by FX on both
-    success and failure. With the default ``fuse_bn=False``, NIRTorch traces
-    the original model again. Tensor constants captured by this second trace
-    can remain on the model and accumulate across exports.
-
-    ``BatchNorm`` is not supported by default. With ``fuse_bn=True``, ``net`` must
-    already be in ``eval()`` mode, and each ``BatchNorm1d`` / ``BatchNorm2d`` that
-    directly follows a ``Conv1d`` / ``Conv2d`` is folded into the convolution before
-    export; ``net`` is neither modified nor switched between modes. Combinations
-    that cannot be fused, such as ``BatchNorm`` after a ``Linear``, and other
-    export restrictions still apply. With the default ``fuse_bn=False``, the error
-    message points to ``fuse_bn=True``.
+    On success or failure, export restores the original memory objects and removes
+    FX tensor constants from shape inference. With the default settings, constants
+    from NIRTorch's second trace of the original model can accumulate.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
@@ -439,10 +414,11 @@ def export_to_nir(
         consistent with other frameworks that support NIR
     :type dt: float
 
-    :param fuse_bn: whether to fuse each ``BatchNorm`` that directly follows a
-        ``Conv1d`` / ``Conv2d`` before export. Defaults to ``False``, which fuses
-        nothing. With ``True``, ``net`` must already be in ``eval()`` mode; this
-        function neither modifies ``net`` nor switches its mode
+    :param fuse_bn: By default (``False``), ``BatchNorm`` is unsupported. With
+        ``True``, fold ``BatchNorm1d`` / ``BatchNorm2d`` directly after ``Conv1d`` /
+        ``Conv2d`` into the convolution. Fusion requires ``eval()`` and does not
+        modify the model in place or switch modes. Other restrictions still apply,
+        including no support for ``BatchNorm`` after ``Linear``.
     :type fuse_bn: bool
 
     :return: the converted NIRGraph object
@@ -464,12 +440,22 @@ def export_to_nir(
         )
     if dt <= 0:
         raise ValueError("dt must be positive.")
+    if fuse_bn and net.training:
+        raise ValueError("fuse_bn=True requires an eval() model.")
 
     mapper = _ModuleMapper(dt)
-    net = mapper.prepare_for_export(net, example_input, fuse_bn)
+    module_map = mapper.map_dict
+    tracer = _ExportTracer(tuple(module_map), fuse_bn)
+    # Tracing a leaf as the FX root would inline its implementation.
+    if fuse_bn and (
+        not tracer.is_library_root(net)
+        or (type(net) is layer.StepModeContainer and net.step_mode == "s")
+    ):
+        net = fuse_conv_bn_eval_modules(net)
 
+    mapper.set_module_io_shape(net, example_input, tracer)
     with base._temporary_memories(net):
-        graph = nirtorch.torch_to_nir(net, mapper.map_dict, type_check=True)
+        graph = nirtorch.torch_to_nir(net, module_map, type_check=True)
 
     if save_path is not None:
         nir.write(save_path, graph)

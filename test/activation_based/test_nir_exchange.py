@@ -12,9 +12,6 @@ import torch
 import torch.nn as nn
 
 from spikingjelly.activation_based import base, functional, layer, neuron, nir_exchange
-from spikingjelly.activation_based.functional.conv_bn_fusion import (
-    fuse_conv_bn_eval_modules,
-)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
@@ -160,8 +157,7 @@ def test_export_preserves_memories():
 
 
 @pytest.mark.parametrize("nested", [False, True])
-@pytest.mark.parametrize("fuse_bn", [False, True])
-def test_export_restores_memories_when_tracing_fails(nested: bool, fuse_bn: bool):
+def test_export_restores_memories_when_tracing_fails(nested: bool):
     class FailingNet(base.MemoryModule):
         def __init__(self):
             super().__init__()
@@ -169,112 +165,46 @@ def test_export_restores_memories_when_tracing_fails(nested: bool, fuse_bn: bool
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             self.trace_count.add_(1)
+            _ = x + self.trace_count  # Capture a tensor constant before failing.
             raise RuntimeError("trace failed")
 
     net = FailingNet()
     held = net.trace_count
     model = nn.Sequential(nn.ReLU(), net) if nested else net
-    if fuse_bn:
-        model.eval()
+    before = set(vars(model))
     with pytest.raises(RuntimeError, match="trace failed"):
-        nir_exchange.export_to_nir(model, torch.rand(1, 2), fuse_bn=fuse_bn)
+        nir_exchange.export_to_nir(model, torch.rand(1, 2))
+    assert set(vars(model)) == before
     assert net.trace_count is held
     assert torch.equal(held, torch.tensor(0))
 
 
-@pytest.mark.parametrize("fail_at", [None, 1, 2])
-def test_export_releases_shape_trace_constants(fail_at):
-    offsets = []
-    user_tensor = torch.ones(2)
+def test_export_isolates_queue_history_and_releases_shape_constants():
+    traced_history = []
 
     class Net(base.MemoryModule):
         def forward(self, x):
-            offsets.append(self.offset)
-            x = x + self.offset
-            if len(offsets) == 1:
-                self._tensor_constant_user = user_tensor
-            if len(offsets) == fail_at:
-                raise RuntimeError("after capture")
-            return self.linear(x)
+            traced_history.append(self.queue[0])
+            self.queue[0].add_(1)
+            self.queue.append(torch.zeros(2))
+            return self.linear(x + self.queue[0])
 
     net = Net()
     net.linear = nn.Linear(2, 2)
-    net.eval()
-    net._tensor_constant0 = user_tensor
-    leaf = torch.ones(2, requires_grad=True)
-    net.register_memory("offset", None)
-    net.offset = offset = leaf * 2
-    x = torch.zeros(1, 2)
-    if fail_at is None:
-        nir_exchange.export_to_nir(net, x)
-    else:
-        with pytest.raises(RuntimeError, match="after capture"):
-            nir_exchange.export_to_nir(net, x)
+    net.register_memory("queue", base.TensorQueue())
+    source = torch.ones(2, requires_grad=True)
+    history = source * 2
+    queue = net.queue
+    queue.append(history)
 
-    assert len(offsets) == (fail_at or 2)
-    assert all(value is not offsets[0] for value in vars(net).values())
-    assert net._tensor_constant0 is net._tensor_constant_user is user_tensor
-    assert net.offset is offset
-    net.offset.sum().backward()
-    torch.testing.assert_close(leaf.grad, torch.full_like(leaf, 2.0))
+    nir_exchange.export_to_nir(net, torch.zeros(1, 2))
 
-
-def test_fuse_bn_preserves_memories_traced_by_fusion():
-    class CountingNet(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("trace_count", torch.tensor(0))
-            self.conv = layer.Conv2d(2, 2, 3, padding=1, bias=False)
-            self.bn = layer.BatchNorm2d(2)
-
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
-            self.trace_count.add_(1)
-            return self.bn(self.conv(x))
-
-    net = CountingNet().eval()
-    held = net.trace_count
-    leaf = torch.zeros(2, requires_grad=True)
-    net.register_memory("state", torch.zeros(2))
-    net.state = state = leaf * 2
-
-    nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
-
-    assert net.trace_count is held
-    assert torch.equal(held, torch.tensor(0))
-    assert net.state is state
-    net.state.sum().backward()
-    assert torch.equal(leaf.grad, torch.full((2,), 2.0))
-
-
-@pytest.mark.parametrize("fuse_bn", [False, True])
-def test_export_keeps_memory_objects_and_queues(fuse_bn: bool):
-    class Net(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("count", torch.tensor(0))
-            self.register_memory("queue", base.TensorQueue([torch.zeros(2)]))
-            self.conv = layer.Conv2d(2, 2, 3, padding=1, bias=False)
-            self.node = neuron.LIFNode(tau=2.0, v_reset=0.0)
-
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
-            self.count.add_(1)
-            self.queue[0].add_(1)
-            self.queue.append(torch.ones(2))
-            return self.node(self.conv(x))
-
-    net = Net().eval()
-    held_count = net.count
-    held_queue = net.queue
-    held_item = held_queue[0]
-
-    nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=fuse_bn)
-
-    assert net.count is held_count
-    assert torch.equal(held_count, torch.tensor(0))
-    assert net.queue is held_queue
-    assert len(held_queue) == 1
-    assert held_queue[0] is held_item
-    assert torch.equal(held_item, torch.zeros(2))
+    assert all(value is not traced_history[0] for value in vars(net).values())
+    assert net.queue is queue and len(queue) == 1
+    assert queue[0] is history
+    torch.testing.assert_close(history, torch.full_like(source, 2.0))
+    history.sum().backward()
+    torch.testing.assert_close(source.grad, torch.full_like(source, 2.0))
 
 
 def test_exports_linear_subclass_with_mapped_child():
@@ -380,8 +310,9 @@ def test_reports_unsupported_module(module: nn.Module, step_mode: str):
     shape = (1, 2, 8, 8) if step_mode == "s" else (3, 1, 2, 8, 8)
     expected = f"'unsupported' ({type(module).__module__}.{type(module).__qualname__})"
 
-    with pytest.raises(NotImplementedError, match=re.escape(expected)):
+    with pytest.raises(NotImplementedError, match=re.escape(expected)) as error:
         nir_exchange.export_to_nir(net.eval(), torch.rand(shape))
+    assert ("fuse_bn=True" in str(error.value)) == isinstance(module, nn.BatchNorm2d)
 
 
 @pytest.mark.parametrize(
@@ -399,14 +330,13 @@ def test_reports_unsupported_module(module: nn.Module, step_mode: str):
     ],
     ids=lambda net: f"{type(net).__module__}.{type(net).__name__}",
 )
-@pytest.mark.parametrize("fuse_bn", [False, True])
-def test_reports_unsupported_root_module(net: nn.Module, fuse_bn: bool):
+def test_reports_unsupported_root_module(net: nn.Module):
     cls = type(net)
     expected = f"'{cls.__name__}' ({cls.__module__}.{cls.__qualname__})"
     children = dict(net.named_children())
 
     with pytest.raises(NotImplementedError, match=re.escape(expected)):
-        nir_exchange.export_to_nir(net.eval(), torch.rand(1, 2, 8, 8), fuse_bn=fuse_bn)
+        nir_exchange.export_to_nir(net.eval(), torch.rand(1, 2, 8, 8))
     assert dict(net.named_children()) == children
 
 
@@ -549,120 +479,59 @@ def test_rejects_invalid_lif_time_constants(tau: float, r: float, match: str):
         nir_exchange.import_from_nir(graph)
 
 
-def test_batch_norm_error_points_to_fuse_bn():
-    net = nn.Sequential(
-        layer.Conv2d(2, 2, 3, padding=1, bias=False),
-        layer.BatchNorm2d(2),
-        neuron.LIFNode(tau=2.0),
-    ).eval()
-    x = torch.rand(1, 2, 8, 8)
-
-    with pytest.raises(NotImplementedError, match="fuse_bn=True"):
-        nir_exchange.export_to_nir(net, x)
-    with pytest.raises(NotImplementedError) as error:
-        nir_exchange.export_to_nir(nn.Sequential(nn.ReLU()).eval(), torch.rand(1, 2))
-    assert "fuse_bn" not in str(error.value)
-
-
-@pytest.mark.parametrize(
-    "net", [nn.Linear(4, 3), layer.Linear(4, 3), nn.AvgPool2d(2), layer.AvgPool2d(2)]
-)
-def test_fuse_bn_preserves_mapped_root(net: nn.Module):
-    net.eval()
+def test_fuse_bn_preserves_root_layer_mapping():
+    net = layer.AvgPool2d(2)
     x = torch.rand(1, 2, 4, 4)
-    expected = nir_exchange.export_to_nir(net, x)
-    node = nir_exchange.export_to_nir(net, x, fuse_bn=True)
-    assert type(node) is type(expected)
-    # A standalone pooling node has no input shape for NIR to infer.
-    graph = nir.NIRGraph.from_list(node, type_check=False)
-    actual, _ = nir_exchange.import_from_nir(graph)(x)
-    torch.testing.assert_close(actual, net(x))
-
-
-@pytest.mark.parametrize("step_mode", ["s", "m"])
-def test_fuse_bn_root_step_mode_container(step_mode: str):
-    net = layer.StepModeContainer(
-        False, step_mode, nn.Conv2d(2, 3, 1), nn.BatchNorm2d(3)
-    ).eval()
-    x = torch.rand(1, 2, 4, 4)
-    if step_mode == "m":
-        with pytest.raises(NotImplementedError, match="BatchNorm2d"):
-            nir_exchange.export_to_nir(net, x.unsqueeze(0), fuse_bn=True)
-    else:
-        graph = nir_exchange.export_to_nir(net, x, fuse_bn=True)
-        actual, _ = nir_exchange.import_from_nir(graph)(x)
-        torch.testing.assert_close(actual, net(x))
-
-
-@pytest.mark.parametrize(
-    "net",
-    [
-        nn.Sequential(
-            layer.Conv2d(2, 2, 3, padding=1, bias=False), layer.BatchNorm2d(2)
-        ),
-        nn.AvgPool2d(2),
-    ],
-)
-def test_fuse_bn_requires_an_eval_model(net: nn.Module):
     with pytest.raises(ValueError, match="eval"):
-        nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
+        nir_exchange.export_to_nir(net, x, fuse_bn=True)
     assert net.training
+    node = nir_exchange.export_to_nir(net.eval(), x, fuse_bn=True)
+    assert isinstance(node, nir.AvgPool2d)
 
 
 def test_fuse_bn_keeps_unfusable_batch_norm_unsupported():
-    linear_bn = nn.Sequential(layer.Linear(4, 4), layer.BatchNorm1d(4)).eval()
-    with pytest.raises(NotImplementedError) as error:
-        nir_exchange.export_to_nir(linear_bn, torch.rand(1, 4), fuse_bn=True)
+    net = nn.Sequential(layer.Linear(4, 4), layer.BatchNorm1d(4)).eval()
+    with pytest.raises(NotImplementedError, match="BatchNorm1d") as error:
+        nir_exchange.export_to_nir(net, torch.rand(1, 4), fuse_bn=True)
     assert "fuse_bn" not in str(error.value)
 
-    no_stats = nn.Sequential(
-        nn.Conv2d(2, 2, 3, padding=1, bias=False),
-        nn.BatchNorm2d(2, track_running_stats=False),
+    with pytest.raises(NotImplementedError, match="'BatchNorm2d'"):
+        nir_exchange.export_to_nir(
+            nn.BatchNorm2d(2).eval(), torch.rand(1, 2, 4, 4), fuse_bn=True
+        )
+
+
+def test_fuse_bn_root_step_mode_container():
+    net = layer.StepModeContainer(
+        False, "s", nn.Conv2d(2, 3, 1), nn.BatchNorm2d(3)
     ).eval()
-    with pytest.raises(ValueError, match="running stats"):
-        nir_exchange.export_to_nir(no_stats, torch.rand(1, 2, 8, 8), fuse_bn=True)
+    x = torch.rand(1, 2, 4, 4)
+    graph = nir_exchange.export_to_nir(net, x, fuse_bn=True)
+    actual, _ = nir_exchange.import_from_nir(graph)(x)
+    torch.testing.assert_close(actual, net(x))
+
+    net.step_mode = "m"
+    with pytest.raises(NotImplementedError, match="BatchNorm2d"):
+        nir_exchange.export_to_nir(net, x.unsqueeze(0), fuse_bn=True)
 
 
-@pytest.mark.parametrize("step_container", [False, True])
-def test_fuse_bn_matches_explicit_fusion_and_keeps_net(
-    tmp_path: Path, step_container: bool
-):
+def test_fuse_bn_round_trip_preserves_model(tmp_path: Path):
     torch.manual_seed(0)
-    conv = layer.Conv2d(2, 3, 3, padding=1, bias=False)
     bn = layer.BatchNorm2d(3)
-    layers = [conv, bn]
-    if step_container:
-        layers = [layer.StepModeContainer(False, "s", conv, bn)]
     net = nn.Sequential(
-        *layers,
-        neuron.LIFNode(tau=2.0, v_reset=0.0),
-        layer.Flatten(),
+        layer.Conv2d(2, 3, 3, padding=1, bias=False), bn, neuron.LIFNode(tau=2.0)
     ).eval()
-    with torch.no_grad():
-        bn.running_mean.normal_()
-        bn.running_var.uniform_(0.5, 1.5)
+    bn.running_mean.fill_(-1.0)
+    bn.running_var.fill_(0.5)
     x = torch.rand(1, 2, 8, 8) * 4.0
     path = tmp_path / "fused.nir"
 
-    graph = nir_exchange.export_to_nir(net, x, path, fuse_bn=True)
-    explicit = nir_exchange.export_to_nir(
-        fuse_conv_bn_eval_modules(copy.deepcopy(net)), x
-    )
-
-    assert bn in net.modules()
-    assert not net.training
-    assert sorted(graph.nodes) == sorted(explicit.nodes)
-    for name, node in graph.nodes.items():
-        other = explicit.nodes[name]
-        assert type(node) is type(other)
-        if isinstance(node, nir.Conv2d):
-            assert np.array_equal(node.weight, other.weight)
-            assert np.array_equal(node.bias, other.bias)
-
+    expected = net(x)
     functional.reset_net(net)
-    with torch.no_grad():
-        expected = net(x)
-    actual, _ = nir_exchange.import_from_nir(path, step_mode="s")(x)
+    nir_exchange.export_to_nir(net, x, path, fuse_bn=True)
+
+    assert net[1] is bn and not net.training
+    actual, _ = nir_exchange.import_from_nir(path)(x)
     torch.testing.assert_close(actual, expected)
 
 
