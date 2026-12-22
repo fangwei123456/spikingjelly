@@ -399,13 +399,14 @@ def test_reports_unsupported_module(module: nn.Module, step_mode: str):
     ],
     ids=lambda net: f"{type(net).__module__}.{type(net).__name__}",
 )
-def test_reports_unsupported_root_module(net: nn.Module):
+@pytest.mark.parametrize("fuse_bn", [False, True])
+def test_reports_unsupported_root_module(net: nn.Module, fuse_bn: bool):
     cls = type(net)
     expected = f"'{cls.__name__}' ({cls.__module__}.{cls.__qualname__})"
     children = dict(net.named_children())
 
     with pytest.raises(NotImplementedError, match=re.escape(expected)):
-        nir_exchange.export_to_nir(net.eval(), torch.rand(1, 2, 8, 8))
+        nir_exchange.export_to_nir(net.eval(), torch.rand(1, 2, 8, 8), fuse_bn=fuse_bn)
     assert dict(net.named_children()) == children
 
 
@@ -563,11 +564,46 @@ def test_batch_norm_error_points_to_fuse_bn():
     assert "fuse_bn" not in str(error.value)
 
 
-def test_fuse_bn_requires_an_eval_model():
-    net = nn.Sequential(
-        layer.Conv2d(2, 2, 3, padding=1, bias=False), layer.BatchNorm2d(2)
-    ).train()
+@pytest.mark.parametrize(
+    "net", [nn.Linear(4, 3), layer.Linear(4, 3), nn.AvgPool2d(2), layer.AvgPool2d(2)]
+)
+def test_fuse_bn_preserves_mapped_root(net: nn.Module):
+    net.eval()
+    x = torch.rand(1, 2, 4, 4)
+    expected = nir_exchange.export_to_nir(net, x)
+    node = nir_exchange.export_to_nir(net, x, fuse_bn=True)
+    assert type(node) is type(expected)
+    # A standalone pooling node has no input shape for NIR to infer.
+    graph = nir.NIRGraph.from_list(node, type_check=False)
+    actual, _ = nir_exchange.import_from_nir(graph)(x)
+    torch.testing.assert_close(actual, net(x))
 
+
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_fuse_bn_root_step_mode_container(step_mode: str):
+    net = layer.StepModeContainer(
+        False, step_mode, nn.Conv2d(2, 3, 1), nn.BatchNorm2d(3)
+    ).eval()
+    x = torch.rand(1, 2, 4, 4)
+    if step_mode == "m":
+        with pytest.raises(NotImplementedError, match="BatchNorm2d"):
+            nir_exchange.export_to_nir(net, x.unsqueeze(0), fuse_bn=True)
+    else:
+        graph = nir_exchange.export_to_nir(net, x, fuse_bn=True)
+        actual, _ = nir_exchange.import_from_nir(graph)(x)
+        torch.testing.assert_close(actual, net(x))
+
+
+@pytest.mark.parametrize(
+    "net",
+    [
+        nn.Sequential(
+            layer.Conv2d(2, 2, 3, padding=1, bias=False), layer.BatchNorm2d(2)
+        ),
+        nn.AvgPool2d(2),
+    ],
+)
+def test_fuse_bn_requires_an_eval_model(net: nn.Module):
     with pytest.raises(ValueError, match="eval"):
         nir_exchange.export_to_nir(net, torch.rand(1, 2, 8, 8), fuse_bn=True)
     assert net.training

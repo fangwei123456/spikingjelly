@@ -48,14 +48,15 @@ class _ExportTracer(NIRTorchTracer):
         self.fuse_bn = fuse_bn
         self.unsupported: dict[str, nn.Module] = {}
 
+    def is_library_root(self, root: nn.Module) -> bool:
+        # User-defined roots are networks, even when they subclass a mapped layer.
+        return type(root).__module__.startswith(("torch.nn.", f"{_LIBRARY}.")) and (
+            self.is_leaf_module(root, "") or isinstance(root, base.StepModule)
+        )
+
     def trace(self, root: nn.Module, *args: Any, **kwargs: Any) -> fx.Graph:
-        # fx does not dispatch the root to call_module: check a library module as a
-        # child. A user-defined root is a network, so its own errors propagate.
-        if (
-            type(root) not in self.module_types
-            and type(root).__module__.startswith(("torch.nn.", f"{_LIBRARY}."))
-            and (self.is_leaf_module(root, "") or isinstance(root, base.StepModule))
-        ):
+        # FX does not dispatch the root to call_module: diagnose it as a child.
+        if type(root) not in self.module_types and self.is_library_root(root):
             wrapper = nn.Sequential(OrderedDict([(type(root).__name__, root)]))
             _ExportTracer(self.module_types, self.fuse_bn).trace(wrapper)
         graph = super().trace(root, *args, **kwargs)
@@ -117,17 +118,24 @@ class _ExportTracer(NIRTorchTracer):
 
 
 class _ModuleMapper:
-    def __init__(
-        self,
-        net: nn.Module,
-        example_input: torch.Tensor,
-        dt: float,
-        fuse_bn: bool,
-    ):
+    def __init__(self, dt: float):
         self.dt = dt
         self.module_io_shape = {}
+
+    def prepare_for_export(
+        self, net: nn.Module, example_input: torch.Tensor, fuse_bn: bool
+    ) -> nn.Module:
+        tracer = _ExportTracer(tuple(self.map_dict), fuse_bn)
+        if fuse_bn:
+            if net.training:
+                raise ValueError("fuse_bn=True requires an eval() model.")
+            # Tracing a leaf as the FX root would inline its implementation.
+            if not tracer.is_library_root(net) or (
+                type(net) is layer.StepModeContainer and net.step_mode == "s"
+            ):
+                net = fuse_conv_bn_eval_modules(net)
+
         with base._temporary_memories(net):
-            tracer = _ExportTracer(tuple(self.map_dict), fuse_bn)
             gm = _trace_graph_module(net, tracer)
             with torch.no_grad():
                 ShapeProp(gm).propagate(example_input)
@@ -145,6 +153,7 @@ class _ModuleMapper:
                     input_shapes.append(in_node.meta["tensor_meta"].shape)
             input_shape = input_shapes[0]  # most modules has only one input
             self.module_io_shape[module] = input_shape
+        return net
 
     @property
     def map_dict(self) -> dict:
@@ -456,10 +465,8 @@ def export_to_nir(
     if dt <= 0:
         raise ValueError("dt must be positive.")
 
-    if fuse_bn:
-        net = fuse_conv_bn_eval_modules(net)
-
-    mapper = _ModuleMapper(net, example_input, dt=dt, fuse_bn=fuse_bn)
+    mapper = _ModuleMapper(dt)
+    net = mapper.prepare_for_export(net, example_input, fuse_bn)
 
     with base._temporary_memories(net):
         graph = nirtorch.torch_to_nir(net, mapper.map_dict, type_check=True)
