@@ -52,6 +52,8 @@ Every explicit-state transition has the form
   environment overrides. Its Triton kernels take the number of time steps and the
   number of elements per step at runtime. They unroll the time loop up to
   `SJ_TRITON_NEURON_KERNEL_STATIC_RANGE_MAX_T`.
+  Multi-step CUDA selection is cached per device and dtype. Input dtypes missing
+  from the Triton runtime's type table use Torch/HOP before any kernel is built.
 
 Sequence-native models retain their sequence semantics (for example, MaskedPSN
 does not advance its streaming queue in sequence mode). OTTT and SLTT support
