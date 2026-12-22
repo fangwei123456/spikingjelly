@@ -99,13 +99,9 @@ def _collect_conv_bn_matches(fx_model: fx.GraphModule, modules, patterns):
 
 class _EvalFusionTracer(fx.Tracer):
     def is_leaf_module(self, m: nn.Module, module_qualified_name: str) -> bool:
-        if isinstance(
-            m,
-            (
-                _TrainConvBnWrapper,
-                base.StepModule,
-            ),
-        ):
+        if type(m) is layer.StepModeContainer and not self.root.training:
+            return m.step_mode != "s"
+        if isinstance(m, (_TrainConvBnWrapper, base.StepModule)):
             return True
         return super().is_leaf_module(m, module_qualified_name)
 
@@ -157,8 +153,24 @@ class _TrainConvBnWrapper(nn.Module):
         return self.bn(self.conv(x))
 
 
+def _trace_graph_module(net: nn.Module, tracer: fx.Tracer) -> fx.GraphModule:
+    original_attrs = set(vars(net))
+    try:
+        graph = tracer.trace(net)
+        return fx.GraphModule(tracer.root, graph)
+    finally:
+        # FX leaves constants on the root even after GraphModule has bound them.
+        for tensor, name in getattr(tracer, "tensor_attrs", {}).items():
+            if (
+                isinstance(tensor, Tensor)
+                and name not in original_attrs
+                and vars(net).get(name) is tensor
+            ):
+                delattr(net, name)
+
+
 def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
-    """
+    r"""
     **API Language** - :ref:`中文 <fuse_conv_bn_eval_modules-cn>` | :ref:`English <fuse_conv_bn_eval_modules-en>`
 
     ----
@@ -176,7 +188,18 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     :class:`spikingjelly.activation_based.layer.BatchNorm2d`,
     :class:`spikingjelly.activation_based.layer.BatchNorm3d`.
 
-    输入模型必须处于 ``eval()`` 模式; 返回值是融合后的 ``fx.GraphModule``.
+    追踪会展开单步模式下的内置 ``StepModeContainer`` 子模块，保留多步容器和原子步进模块。
+    追踪使用已注册记忆的隔离副本。无论成功还是失败，均恢复原对象，
+    并移除 FX 在输入模型上新增的张量常量。
+
+    :param net: 已处于 ``eval()`` 模式的输入模型。
+    :type net: torch.nn.Module
+    :return: 融合后的 FX 图模块。
+    :rtype: torch.fx.GraphModule
+    :raises ValueError: 模型处于训练模式，或匹配的 BatchNorm 未跟踪运行统计量、
+        缺少运行均值或方差。
+
+    ----
 
     .. _fuse_conv_bn_eval_modules-en:
 
@@ -187,22 +210,25 @@ def fuse_conv_bn_eval_modules(net: nn.Module) -> fx.GraphModule:
     SpikingJelly activation-based ``layer.Conv*`` / ``layer.BatchNorm*`` wrappers
     are supported.
 
-    The input model must be in ``eval()`` mode. The returned value is a fused
-    ``fx.GraphModule``.
+    Tracing descends into built-in single-step ``StepModeContainer`` children
+    but leaves multi-step containers and atomic step modules intact. It uses
+    isolated copies of registered memories. On success or failure it restores
+    the original objects and removes tensor constants added by FX to the input
+    model.
 
-    :param net: EN: Evaluation-mode module to transform. Chinese: 待变换的评估模式模型, 必须已经调用 ``eval()``。
+    :param net: Input model already in ``eval()`` mode.
     :type net: torch.nn.Module
-    :return: EN: Fused FX graph module. Chinese: 融合后的 FX 图模块。
+    :return: Fused FX graph module.
     :rtype: torch.fx.GraphModule
-    :raises ValueError: EN: Raised when ``net`` is still in training mode, or when a matched BatchNorm module does not track running statistics or lacks valid running mean/variance. Chinese: 当 ``net`` 仍处于训练模式时, 或者匹配到的 BatchNorm 模块未跟踪运行统计量、缺少有效的运行均值/方差时抛出。
+    :raises ValueError: If the model is in training mode or a matched BatchNorm
+        does not track running statistics or lacks a running mean or variance.
     """
 
     if net.training:
         raise ValueError("fuse_conv_bn_eval_modules only supports eval() models.")
 
-    tracer = _EvalFusionTracer()
-    graph = tracer.trace(net)
-    fx_model = fx.GraphModule(tracer.root, graph)
+    with base._temporary_memories(net):
+        fx_model = _trace_graph_module(net, _EvalFusionTracer())
     modules = dict(fx_model.named_modules())
 
     matches = _collect_conv_bn_matches(fx_model, modules, _CONV_BN_PATTERNS)

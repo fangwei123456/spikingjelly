@@ -49,6 +49,12 @@ spikingjelly.activation_based.model
   ``[N, num_classes]`` for images and sequences. Replace ``model(x).mean(0)`` with
   ``model(x)`` to preserve the batch dimension.
 
+spikingjelly.activation_based.nir_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``export_to_nir(..., fuse_bn=True)`` folds BatchNorm directly after Conv1d or Conv2d in evaluation mode.
+- NIR export restores registered memories and clears FX shape-inference constants, but NIRTorch’s conversion trace can still leave constants on the model.
+
 Fixes
 ~~~~~
 
@@ -56,12 +62,13 @@ spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``Delay``, ``MaskedPSN`` and ``SlidingPSN`` queues now follow module device and dtype conversions and stay independent across DataParallel replicas.
+- ``to_functional_forward`` and checkpoint recomputation preserve the original queue objects when restoring module state.
 - ``MemoryModule.detach()`` detaches tensors and ``TensorQueue`` histories out of place, truncating backpropagation without changing caller-owned tensors or views.
 
 spikingjelly.activation_based.memopt
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- ``optimize_memory`` probes isolate shared buffers, restore lazy tensor states and preserve gradients through tensor and queue histories, even when the example forward raises.
+- ``optimize_memory`` probes preserve shared memory tensors and shared buffers, restore lazy states and protect gradient history even when the example forward raises.
 
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -71,6 +78,7 @@ spikingjelly.activation_based.learning
 spikingjelly.activation_based.functional
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- ``fuse_conv_bn_eval_modules`` fuses pairs inside single-step ``StepModeContainer`` blocks, restores memories and removes temporary FX constants even if tracing fails.
 - ``t_last_seq_to_ann_forward`` and ``TLastSeqToANNContainer`` accept random modules such as ``nn.Dropout`` in training mode, drawing independent values at each time-step.
 
 spikingjelly.activation_based.layer

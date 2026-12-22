@@ -59,6 +59,14 @@ optimization through model builders.
   Loading state and replicating a module copy the queue container without
   severing gradients. Deep copies use independent leaf tensors, preserving
   `requires_grad` and repeated references.
+- **Temporary memories.** With fixed registrations, `base._temporary_memories`
+  binds explicit states via `load_memories` (no in-place tensor writes allowed)
+  or clones current tensors without autograd history. Repeated references share
+  one copy; distinct views need not share storage. Nested scopes restore original
+  bindings and queue identities even on setup or execution failure. External
+  aliases and other attributes are not isolated. Evaluation fusion and NIR shape
+  inference use detached copies and remove their FX tensor constants. NIRTorch's
+  separate trace can leave constants on the original model with `fuse_bn=False`.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple
@@ -86,7 +94,9 @@ optimization through model builders.
   children are normally not `StepModule`s. Networks, blocks and attention stay plain
   `nn.Module`s. Explicit scheduling containers and modules that own independent
   temporal state may be exceptions, and must document why. The rule does not restrict
-  user modules.
+  user modules. Evaluation Conv–BatchNorm fusion traces through built-in
+  `StepModeContainer` children in single-step mode, where they act as ordinary
+  sequences. Multi-step containers and atomic step layers remain leaves.
 
 - **DropConnect state.** With `invariant=True`, `DropConnectLinear` caches boolean
   connection masks until reset and applies them to the current parameters each

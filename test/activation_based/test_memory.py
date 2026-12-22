@@ -576,13 +576,14 @@ def test_to_functional_forward_fallback_restores_state_after_error():
             raise RuntimeError("expected failure")
 
     module = FailingModule()
+    history = module.history
     functional_forward = base.to_functional_forward(module)
 
     with pytest.raises(RuntimeError, match="expected failure"):
         functional_forward((torch.tensor(1.0),), (torch.tensor(3.0), []))
 
     torch.testing.assert_close(module.state, torch.tensor(7.0))
-    assert not module.history
+    assert module.history is history and not history
 
 
 def test_apply_moves_tensor_reset_values_dtype():
