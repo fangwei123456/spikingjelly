@@ -97,7 +97,13 @@ class OTTTSpikingVGG(nn.Module):
         """
         super().__init__()
         # fc_hw sizes the classifier only; keep it out of the neuron kwargs.
-        self.fc_hw = kwargs.pop("fc_hw", 1)
+        fc_hw = kwargs.pop("fc_hw", None)
+        if fc_hw is not None and not light_classifier:
+            raise ValueError(
+                "fc_hw only sizes the lightweight classifier; the full classifier "
+                "uses a fixed 7x7 pooling."
+            )
+        self.fc_hw = 1 if fc_hw is None else fc_hw
         if weight_standardization:
             ws_scale = 2.74
         else:
