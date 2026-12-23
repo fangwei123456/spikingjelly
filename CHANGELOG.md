@@ -31,6 +31,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Added the I2EEncoder image-to-event encoder with directional difference kernels and
   separate positive and negative spike channels.
 
+#### spikingjelly.activation_based.functional
+
+- Conv1d and Conv2d STDP now use matrix products to speed up most updates, with possible differences in floating-point rounding.
+
 #### spikingjelly.activation_based.model
 
 - **Breaking change** — `Spikformer` now returns time-averaged logits shaped

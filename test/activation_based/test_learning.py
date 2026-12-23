@@ -1,4 +1,5 @@
 import gc
+from math import prod
 
 import pytest
 import torch
@@ -546,6 +547,85 @@ def test_conv_scalar_oracle_with_padding_and_stride(ndim):
     finally:
         learner.close()
     torch.testing.assert_close(dw, expected, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "rule,kernel,stride",
+    [
+        (functional.stdp_conv1d_step, (3,), (2,)),
+        (functional.stdp_conv2d_step, (2, 3), (2, 1)),
+        (functional.stdp_conv2d_step, (1, 1), (1, 2)),
+    ],
+)
+def test_conv_stdp_modulates_each_kernel_position(rule, kernel, stride):
+    spatial = tuple(k + s for k, s in zip(kernel, stride))
+    pre = torch.ones(1, 2, *spatial, dtype=torch.float16)
+    post = torch.zeros(1, 3, *([2] * len(kernel)))
+    post.flatten(2)[:, :, -1] = 1
+    trace_pre = torch.arange(pre.numel(), dtype=torch.float32).view_as(pre)
+    weight = torch.arange(6 * prod(kernel), dtype=torch.float32).view(3, 2, *kernel)
+
+    def center(w):
+        return w - w.mean()
+
+    dw, (p, q) = rule(
+        pre,
+        post,
+        (trace_pre, torch.zeros_like(post)),
+        weight,
+        stride=stride,
+        tau_pre=2.0,
+        tau_post=3.0,
+        f_pre=center,
+        f_post=center,
+    )
+    # Only the last window fires. Simultaneous pre/post spikes cancel.
+    last = trace_pre[..., *(slice(s, None) for s in stride)]
+    expected = (weight - weight.mean((0, 1), keepdim=True)) * last / 2
+    torch.testing.assert_close(dw, expected)
+    torch.testing.assert_close(p, trace_pre / 2 + pre)
+    torch.testing.assert_close(q, post)
+
+
+@pytest.mark.parametrize(
+    "device,precision", [("cpu", "highest"), ("cuda", "highest"), ("cuda", "high")]
+)
+def test_conv_stdp_preserves_weak_trace_under_autocast(device, precision):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    pre = torch.ones(1, 8, 4098, device=device)
+    post = torch.ones(1, 8, 4096, device=device)
+    weight = torch.ones(8, 8, 3, device=device)
+    rule = torch.compile(functional.stdp_conv1d_step, backend="eager", fullgraph=True)
+    previous = torch.get_float32_matmul_precision()
+    try:
+        torch.set_float32_matmul_precision(precision)
+        with torch.autocast(device):
+            dw, _ = rule(
+                pre,
+                post,
+                (torch.full_like(pre, 2.0**-12), torch.zeros_like(post)),
+                weight,
+                stride=(1,),
+                tau_pre=2.0,
+                tau_post=3.0,
+            )
+    finally:
+        torch.set_float32_matmul_precision(previous)
+    # Each of the 4096 sites contributes 2**-13 after trace decay.
+    torch.testing.assert_close(dw, torch.full_like(weight, 0.5))
+
+
+def test_conv_stdp_empty_batch_keeps_zero_gradients():
+    pre = torch.empty(0, 2, 5, requires_grad=True)
+    post = torch.empty(0, 3, 3, requires_grad=True)
+    weight = torch.ones(3, 2, 3)
+    dw, _ = functional.stdp_conv1d_step(
+        pre, post, (pre, post), weight, stride=(1,), tau_pre=2.0, tau_post=3.0
+    )
+    torch.testing.assert_close(dw, torch.zeros_like(weight))
+    dw.sum().backward()
+    assert pre.grad is not None and post.grad is not None
 
 
 def test_stdp_sequence_sum_and_gradient_injection():
