@@ -375,7 +375,11 @@ Its main limits are:
 * transposed and 3D convolutions are unsupported. The profiler rejects matrix
   gradients it cannot associate with a profiled forward call;
 * selective backward through repeated Conv and Linear calls is supported.
-  Ambiguous selective backward through repeated BatchNorm calls is rejected;
+  BatchNorm needs a matching forward for each backward call;
+* ``create_graph=True`` still counts first-order gradients. If checkpoint
+  replay and gradients cannot be distinguished, or backward leaves matrix
+  products unclassified, ``get_report()`` raises ``ValueError``. Rebind the
+  model and enter a fresh profiling context to measure a retry;
 * results come from a hardware model, not measurements from a real chip.
 
 SpikeSim Runtime Energy

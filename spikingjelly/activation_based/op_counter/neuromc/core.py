@@ -503,9 +503,12 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._stage_stack: list[str] = []
         self._stage_options: dict[str, tuple[str, bool, bool]] = {}
         self._unsupported: Counter[str] = Counter()
+        self._incomplete: str | None = None
         self._trace_mode = _TraceMode(self)
         self._matrix_forwards: dict[int, _Fragment] = {}
-        self._matrix_hooks: dict[int, tuple[RemovableHandle, list[int]]] = {}
+        self._matrix_hooks: dict[
+            tuple[int, int], tuple[RemovableHandle, list[tuple[str, int, bool]]]
+        ] = {}
         self._native_bn: list[_Fragment] = []
         self._fragments: list[_Fragment] = []
         self._bn_spikes: dict[nn.Module, list[bool]] = defaultdict(list)
@@ -554,6 +557,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._stage_stack.clear()
         self._stage_options.clear()
         self._unsupported.clear()
+        self._incomplete = None
         self._native_bn.clear()
         self._fragments.clear()
         self._bn_spikes.clear()
@@ -576,10 +580,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         try:
             return self._trace_mode.__exit__(exc_type, exc, tb)
         finally:
-            # Another autograd hook can abort backward before gradient labeling.
-            for handle, _ in self._matrix_hooks.values():
-                handle.remove()
-            self._matrix_hooks.clear()
             self._matrix_forwards.clear()
             self._module_mode.__exit__(exc_type, exc, tb)
             self._bound_model = None
@@ -630,6 +630,12 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             yield self
         finally:
             self._stage_stack.pop()
+            # An earlier autograd hook may have aborted gradient labeling.
+            if self._matrix_hooks:
+                self._incomplete = "interrupted matrix backward"
+                for handle, _ in self._matrix_hooks.values():
+                    handle.remove()
+                self._matrix_hooks.clear()
 
     @contextmanager
     def suspend(self) -> Iterator["NeuroMCEnergyProfiler"]:
@@ -718,6 +724,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             )
             return 0
 
+        if not self._bn_spikes[module]:
+            self._incomplete = "BatchNorm backward without a matching forward"
+            return 0
         self._backward_bn.add(module)
         self._fragments.append(
             self._make_bn_backward_fragment(
@@ -918,9 +927,14 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         }:
             # Inference mode can dispatch linear and conv1d/2d without decomposing.
             x, w = args[:2] if op == "aten.linear.default" else args[-2:]
-            if phase == "backward" and not recomputing:
-                self._record_matrix_gradient(op, out.numel())
-                return
+            if phase == "backward":
+                node = torch._C._current_autograd_node()
+                if node is not None and node._sequence_nr() in self._matrix_forwards:
+                    self._record_matrix_gradient(node, op, out.numel())
+                    return
+                if not recomputing:
+                    self._incomplete = f"{op} backward without a matching forward"
+                    return
             dims = self._make_loop_dims(
                 batch_size=prod(x.shape[:-1]),
                 channels_in=x.shape[-1],
@@ -934,6 +948,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             if torch.is_grad_enabled() and (x.requires_grad or w.requires_grad):
                 # Autograd allocates the backward node just before ATen dispatch.
                 sequence = torch.autograd._get_sequence_nr() - 1
+                if sequence in self._matrix_forwards:
+                    self._incomplete = "ambiguous matrix forward sequence"
+                    return
                 self._matrix_forwards[sequence] = forward
             if not recomputing:
                 self._fragments.append(forward)
@@ -945,13 +962,13 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             "aten.conv2d.default",
             "aten.conv2d.padding",
         }:
-            if recomputing:
-                return
             backward = op == "aten.convolution_backward.default"
             if backward:
                 y, x, w = args[:3]
                 transposed, _, groups, mask = args[7:]
             else:
+                if recomputing:
+                    return
                 x, w = args[:2]
                 y = out
                 if op == "aten.convolution.default":
@@ -1021,32 +1038,44 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             t_type=t_type,
         )
 
-    def _record_matrix_gradient(self, op: str, output_numel: int) -> None:
-        node = torch._C._current_autograd_node()
-        sequence = node._sequence_nr() if node is not None else None
-        if sequence not in self._matrix_forwards:
-            raise ValueError(
-                f"NeuroMC cannot match {op} backward to a profiled forward."
-            )
-        if sequence in self._matrix_hooks:
-            self._matrix_hooks[sequence][1].append(output_numel)
+    def _record_matrix_gradient(self, node, op: str, output_numel: int) -> None:
+        sequence = node._sequence_nr()
+        task = torch._C._current_graph_task_id()
+        key = (task, sequence)
+        product = (op, output_numel, torch.is_grad_enabled())
+        if key in self._matrix_hooks:
+            self._matrix_hooks[key][1].append(product)
             return
 
         # dX and dW can be identical in shape and run in either order. Label the
         # observed products by the two matrix slots returned by this backward node.
-        products = [output_numel]
+        products = [product]
 
         def label_gradients(grad_inputs, _grad_outputs):
-            handle, _ = self._matrix_hooks.pop(sequence)
+            if torch._C._current_graph_task_id() != task:
+                return
+            handle, _ = self._matrix_hooks.pop(key)
             handle.remove()
             dx, dw = grad_inputs[-2:]
-            if sorted(products) != sorted(g.numel() for g in (dx, dw) if g is not None):
-                raise ValueError(f"NeuroMC cannot identify the gradients of {op}.")
+            # Checkpoint replay temporarily enables grad inside an ordinary backward.
+            observed = [
+                (name, size)
+                for name, size, enabled in products
+                if enabled == torch.is_grad_enabled()
+            ]
+            if not observed or sorted(size for _, size in observed) != sorted(
+                g.numel() for g in (dx, dw) if g is not None
+            ):
+                self._incomplete = f"ambiguous gradients of {op}"
+                return
             self._record_gradients(
-                op, self._matrix_forwards[sequence], dx is not None, dw is not None
+                observed[0][0],
+                self._matrix_forwards[sequence],
+                dx is not None,
+                dw is not None,
             )
 
-        self._matrix_hooks[sequence] = node.register_hook(label_gradients), products
+        self._matrix_hooks[key] = node.register_hook(label_gradients), products
 
     def _record_gradients(
         self, op: str, forward: _Fragment, grad_input: bool, grad_weight: bool
@@ -1439,6 +1468,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         )
 
     def get_report(self) -> NeuroMCRuntimeEnergyReport:
+        if self._incomplete or self._matrix_hooks:
+            reason = self._incomplete or "pending matrix gradients"
+            raise ValueError(f"NeuroMC profile is incomplete: {reason}.")
         ambiguous_modules = {
             type(module).__name__
             for module in self._backward_bn

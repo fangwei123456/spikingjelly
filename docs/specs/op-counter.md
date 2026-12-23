@@ -34,6 +34,9 @@ depends-on: [neuron]
 - Convolution backward uses the requested input and weight gradients. Both
   reductions and weight-gradient input reuse stay within the convolution group.
   Matrix gradients use the corresponding forward operands and input precision.
+- Matrix products belong to one backward attempt. An interrupted or ambiguous
+  attempt invalidates the profile even if a retained graph later succeeds.
+  Entering the profiler again starts a fresh report.
 - Reports use ATen names and `source="trace"` for these operations. The mapping
   uses the executed batch of examples or matrix rows (`B`, with `T=1`). Use the
   stage and core type to distinguish forward, input gradients and weight gradients.

@@ -273,6 +273,33 @@ def test_neuromc_checkpoint_matches_backward_input(reentrant):
     }
 
 
+@pytest.mark.parametrize(
+    ("model", "shape"),
+    [
+        (nn.Conv1d(2, 3, 1, bias=False), (1, 2, 4)),
+        (nn.Linear(2, 3, bias=False), (4, 2)),
+    ],
+)
+def test_neuromc_create_graph_counts_both_gradients(model, shape):
+    x = torch.randn(shape, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        with profiler.stage("backward", phase="backward"):
+            dx, dw = torch.autograd.grad(
+                out.sum(), (x, model.weight), create_graph=True
+            )
+    assert dx.requires_grad and dw.requires_grad
+    report = profiler.get_report()
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "ann_fe": 24,
+        "ann_be": 24,
+        "ann_we": 24,
+    }
+
+
 def test_neuromc_bmm_selective_gradients_on_retained_graph():
     model = nn.Identity()
     x = torch.ones(2, 4, 4, requires_grad=True)
@@ -307,12 +334,58 @@ def test_neuromc_interrupted_backward_does_not_leak_into_next_profile():
         with profiler.stage("backward", phase="backward"):
             out.sum().backward(retain_graph=True)
     handle.remove()
+    with pytest.raises(ValueError, match="incomplete"):
+        profiler.get_report()
 
     profiler.bind_model(model)
     with profiler:
         model(x)
     out.sum().backward()
     assert profiler.get_report().primitive_counts["totals"]["mac"] == 16
+
+
+@pytest.mark.parametrize("same_stage", [False, True])
+def test_neuromc_retry_after_interrupted_matrix_backward(same_stage):
+    def interrupt(*args):
+        raise RuntimeError("interrupted")
+
+    model = nn.Linear(4, 2)
+    x = torch.randn(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        handle = out.grad_fn.register_hook(interrupt)
+        with profiler.stage("backward", phase="backward"):
+            with pytest.raises(RuntimeError, match="interrupted"):
+                out.sum().backward(retain_graph=True)
+            handle.remove()
+            with pytest.raises(ValueError, match="incomplete"):
+                profiler.get_report()
+            if same_stage:
+                out.sum().backward()
+        if not same_stage:
+            with profiler.stage("retry", phase="backward"):
+                out.sum().backward()
+        assert x.grad is not None
+        with pytest.raises(ValueError, match="incomplete"):
+            profiler.get_report()
+
+
+def test_neuromc_repeated_batchnorm_backward_rejects_incomplete_report():
+    model = nn.BatchNorm1d(4)
+    x = torch.randn(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        with profiler.stage("backward", phase="backward"):
+            out.sum().backward(retain_graph=True)
+            out.sum().backward()
+    with pytest.raises(ValueError, match="BatchNorm"):
+        profiler.get_report()
 
 
 def test_neuromc_exact_plain_sgd_optimizer_is_supported():
