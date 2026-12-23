@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import defaultdict, deque
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 from torch.overrides import resolve_name
 from torch.utils._python_dispatch import TorchDispatchMode
+from torch.utils.hooks import RemovableHandle
 
 from ..base import EnergyModelInfo, ModuleCounter, ModuleCounterMode, call_model
 from .config import MemoryHierarchyConfig
@@ -375,67 +376,27 @@ class NeuroMCRuntimeEnergyReport:
         self.mapping_summary = list(self.mapping_summary or [])
 
 
-@dataclass
-class _TraceTensor:
-    shape: tuple[int, ...]
-    dtype: torch.dtype
-    requires_grad: bool
-    is_spike: bool
-
-    @property
-    def ndim(self) -> int:
-        return len(self.shape)
-
-
-@dataclass
-class _TraceEvent:
-    op_name: str
-    stage: str
-    phase: str
-    args: Any
-    kwargs: Any
-    out: Any
-
-
-def _module_overlap_signature(fragment: _Fragment) -> tuple[Any, ...]:
+def _bn_signature(fragment: _Fragment) -> tuple[Any, ...]:
+    # The native BatchNorm kernel sees time and batch folded together.
     ld = fragment.loop_dims
     return (
         fragment.stage,
         fragment.phase,
         fragment.core_type,
-        fragment.process_key,
-        (
-            ("BT", ld["B"] * ld["T"]),
-            ("C", ld["C"]),
-            ("K", ld["K"]),
-            ("OY", ld["OY"]),
-            ("OX", ld["OX"]),
-            ("FY", ld["FY"]),
-            ("FX", ld["FX"]),
-        ),
-        fragment.input_precision_bits,
-        fragment.weight_precision_bits,
-        fragment.output_precision_bits,
-        fragment.input_numel,
-        fragment.weight_numel,
-        fragment.output_numel,
-        fragment.mac_count,
-        fragment.conv_type,
-        fragment.b_type,
-        fragment.t_type,
+        ld["B"] * ld["T"],
+        ld["C"],
+        ld["OY"],
     )
 
 
 def _tensor_numel(x: Any) -> int:
-    if isinstance(x, _TraceTensor):
-        return prod(x.shape)
     if not torch.is_tensor(x):
         return 0
     return int(x.numel())
 
 
 def _tensor_layout(
-    x: torch.Tensor | _TraceTensor, module: nn.Module | None = None
+    x: torch.Tensor, module: nn.Module | None = None
 ) -> tuple[int, int, int, tuple[int, ...]]:
     step_mode = getattr(module, "step_mode", "s") if module is not None else "s"
     if step_mode == "m":
@@ -459,47 +420,6 @@ def _tensor_layout(
     return t, b, c, spatial
 
 
-def _snapshot_trace_value(value: Any) -> Any:
-    if torch.is_tensor(value):
-        return _TraceTensor(
-            shape=tuple(int(v) for v in value.shape),
-            dtype=value.dtype,
-            requires_grad=bool(value.requires_grad),
-            is_spike=_is_spike(value),
-        )
-    if isinstance(value, tuple):
-        return tuple(_snapshot_trace_value(v) for v in value)
-    if isinstance(value, list):
-        return [_snapshot_trace_value(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _snapshot_trace_value(v) for k, v in value.items()}
-    return value
-
-
-def _is_spike_like(x: Any) -> bool:
-    if isinstance(x, _TraceTensor):
-        return x.is_spike
-    return _is_spike(x)
-
-
-def _shape_tuple(x: Any) -> tuple[int, ...]:
-    if isinstance(x, (_TraceTensor, torch.Tensor)):
-        return tuple(int(v) for v in x.shape)
-    return ()
-
-
-def _forward_core_type(is_spike_input: bool) -> str:
-    return "fp_soma" if is_spike_input else "ann_fe"
-
-
-def _grad_input_core_type(is_spike_input: bool) -> str:
-    return "bp_grad" if is_spike_input else "ann_be"
-
-
-def _weight_grad_core_type(is_spike_input: bool) -> str:
-    return "wg" if is_spike_input else "ann_we"
-
-
 def _optimizer_param_count(fragment: _Fragment) -> int:
     return fragment.loop_dims["K"] + (
         fragment.loop_dims["FX"] * fragment.loop_dims["FY"] * fragment.loop_dims["C"]
@@ -518,16 +438,16 @@ class _TraceMode(TorchDispatchMode):
     def __init__(self, profiler: "NeuroMCEnergyProfiler"):
         super().__init__()
         self.profiler = profiler
-        self.op_counts: dict[str, int] = {}
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         kwargs = {} if kwargs is None else kwargs
-        if self.profiler._suspended:
-            return func(*args, **kwargs)
-        op_name = resolve_name(func)
-        self.op_counts[op_name] = self.op_counts.get(op_name, 0) + 1
         out = func(*args, **kwargs)
-        self.profiler._maybe_record_trace_event(op_name, args, kwargs, out)
+        if not self.profiler._suspended:
+            op = resolve_name(func)
+            if op not in _AUXILIARY_ATEN_OPS and not op.startswith(
+                _IGNORED_OP_PREFIXES
+            ):
+                self.profiler._record_aten(op, args, out)
         return out
 
 
@@ -574,15 +494,15 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self.memory_config.validate()
         self._stage_stack: list[str] = []
         self._stage_options: dict[str, tuple[str, bool, bool]] = {}
-        self._warnings: list[str] = []
+        self._unsupported: Counter[str] = Counter()
         self._trace_mode = _TraceMode(self)
-        self._trace_events: list[_TraceEvent] = []
+        self._matrix_forwards: dict[int, _Fragment] = {}
+        self._matrix_hooks: dict[int, tuple[RemovableHandle, list[int]]] = {}
+        self._native_bn: list[_Fragment] = []
         self._fragments: list[_Fragment] = []
-        self._module_inputs: dict[nn.Module, list[Any]] = defaultdict(list)
-        self._backward_modules: set[nn.Module] = set()
-        self._module_conv_backward_calls = 0
+        self._bn_spikes: dict[nn.Module, list[bool]] = defaultdict(list)
+        self._backward_bn: set[nn.Module] = set()
         self._bound_model: nn.Module | None = None
-        self._trainable_param_shapes: set[tuple[int, ...]] = set()
         self._active = False
         self._suspended = False
         self._optimizer: torch.optim.Optimizer | None = None
@@ -598,9 +518,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         from ...neuron.base_node import BaseNode
 
         supported = (
-            nn.Conv1d,
-            nn.Conv2d,
-            nn.Linear,
             nn.BatchNorm1d,
             nn.BatchNorm2d,
             nn.BatchNorm3d,
@@ -610,11 +527,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             if isinstance(module, nn.Conv3d):
                 raise ValueError("NeuroMC runtime does not support nn.Conv3d yet.")
         self._bound_model = model
-        self._trainable_param_shapes = {
-            tuple(parameter.shape)
-            for parameter in model.parameters()
-            if parameter.requires_grad
-        }
         self.rules = {
             **{
                 ("forward", module_type): self._count_forward_module
@@ -633,13 +545,11 @@ class NeuroMCEnergyProfiler(ModuleCounter):
     def __enter__(self):
         self._stage_stack.clear()
         self._stage_options.clear()
-        self._warnings.clear()
-        self._trace_events.clear()
+        self._unsupported.clear()
+        self._native_bn.clear()
         self._fragments.clear()
-        self._module_inputs.clear()
-        self._backward_modules.clear()
-        self._module_conv_backward_calls = 0
-        self._trace_mode.op_counts.clear()
+        self._bn_spikes.clear()
+        self._backward_bn.clear()
         if self._module_mode is None:
             raise RuntimeError(
                 "NeuroMCEnergyProfiler.bind_model() must be called before entering."
@@ -741,22 +651,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         include_bn = self._stage_options.get(name, ("forward", False, True))[2]
         return "--" if include_bn else "without_bp_bn"
 
-    def _maybe_record_trace_event(self, op_name: str, args, kwargs, out):
-        if not self._active or self._suspended:
-            return
-        if self._stage_phase() == "backward" and torch.is_grad_enabled():
-            return
-        self._trace_events.append(
-            _TraceEvent(
-                op_name=op_name,
-                stage=self._current_stage(),
-                phase=self._stage_phase(),
-                args=_snapshot_trace_value(args),
-                kwargs=_snapshot_trace_value(kwargs),
-                out=_snapshot_trace_value(out),
-            )
-        )
-
     def _count_forward_module(
         self,
         module: nn.Module,
@@ -774,26 +668,20 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             if args
             else next(value for value in kwargs.values() if torch.is_tensor(value))
         )
-        if not isinstance(module, BaseNode) and torch.is_grad_enabled():
-            self._module_inputs[module].append(x)
-        if self._stage_phase(stage) == "backward" and torch.is_grad_enabled():
-            return 0
-        if isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Conv3d)):
-            self._fragments.append(
-                self._make_conv_forward_fragment(stage, module, x, out)
-            )
-        elif isinstance(module, nn.Linear):
-            self._fragments.append(
-                self._make_linear_forward_fragment(stage, module, x, out)
-            )
-        elif isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d)):
-            self._fragments.append(
-                self._make_bn_forward_fragment(stage, module, x, out)
-            )
-        elif isinstance(module, BaseNode):
-            self._fragments.append(
-                self._make_soma_forward_fragment(stage, module, x, out)
-            )
+        recomputing = self._stage_phase(stage) == "backward" and torch.is_grad_enabled()
+        if isinstance(module, BaseNode):
+            if not recomputing:
+                self._fragments.append(
+                    self._make_soma_forward_fragment(stage, module, x, out)
+                )
+        else:
+            spike = _is_spike(x)
+            if torch.is_grad_enabled():
+                self._bn_spikes[module].append(spike)
+            if not recomputing:
+                self._fragments.append(
+                    self._make_bn_forward_fragment(stage, module, x, out, spike)
+                )
         return 0
 
     def _count_backward_module(
@@ -816,27 +704,12 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             )
             return 0
 
-        self._backward_modules.add(module)
-        forward_input = self._module_inputs[module].pop()
-        if isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Conv3d)):
-            self._module_conv_backward_calls += 1
-            self._fragments.extend(
-                self._make_conv_backward_fragments(
-                    stage, module, forward_input, grad_input, grad_output
-                )
+        self._backward_bn.add(module)
+        self._fragments.append(
+            self._make_bn_backward_fragment(
+                stage, module, self._bn_spikes[module].pop(), grad_input, grad_output
             )
-        elif isinstance(module, nn.Linear):
-            self._fragments.extend(
-                self._make_linear_backward_fragments(
-                    stage, module, forward_input, grad_input, grad_output
-                )
-            )
-        elif isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d)):
-            self._fragments.append(
-                self._make_bn_backward_fragment(
-                    stage, module, forward_input, grad_input, grad_output
-                )
-            )
+        )
         return 0
 
     def record(self, scope: str, func: Any, value: int) -> None:
@@ -865,92 +738,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             "FX": max(int(fx), 1),
         }
 
-    def _make_conv_forward_fragment(
-        self, stage: str, module: nn.Module, x, out
-    ) -> _Fragment:
-        b_type, t_type = self._stage_position(stage)
-        is_spike_input = _is_spike(x)
-        t, b, _, _ = _tensor_layout(x, module)
-        _, _, _, out_spatial = _tensor_layout(out, module)
-        spatial = out_spatial if len(out_spatial) > 0 else (1, 1)
-        if len(spatial) == 1:
-            spatial = (spatial[0], 1)
-        kernel = (
-            tuple(module.kernel_size)
-            if isinstance(module.kernel_size, tuple)
-            else (module.kernel_size,)
-        )
-        if len(kernel) == 1:
-            kernel = (kernel[0], 1)
-        loop_dims = self._make_loop_dims(
-            batch_size=b,
-            time_steps=t,
-            # Per-group reduction size, as in NeuroMC's reference conv parser.
-            channels_in=int(module.in_channels) // int(module.groups),
-            channels_out=int(module.out_channels),
-            oy=int(spatial[0]),
-            ox=int(spatial[1]),
-            fy=int(kernel[0]),
-            fx=int(kernel[1]),
-        )
-        return _Fragment(
-            stage=stage,
-            phase="forward",
-            op_name="conv.forward",
-            core_type=_forward_core_type(is_spike_input),
-            process_key="with_nothing",
-            loop_dims=loop_dims,
-            input_precision_bits=1 if is_spike_input else 16,
-            weight_precision_bits=16,
-            output_precision_bits=16,
-            input_numel=_tensor_numel(x),
-            weight_numel=_tensor_numel(module.weight),
-            output_numel=_tensor_numel(out),
-            mac_count=self._mac_count(loop_dims),
-            b_type=b_type,
-            t_type=t_type,
-            source="module",
-        )
-
-    def _make_linear_forward_fragment(
-        self, stage: str, module: nn.Linear, x, out
-    ) -> _Fragment:
-        b_type, t_type = self._stage_position(stage)
-        is_spike_input = _is_spike(x)
-        t, batch, _, _ = _tensor_layout(x, module)
-        loop_dims = self._make_loop_dims(
-            batch_size=batch,
-            time_steps=t,
-            channels_in=int(module.in_features),
-            channels_out=int(module.out_features),
-            oy=1,
-            ox=1,
-            fy=1,
-            fx=1,
-        )
-        return _Fragment(
-            stage=stage,
-            phase="forward",
-            op_name="linear.forward",
-            core_type=_forward_core_type(is_spike_input),
-            process_key="with_nothing",
-            loop_dims=loop_dims,
-            input_precision_bits=1 if is_spike_input else 16,
-            weight_precision_bits=16,
-            output_precision_bits=16,
-            input_numel=_tensor_numel(x),
-            weight_numel=_tensor_numel(module.weight),
-            output_numel=_tensor_numel(out),
-            mac_count=self._mac_count(loop_dims),
-            b_type=b_type,
-            t_type=t_type,
-            source="module",
-        )
-
     def _make_bn_forward_fragment(
-        self, stage: str, module: nn.Module | None, x, out
+        self, stage: str, module: nn.Module | None, x, out, is_spike_input: bool
     ) -> _Fragment:
-        is_spike_input = _is_spike_like(x)
         t, batch, c, spatial = _tensor_layout(x, module)
         spatial_prod = max(prod(spatial), 1) if spatial else 1
         loop_dims = self._make_loop_dims(
@@ -979,7 +769,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 out[0] if isinstance(out, (tuple, list)) else out
             ),
             mac_count=0,
-            source="module",
+            source="module" if module is not None else "trace",
         )
 
     def _make_soma_forward_fragment(
@@ -1021,150 +811,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             source="module",
         )
 
-    def _make_conv_backward_fragments(
-        self, stage, module, forward_input, grad_input, grad_output
-    ):
-        grad_out = (
-            grad_output[0] if isinstance(grad_output, (tuple, list)) else grad_output
-        )
-        is_spike_input = _is_spike(forward_input)
-        t, batch, _, spatial = _tensor_layout(grad_out, module)
-        spatial = spatial if len(spatial) > 0 else (1, 1)
-        if len(spatial) == 1:
-            spatial = (spatial[0], 1)
-        kernel = (
-            tuple(module.kernel_size)
-            if isinstance(module.kernel_size, tuple)
-            else (module.kernel_size,)
-        )
-        if len(kernel) == 1:
-            kernel = (kernel[0], 1)
-        grad_in = (
-            grad_input[0]
-            if isinstance(grad_input, (tuple, list)) and grad_input
-            else None
-        )
-        base_loop = self._make_loop_dims(
-            batch_size=batch,
-            time_steps=t,
-            # Per-group reduction size, as in NeuroMC's reference conv parser.
-            channels_in=int(module.in_channels) // int(module.groups),
-            channels_out=int(module.out_channels),
-            oy=int(spatial[0]),
-            ox=int(spatial[1]),
-            fy=int(kernel[0]),
-            fx=int(kernel[1]),
-        )
-        fragments = []
-        if torch.is_tensor(grad_in):
-            fragments.append(
-                _Fragment(
-                    stage=stage,
-                    phase="backward",
-                    op_name="conv.backward.grad_input",
-                    core_type=_grad_input_core_type(is_spike_input),
-                    process_key="with_nothing",
-                    loop_dims=base_loop,
-                    input_precision_bits=16,
-                    weight_precision_bits=16,
-                    output_precision_bits=16,
-                    input_numel=_tensor_numel(grad_out),
-                    weight_numel=_tensor_numel(module.weight),
-                    output_numel=_tensor_numel(grad_in),
-                    mac_count=self._mac_count(base_loop),
-                    groups=int(module.groups),
-                    source="module",
-                )
-            )
-        if module.weight.requires_grad:
-            fragments.append(
-                _Fragment(
-                    stage=stage,
-                    phase="backward",
-                    op_name="conv.backward.grad_weight",
-                    core_type=_weight_grad_core_type(is_spike_input),
-                    process_key="with_nothing",
-                    loop_dims=base_loop,
-                    input_precision_bits=1 if is_spike_input else 16,
-                    weight_precision_bits=16,
-                    output_precision_bits=16,
-                    input_numel=_tensor_numel(forward_input),
-                    weight_numel=_tensor_numel(grad_out),
-                    output_numel=_tensor_numel(module.weight),
-                    mac_count=self._mac_count(base_loop),
-                    source="module",
-                )
-            )
-        return fragments
-
-    def _make_linear_backward_fragments(
-        self, stage, module, forward_input, grad_input, grad_output
-    ):
-        grad_out = (
-            grad_output[0] if isinstance(grad_output, (tuple, list)) else grad_output
-        )
-        is_spike_input = _is_spike(forward_input)
-        t, batch, _, _ = _tensor_layout(grad_out, module)
-        loop_dims = self._make_loop_dims(
-            batch_size=batch,
-            time_steps=t,
-            channels_in=int(module.in_features),
-            channels_out=int(module.out_features),
-            oy=1,
-            ox=1,
-            fy=1,
-            fx=1,
-        )
-        grad_in = (
-            grad_input[0]
-            if isinstance(grad_input, (tuple, list)) and grad_input
-            else None
-        )
-        fragments = []
-        if torch.is_tensor(grad_in):
-            fragments.append(
-                _Fragment(
-                    stage=stage,
-                    phase="backward",
-                    op_name="linear.backward.grad_input",
-                    core_type=_grad_input_core_type(is_spike_input),
-                    process_key="with_nothing",
-                    loop_dims=loop_dims,
-                    input_precision_bits=16,
-                    weight_precision_bits=16,
-                    output_precision_bits=16,
-                    input_numel=_tensor_numel(grad_out),
-                    weight_numel=_tensor_numel(module.weight),
-                    output_numel=_tensor_numel(grad_in),
-                    mac_count=self._mac_count(loop_dims),
-                    source="module",
-                )
-            )
-        if module.weight.requires_grad:
-            fragments.append(
-                _Fragment(
-                    stage=stage,
-                    phase="backward",
-                    op_name="linear.backward.grad_weight",
-                    core_type=_weight_grad_core_type(is_spike_input),
-                    process_key="with_nothing",
-                    loop_dims=loop_dims,
-                    input_precision_bits=1 if is_spike_input else 16,
-                    weight_precision_bits=16,
-                    output_precision_bits=16,
-                    input_numel=_tensor_numel(forward_input),
-                    weight_numel=_tensor_numel(grad_out),
-                    output_numel=_tensor_numel(module.weight),
-                    mac_count=self._mac_count(loop_dims),
-                    source="module",
-                )
-            )
-        return fragments
-
     def _make_bn_backward_fragment(
-        self, stage, module, forward_input, grad_input, grad_output
+        self, stage, module, is_spike_input, grad_input, grad_output
     ):
-        is_spike_input = _is_spike(forward_input)
         grad_out = (
             grad_output[0] if isinstance(grad_output, (tuple, list)) else grad_output
         )
@@ -1201,7 +850,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             output_numel=_tensor_numel(grad_in),
             mac_count=0,
             conv_type=conv_type,
-            source="module",
+            source="module" if module is not None else "trace",
         )
 
     def _make_soma_backward_fragment(self, stage, module, grad_input, grad_output):
@@ -1243,297 +892,162 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             source="module",
         )
 
-    def _mac_count(self, loop_dims: dict[str, int]) -> int:
-        return int(
-            loop_dims["B"]
-            * loop_dims["T"]
-            * loop_dims["C"]
-            * loop_dims["K"]
-            * loop_dims["OY"]
-            * loop_dims["OX"]
-            * loop_dims["FY"]
-            * loop_dims["FX"]
+    def _record_aten(self, op: str, args: tuple, out: Any) -> None:
+        stage = self._current_stage()
+        phase = self._stage_phase(stage)
+        recomputing = phase == "backward" and torch.is_grad_enabled()
+        if op in {"aten.mm.default", "aten.addmm.default", "aten.bmm.default"}:
+            x, w = args[-2:]
+            if phase == "backward" and not recomputing:
+                self._record_matrix_gradient(op, out.numel())
+                return
+            dims = self._make_loop_dims(
+                batch_size=prod(x.shape[:-1]),
+                channels_in=x.shape[-1],
+                channels_out=w.shape[-1],
+                oy=1,
+                ox=1,
+                fy=1,
+                fx=1,
+            )
+            forward = self._mac_fragment(op, x, w, out, dims)
+            if torch.is_grad_enabled() and (x.requires_grad or w.requires_grad):
+                # Autograd allocates the backward node just before ATen dispatch.
+                sequence = torch.autograd._get_sequence_nr() - 1
+                self._matrix_forwards[sequence] = forward
+            if not recomputing:
+                self._fragments.append(forward)
+        elif op in {"aten.convolution.default", "aten.convolution_backward.default"}:
+            if recomputing:
+                return
+            backward = op == "aten.convolution_backward.default"
+            if backward:
+                y, x, w = args[:3]
+                transposed, _, groups, mask = args[7:]
+            else:
+                x, w = args[:2]
+                y = out
+                transposed, _, groups = args[6:]
+            if transposed or x.ndim not in (3, 4):
+                raise ValueError(
+                    "NeuroMC only supports non-transposed Conv1d and Conv2d."
+                )
+            dims = self._make_loop_dims(
+                batch_size=x.shape[0],
+                channels_in=w.shape[1],
+                channels_out=w.shape[0],
+                oy=y.shape[2],
+                ox=y.shape[3] if y.ndim == 4 else 1,
+                fy=w.shape[2],
+                fx=w.shape[3] if w.ndim == 4 else 1,
+            )
+            forward = self._mac_fragment(op, x, w, y, dims, groups)
+            if backward:
+                self._record_gradients(op, forward, mask[0], mask[1])
+            else:
+                self._fragments.append(forward)
+        elif op == "aten.native_batch_norm.default":
+            if recomputing:
+                return
+            x = args[0]
+            if x.ndim > 4:
+                raise ValueError(
+                    "NeuroMC runtime does not support multi-step or 3D "
+                    "BatchNorm trace fallback yet."
+                )
+            self._native_bn.append(
+                self._make_bn_forward_fragment(stage, None, x, out, _is_spike(x))
+            )
+        elif op == "aten.native_batch_norm_backward.default":
+            self._native_bn.append(
+                self._make_bn_backward_fragment(
+                    stage, None, _is_spike(args[1]), out, args[0]
+                )
+            )
+        else:
+            self._unsupported[op] += 1
+
+    def _mac_fragment(self, op, x, w, y, dims, groups=1) -> _Fragment:
+        stage = self._current_stage()
+        b_type, t_type = self._stage_position(stage)
+        spike = _is_spike(x)
+        return _Fragment(
+            stage=stage,
+            phase="forward",
+            op_name=op,
+            core_type="fp_soma" if spike else "ann_fe",
+            process_key="with_nothing",
+            loop_dims=dims,
+            input_precision_bits=1 if spike else 16,
+            weight_precision_bits=16,
+            output_precision_bits=16,
+            input_numel=x.numel(),
+            weight_numel=w.numel(),
+            output_numel=y.numel(),
+            mac_count=prod(dims.values()),
+            groups=groups,
+            b_type=b_type,
+            t_type=t_type,
         )
 
-    def _matches_trainable_param_shape(self, out: Any) -> bool:
-        if not (torch.is_tensor(out) or isinstance(out, _TraceTensor)):
-            return False
-        return tuple(out.shape) in self._trainable_param_shapes
+    def _record_matrix_gradient(self, op: str, output_numel: int) -> None:
+        node = torch._C._current_autograd_node()
+        sequence = node._sequence_nr() if node is not None else None
+        if sequence not in self._matrix_forwards:
+            raise ValueError(
+                f"NeuroMC cannot match {op} backward to a profiled forward."
+            )
+        if sequence in self._matrix_hooks:
+            self._matrix_hooks[sequence][1].append(output_numel)
+            return
 
-    def _gemm_backward_fragment_kind(
-        self, x: torch.Tensor | _TraceTensor, y: torch.Tensor | _TraceTensor, out: Any
-    ) -> str | None:
-        x_req = bool(x.requires_grad)
-        y_req = bool(y.requires_grad)
-        if x_req and (not y_req):
-            return "wg"
-        if (not x_req) and y_req:
-            return "bp_grad"
-        if self._matches_trainable_param_shape(out):
-            return "wg"
-        return None
+        # dX and dW can be identical in shape and run in either order. Label the
+        # observed products by the two matrix slots returned by this backward node.
+        products = [output_numel]
 
-    def _fallback_fragments_from_trace(
-        self, *, supplemental_only: bool = False
-    ) -> list[_Fragment]:
-        fragments: list[_Fragment] = []
-        gemm_forward_is_spike: dict[
-            tuple[str, tuple[int, ...], tuple[int, ...]], deque[bool]
-        ] = defaultdict(deque)
-        supplemental_ops = {
-            "aten.convolution.default",
-            "aten.addmm.default",
-            "aten.mm.default",
-            "aten.bmm.default",
-            "aten.native_batch_norm.default",
-            "aten.native_batch_norm_backward.default",
-        }
-        for event in self._trace_events:
-            op = event.op_name
-            b_type, t_type = self._stage_position(event.stage)
-            if supplemental_only and op not in supplemental_ops:
-                continue
-            if op in _AUXILIARY_ATEN_OPS or op.startswith(_IGNORED_OP_PREFIXES):
-                continue
-            if op == "aten.convolution.default" and event.phase == "forward":
-                x, w = event.args[:2]
-                out = event.out
-                if x.ndim > 4 or out.ndim > 4:
-                    raise ValueError(
-                        "NeuroMC runtime does not support multi-step or 3D "
-                        "Conv trace fallback yet."
-                    )
-                is_spike_input = _is_spike_like(x)
-                spatial = tuple(out.shape[2:]) if out.ndim > 2 else (1, 1)
-                if len(spatial) > 2:
-                    raise ValueError(
-                        "NeuroMC runtime does not support Conv3d fallback yet."
-                    )
-                if len(spatial) == 1:
-                    spatial = (spatial[0], 1)
-                kernel = tuple(w.shape[2:]) if w.ndim > 2 else (1, 1)
-                if len(kernel) > 2:
-                    raise ValueError(
-                        "NeuroMC runtime does not support Conv3d fallback yet."
-                    )
-                if len(kernel) == 1:
-                    kernel = (kernel[0], 1)
-                loop_dims = self._make_loop_dims(
-                    batch_size=int(x.shape[0]),
-                    # args[8] is `groups`; count the per-group reduction size.
-                    channels_in=int(x.shape[1]) // int(event.args[8]),
-                    channels_out=int(out.shape[1]),
-                    oy=int(spatial[0]),
-                    ox=int(spatial[1]),
-                    fy=int(kernel[0]),
-                    fx=int(kernel[1]),
-                )
-                fragments.append(
-                    _Fragment(
-                        stage=event.stage,
-                        phase=event.phase,
-                        op_name=op,
-                        core_type=_forward_core_type(is_spike_input),
-                        process_key="with_nothing",
-                        loop_dims=loop_dims,
-                        input_precision_bits=1 if is_spike_input else 16,
-                        weight_precision_bits=16,
-                        output_precision_bits=16,
-                        input_numel=_tensor_numel(x),
-                        weight_numel=_tensor_numel(w),
-                        output_numel=_tensor_numel(out),
-                        mac_count=self._mac_count(loop_dims),
-                        b_type=b_type,
-                        t_type=t_type,
-                    )
-                )
-            elif op in {"aten.addmm.default", "aten.mm.default", "aten.bmm.default"}:
-                x = event.args[-2]
-                y = event.args[-1]
-                out = event.out
-                if event.phase == "forward":
-                    is_spike_input = _is_spike_like(x)
-                    gemm_forward_is_spike[
-                        (op, _shape_tuple(x), _shape_tuple(out))
-                    ].append(is_spike_input)
-                    batch = (
-                        int(x.shape[0]) if x.ndim == 2 else int(x.shape[0] * x.shape[1])
-                    )
-                    k = int(x.shape[-1])
-                    n = int(y.shape[-1])
-                    loop_dims = self._make_loop_dims(
-                        batch_size=batch,
-                        channels_in=k,
-                        channels_out=n,
-                        oy=1,
-                        ox=1,
-                        fy=1,
-                        fx=1,
-                    )
-                    fragments.append(
-                        _Fragment(
-                            stage=event.stage,
-                            phase=event.phase,
-                            op_name=op,
-                            core_type=_forward_core_type(is_spike_input),
-                            process_key="with_nothing",
-                            loop_dims=loop_dims,
-                            input_precision_bits=1 if is_spike_input else 16,
-                            weight_precision_bits=16,
-                            output_precision_bits=16,
-                            input_numel=_tensor_numel(x),
-                            weight_numel=_tensor_numel(y),
-                            output_numel=_tensor_numel(out),
-                            mac_count=self._mac_count(loop_dims),
-                            b_type=b_type,
-                            t_type=t_type,
-                        )
-                    )
-                else:
-                    kind = self._gemm_backward_fragment_kind(x, y, out)
-                    if kind == "wg":
-                        is_spike_input = _is_spike_like(x)
-                        if x.ndim == 2:
-                            batch = int(x.shape[-1])
-                            c = int(x.shape[0])
-                            k = int(y.shape[-1])
-                        else:
-                            batch = int(x.shape[0] * x.shape[-1])
-                            c = int(x.shape[1])
-                            k = int(y.shape[-1])
-                        loop_dims = self._make_loop_dims(
-                            batch_size=batch,
-                            channels_in=c,
-                            channels_out=k,
-                            oy=1,
-                            ox=1,
-                            fy=1,
-                            fx=1,
-                        )
-                        fragments.append(
-                            _Fragment(
-                                stage=event.stage,
-                                phase=event.phase,
-                                op_name=op,
-                                core_type=_weight_grad_core_type(is_spike_input),
-                                process_key="with_nothing",
-                                loop_dims=loop_dims,
-                                input_precision_bits=1 if is_spike_input else 16,
-                                weight_precision_bits=16,
-                                output_precision_bits=16,
-                                input_numel=_tensor_numel(x),
-                                weight_numel=_tensor_numel(y),
-                                output_numel=_tensor_numel(out),
-                                mac_count=self._mac_count(loop_dims),
-                                b_type=b_type,
-                                t_type=t_type,
-                            )
-                        )
-                    else:
-                        forward_key = (op, _shape_tuple(out), _shape_tuple(x))
-                        is_spike_input = False
-                        forward_queue = gemm_forward_is_spike.get(forward_key)
-                        if forward_queue:
-                            is_spike_input = forward_queue.pop()
-                        elif op == "aten.addmm.default":
-                            alt_key = (
-                                "aten.mm.default",
-                                _shape_tuple(out),
-                                _shape_tuple(x),
-                            )
-                            alt_queue = gemm_forward_is_spike.get(alt_key)
-                            if alt_queue:
-                                is_spike_input = alt_queue.pop()
-                        elif op == "aten.mm.default":
-                            alt_key = (
-                                "aten.addmm.default",
-                                _shape_tuple(out),
-                                _shape_tuple(x),
-                            )
-                            alt_queue = gemm_forward_is_spike.get(alt_key)
-                            if alt_queue:
-                                is_spike_input = alt_queue.pop()
-                        # Missing forward provenance should bias toward the denser,
-                        # more expensive path instead of undercounting energy.
-                        batch = (
-                            int(x.shape[0])
-                            if x.ndim == 2
-                            else int(x.shape[0] * x.shape[1])
-                        )
-                        k = int(x.shape[-1])
-                        n = int(y.shape[-1])
-                        loop_dims = self._make_loop_dims(
-                            batch_size=batch,
-                            channels_in=k,
-                            channels_out=n,
-                            oy=1,
-                            ox=1,
-                            fy=1,
-                            fx=1,
-                        )
-                        fragments.append(
-                            _Fragment(
-                                stage=event.stage,
-                                phase=event.phase,
-                                op_name=op,
-                                core_type=_grad_input_core_type(is_spike_input),
-                                process_key="with_nothing",
-                                loop_dims=loop_dims,
-                                input_precision_bits=16,
-                                weight_precision_bits=16,
-                                output_precision_bits=16,
-                                input_numel=_tensor_numel(x),
-                                weight_numel=_tensor_numel(y),
-                                output_numel=_tensor_numel(out),
-                                mac_count=self._mac_count(loop_dims),
-                                b_type=b_type,
-                                t_type=t_type,
-                            )
-                        )
-            elif op == "aten.native_batch_norm.default" and event.phase == "forward":
-                x = event.args[0]
-                if x.ndim > 4:
-                    raise ValueError(
-                        "NeuroMC runtime does not support multi-step or 3D "
-                        "BatchNorm trace fallback yet."
-                    )
-                out = (
-                    event.out[0] if isinstance(event.out, (tuple, list)) else event.out
-                )
-                fragments.append(
-                    self._make_bn_forward_fragment(event.stage, None, x, out)
-                )
-            elif op == "aten.native_batch_norm_backward.default":
-                fragments.append(
-                    self._make_bn_backward_fragment(
-                        event.stage, None, event.args[1], event.args, event.out
-                    )
-                )
-        return fragments
+        def label_gradients(grad_inputs, _grad_outputs):
+            handle, _ = self._matrix_hooks.pop(sequence)
+            handle.remove()
+            dx, dw = grad_inputs[-2:]
+            if sorted(products) != sorted(g.numel() for g in (dx, dw) if g is not None):
+                raise ValueError(f"NeuroMC cannot identify the gradients of {op}.")
+            self._record_gradients(
+                op, self._matrix_forwards[sequence], dx is not None, dw is not None
+            )
 
-    def _unsupported_ops(self) -> list[str]:
-        unsupported = []
-        for op_name, count in self._trace_mode.op_counts.items():
-            if op_name.startswith(_IGNORED_OP_PREFIXES):
-                continue
-            if op_name in _AUXILIARY_ATEN_OPS:
-                continue
-            if (
-                op_name == "aten.convolution_backward.default"
-                and count <= self._module_conv_backward_calls
-            ):
-                continue
-            if op_name in {
-                "aten.convolution.default",
-                "aten.addmm.default",
-                "aten.mm.default",
-                "aten.bmm.default",
-                "aten.native_batch_norm.default",
-                "aten.native_batch_norm_backward.default",
-            }:
-                continue
-            unsupported.append(f"{op_name} (calls={count})")
-        return sorted(unsupported)
+        self._matrix_hooks[sequence] = node.register_hook(label_gradients), products
+
+    def _record_gradients(
+        self, op: str, forward: _Fragment, grad_input: bool, grad_weight: bool
+    ) -> None:
+        spike = forward.input_precision_bits == 1
+        backward = replace(
+            forward,
+            stage=self._current_stage(),
+            phase="backward",
+            op_name=op,
+            b_type=0,
+            t_type=0,
+        )
+        if grad_input:
+            self._fragments.append(
+                replace(
+                    backward,
+                    core_type="bp_grad" if spike else "ann_be",
+                    input_precision_bits=16,
+                    input_numel=forward.output_numel,
+                    output_numel=forward.input_numel,
+                )
+            )
+        if grad_weight:
+            self._fragments.append(
+                replace(
+                    backward,
+                    core_type="wg" if spike else "ann_we",
+                    weight_numel=forward.output_numel,
+                    output_numel=forward.weight_numel,
+                )
+            )
 
     def _extra_counts(self, fragment: _Fragment) -> dict[str, int]:
         counts = {"mux": 0, "add": 0, "mul": 0, "comp": 0, "sqrt": 0}
@@ -1896,8 +1410,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
     def get_report(self) -> NeuroMCRuntimeEnergyReport:
         ambiguous_modules = {
             type(module).__name__
-            for module in self._backward_modules
-            if self._module_inputs[module]
+            for module in self._backward_bn
+            if self._bn_spikes[module]
         }
         if ambiguous_modules:
             raise ValueError(
@@ -1905,25 +1419,20 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 "modules: " + ", ".join(sorted(ambiguous_modules))
             )
         fragments = list(self._fragments)
-        trace_fragments = self._fallback_fragments_from_trace(
-            supplemental_only=bool(fragments)
+        unmatched_bn = Counter(
+            _bn_signature(f) for f in fragments if f.process_key == "with_bn"
         )
-        if fragments:
-            existing_signatures = {
-                _module_overlap_signature(fragment)
-                for fragment in fragments
-                if fragment.source == "module"
-            }
-            fragments.extend(
-                fragment
-                for fragment in trace_fragments
-                if _module_overlap_signature(fragment) not in existing_signatures
-            )
-        else:
-            fragments = trace_fragments
+        for fragment in self._native_bn:
+            signature = _bn_signature(fragment)
+            if unmatched_bn[signature]:
+                unmatched_bn[signature] -= 1
+            else:
+                fragments.append(fragment)
 
-        unsupported = self._unsupported_ops()
-        if unsupported:
+        if self._unsupported:
+            unsupported = sorted(
+                f"{op} (calls={count})" for op, count in self._unsupported.items()
+            )
             raise ValueError(
                 "NeuroMC runtime does not support these aten ops: "
                 + ", ".join(unsupported[:30])
@@ -1942,7 +1451,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         primitive_by_op = defaultdict(lambda: defaultdict(int))
         memory_bits_by_level = defaultdict(lambda: defaultdict(int))
         mapping_summary = []
-        warnings = list(self._warnings)
 
         energy_mac = 0.0
         energy_base_memory = 0.0
@@ -2065,7 +1573,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             energy_by_op=dict(energy_by_op),
             primitive_counts=primitive_counts,
             memory_bits_by_level=memory_report,
-            warnings=warnings,
             energy_mac_pj=energy_mac,
             energy_base_memory_pj=energy_base_memory,
             energy_extra_memory_pj=energy_extra_memory,
