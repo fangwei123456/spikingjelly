@@ -239,7 +239,15 @@ class SHDFrameCustomIntegrateBuilder(_SHDFrameBuilder):
         return _custom_frames_root(self.cfg)
 
 
-class SpikingHeidelbergDigits(NeuromorphicDatasetFolder):
+class _NumericClassOrder:
+    """Number the frame class directories ``"0"``, ``"1"``, ... by their value."""
+
+    def find_classes(self, directory):
+        classes = sorted(super().find_classes(directory)[0], key=int)
+        return classes, {name: index for index, name in enumerate(classes)}
+
+
+class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
     def __init__(
         self,
         root: str,
@@ -477,7 +485,7 @@ class SpikingHeidelbergDigits(NeuromorphicDatasetFolder):
         return state
 
 
-class SpikingSpeechCommands(NeuromorphicDatasetFolder):
+class SpikingSpeechCommands(_NumericClassOrder, NeuromorphicDatasetFolder):
     def __init__(
         self,
         root: str,

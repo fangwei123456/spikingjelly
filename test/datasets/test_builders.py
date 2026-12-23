@@ -13,6 +13,7 @@ from spikingjelly.datasets.shd import (
     SHDFrameCustomIntegrateBuilder,
     SHDFrameFixedNumberBuilder,
     SpikingHeidelbergDigits,
+    SpikingSpeechCommands,
 )
 from spikingjelly.datasets import bullying10k, cifar10_dvs, nav_gesture
 from spikingjelly.datasets.speechcommands import SpeechCommands
@@ -363,6 +364,37 @@ def test_shd_event_dataset_works_with_spawn_workers(tmp_path):
 
     assert len(samples) == 2
     assert [sample[1].item() for sample in samples] == [1, 0]
+
+
+@pytest.mark.parametrize(
+    "dataset_cls, n_classes, splits, kwargs",
+    [
+        (SpikingHeidelbergDigits, 20, ("train", "test"), {"train": True}),
+        (SpikingSpeechCommands, 35, ("train", "valid", "test"), {"split": "train"}),
+    ],
+)
+def test_shd_and_ssc_frame_labels_match_event_labels(
+    tmp_path, dataset_cls, n_classes, splits, kwargs
+):
+    raw_root = tmp_path / "events_h5"
+    raw_root.mkdir()
+    prefix = "shd" if dataset_cls is SpikingHeidelbergDigits else "ssc"
+    labels = np.arange(n_classes)
+    for split in splits:
+        with h5py.File(raw_root / f"{prefix}_{split}.h5", "w") as h5_file:
+            spikes = h5_file.create_group("spikes")
+            spikes.create_dataset("times", data=np.tile([0.1, 0.2], (n_classes, 1)))
+            # The active unit of each sample identifies its class.
+            spikes.create_dataset("units", data=np.stack([labels, labels], axis=1))
+            h5_file.create_dataset("labels", data=labels)
+
+    dataset = dataset_cls(
+        tmp_path, data_type="frame", frames_number=2, split_by="number", **kwargs
+    )
+
+    assert len(dataset) == n_classes
+    for frames, label in dataset:
+        assert label == np.asarray(frames).sum(axis=0).argmax()
 
 
 def test_speechcommands_loads_waveform_and_label(tmp_path, monkeypatch):
