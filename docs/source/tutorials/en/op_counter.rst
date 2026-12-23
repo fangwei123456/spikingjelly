@@ -344,6 +344,8 @@ gradient metadata without adding a second forward charge.
 When reading per-operation results, use ``aten.convolution.default`` and
 ``aten.convolution_backward.default`` for convolutions. Linear operations appear
 as ``aten.mm.default``, ``aten.addmm.default`` or ``aten.bmm.default``.
+Under ``torch.inference_mode()`` PyTorch can dispatch ``aten.conv1d``,
+``aten.conv2d`` or ``aten.linear`` directly. The report uses the dispatched name.
 In ``mapping_summary``, use ``phase`` and ``core_type`` to distinguish forward,
 input gradients and weight gradients. These entries have ``source="trace"``
 and ``T=1``. For a convolution over four steps of two samples, ``B=8``.

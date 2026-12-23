@@ -1160,6 +1160,33 @@ def test_neuromc_multi_step_conv2d_reports_executed_batch():
     )
 
 
+@pytest.mark.parametrize(
+    ("model", "shape"),
+    [
+        (nn.Conv1d(4, 6, 3, groups=2), (4, 7)),
+        (
+            nn.Sequential(
+                layer.Conv2d(4, 6, 3, groups=2, padding="same", step_mode="m"),
+                layer.BatchNorm2d(6, step_mode="m"),
+                layer.Flatten(step_mode="m"),
+                layer.Linear(6 * 5 * 5, 8, step_mode="m"),
+            ),
+            (3, 2, 4, 5, 5),
+        ),
+    ],
+)
+def test_neuromc_inference_mode_matches_decomposed_aten(model, shape):
+    model.eval()
+    x = torch.randn(shape)
+    with torch.no_grad():
+        reference = op_counter.estimate_neuromc_runtime_energy(model, x)
+    with torch.inference_mode():
+        report = op_counter.estimate_neuromc_runtime_energy(model, x)
+    assert report.counts_by_core_type == reference.counts_by_core_type
+    assert report.memory_bits_by_level == reference.memory_bits_by_level
+    assert report.energy_by_core_type == reference.energy_by_core_type
+
+
 def test_neuromc_exact_multi_step_batchnorm2d_uses_true_channel_dim():
     model = layer.BatchNorm2d(4, step_mode="m")
     x = torch.randn(3, 2, 4, 5, 5)

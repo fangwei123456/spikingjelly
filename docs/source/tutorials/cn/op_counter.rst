@@ -322,7 +322,9 @@ Conv1d、Conv2d 和 Linear 的模块调用与函数调用都通过 ATen 追踪�
 
 按算子读取结果时，卷积使用 ``aten.convolution.default`` 和
 ``aten.convolution_backward.default``，线性层使用 ``aten.mm.default``、
-``aten.addmm.default`` 或 ``aten.bmm.default``。在 ``mapping_summary`` 中，
+``aten.addmm.default`` 或 ``aten.bmm.default``。在 ``torch.inference_mode()`` 下，
+PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linear``，
+报告使用实际派发的名称。在 ``mapping_summary`` 中，
 通过 ``phase`` 和 ``core_type`` 区分前向、输入梯度和权重梯度。这些条目的
 ``source="trace"``，``T=1``。例如，4 个时间步、每步 2 个样本合并执行卷积时，
 ``B=8``。矩阵乘法的 ``B`` 是各批次的总行数。多步 BatchNorm 保留时间维，

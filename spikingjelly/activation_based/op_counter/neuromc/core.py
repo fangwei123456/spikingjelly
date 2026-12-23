@@ -142,6 +142,8 @@ _EXTRA_WL2H = {
 _IGNORED_OP_PREFIXES = (
     "aten.detach",
     "aten.view",
+    "aten.flatten.",
+    "aten.unflatten.",
     "aten.t.default",
     "aten.transpose",
     "aten.permute",
@@ -686,7 +688,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                     self._make_soma_forward_fragment(stage, module, x, out)
                 )
         else:
-            spike = _is_spike(x)
+            with self.suspend():
+                spike = _is_spike(x)
             if torch.is_grad_enabled():
                 self._bn_spikes[module].append(spike)
             if not recomputing:
@@ -907,15 +910,21 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         stage = self._current_stage()
         phase = self._stage_phase(stage)
         recomputing = phase == "backward" and torch.is_grad_enabled()
-        if op in {"aten.mm.default", "aten.addmm.default", "aten.bmm.default"}:
-            x, w = args[-2:]
+        if op in {
+            "aten.mm.default",
+            "aten.addmm.default",
+            "aten.bmm.default",
+            "aten.linear.default",
+        }:
+            # Inference mode can dispatch linear and conv1d/2d without decomposing.
+            x, w = args[:2] if op == "aten.linear.default" else args[-2:]
             if phase == "backward" and not recomputing:
                 self._record_matrix_gradient(op, out.numel())
                 return
             dims = self._make_loop_dims(
                 batch_size=prod(x.shape[:-1]),
                 channels_in=x.shape[-1],
-                channels_out=w.shape[-1],
+                channels_out=out.shape[-1],
                 oy=1,
                 ox=1,
                 fy=1,
@@ -928,7 +937,14 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 self._matrix_forwards[sequence] = forward
             if not recomputing:
                 self._fragments.append(forward)
-        elif op in {"aten.convolution.default", "aten.convolution_backward.default"}:
+        elif op in {
+            "aten.convolution.default",
+            "aten.convolution_backward.default",
+            "aten.conv1d.default",
+            "aten.conv1d.padding",
+            "aten.conv2d.default",
+            "aten.conv2d.padding",
+        }:
             if recomputing:
                 return
             backward = op == "aten.convolution_backward.default"
@@ -938,17 +954,21 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             else:
                 x, w = args[:2]
                 y = out
-                transposed, _, groups = args[6:]
-            if transposed or x.ndim not in (3, 4):
+                if op == "aten.convolution.default":
+                    transposed, _, groups = args[6:]
+                else:
+                    transposed = False
+                    groups = args[6] if len(args) > 6 else 1
+            if transposed or w.ndim not in (3, 4):
                 raise ValueError(
                     "NeuroMC only supports non-transposed Conv1d and Conv2d."
                 )
             dims = self._make_loop_dims(
-                batch_size=x.shape[0],
+                batch_size=x.shape[0] if x.ndim == w.ndim else 1,
                 channels_in=w.shape[1],
                 channels_out=w.shape[0],
-                oy=y.shape[2],
-                ox=y.shape[3] if y.ndim == 4 else 1,
+                oy=y.shape[-2] if w.ndim == 4 else y.shape[-1],
+                ox=y.shape[-1] if w.ndim == 4 else 1,
                 fy=w.shape[2],
                 fx=w.shape[3] if w.ndim == 4 else 1,
             )
@@ -957,7 +977,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 self._record_gradients(op, forward, mask[0], mask[1])
             else:
                 self._fragments.append(forward)
-        elif op == "aten.native_batch_norm.default":
+        elif op in {"aten.native_batch_norm.default", "aten.batch_norm.default"}:
             if recomputing:
                 return
             x = args[0]
