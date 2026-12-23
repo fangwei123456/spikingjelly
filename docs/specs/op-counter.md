@@ -26,6 +26,20 @@ depends-on: [neuron]
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
 
+## NeuroMC runtime counting
+
+- Each executed ATen convolution or matrix product owns its compute and memory
+  costs, including gradients. Module calls and functional calls share this path.
+  Shape equality cannot identify a call or tell which gradient ran.
+- Convolution backward uses the requested input and weight gradients. Both
+  reductions and weight-gradient input reuse stay within the convolution group.
+  Matrix gradients use the corresponding forward operands and input precision.
+- Reports use ATen names and `source="trace"` for these operations. The mapping
+  uses the executed batch of examples or matrix rows (`B`, with `T=1`). Use the
+  stage and core type to distinguish forward, input gradients and weight gradients.
+- BatchNorm retains module time dimensions for per-step statistics. Neuron
+  hooks identify state updates and optimizer stages use parameter groups.
+
 ## Energy-model fidelity
 
 Each estimator reports its provenance through `EnergyModelInfo`, and new models must
