@@ -334,6 +334,22 @@ them through the fixed NeuroMC weight-stationary FE/BE/WE mapping and v1 cost
 table. Results follow the executed branches, call counts, and tensor shapes;
 unexecuted modules do not enter the report.
 
+For Conv1d, Conv2d and Linear, module and functional calls use the same ATen
+trace. Each call contributes once, even if several calls share weights and
+shapes. Convolution backward uses the requested gradients. For matrix products,
+the profiler matches the observed products to the input and weight gradients
+returned by the corresponding autograd node. Checkpoint replay supplies
+gradient metadata without adding a second forward charge.
+
+When reading per-operation results, use ``aten.convolution.default`` and
+``aten.convolution_backward.default`` for convolutions. Linear operations appear
+as ``aten.mm.default``, ``aten.addmm.default`` or ``aten.bmm.default``.
+In ``mapping_summary``, use ``phase`` and ``core_type`` to distinguish forward,
+input gradients and weight gradients. These entries have ``source="trace"``
+and ``T=1``. For a convolution over four steps of two samples, ``B=8``.
+For a matrix product, ``B`` counts all rows across the batch. Multi-step
+BatchNorm keeps its time dimension for per-step statistics.
+
 The author code uses ZigZag to derive MAC, partial-sum, and memory traffic from
 static workloads and mappings. SpikingJelly does not invoke ZigZag at runtime;
 it applies the same fixed 16x16 weight-stationary mapping to captured fragments.
@@ -354,8 +370,10 @@ Its main limits are:
   name reused in one context must keep the same options;
 * the convenience function clears existing gradients but does not call
   ``optimizer.step()`` or update parameters;
-* repeated calls to one module must all participate in backward; selective
-  backward through only some calls is rejected as ambiguous;
+* transposed and 3D convolutions are unsupported. The profiler rejects matrix
+  gradients it cannot associate with a profiled forward call;
+* selective backward through repeated Conv and Linear calls is supported.
+  Ambiguous selective backward through repeated BatchNorm calls is rejected;
 * results come from a hardware model, not measurements from a real chip.
 
 SpikeSim Runtime Energy
