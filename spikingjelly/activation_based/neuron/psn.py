@@ -389,7 +389,8 @@ class SlidingPSN(base.MemoryModule):
         .. admonition:: 注意
             :class: note
 
-            Sliding PSN 支持单步模式和多步模式，但多步模式比单步模式快得多。
+            Sliding PSN 支持单步模式和多步模式，但多步模式比单步模式快得多。两种模式都使用并更新
+            ``queue`` 中最近的 ``k`` 个输入，因此长序列可以分段输入；处理新的序列前需要调用 ``reset()``。
 
         :param k: Sliding PSN 的阶数
         :type k: int
@@ -427,6 +428,8 @@ class SlidingPSN(base.MemoryModule):
             :class: note
 
             Sliding PSN supports both single-step and multi-step mode. Multi-step mode is much faster than single-step mode.
+            Both modes use and update the last ``k`` inputs in ``queue``, so a long sequence can be passed in chunks.
+            Call ``reset()`` before a new sequence.
 
         :param k: the order of the Sliding PSN
         :type k: int
@@ -495,10 +498,16 @@ class SlidingPSN(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         x_seq = inputs[0]
-        weight = self.gen_gemm_weight(x_seq.shape[0])
-        h_seq = torch.addmm(self.bias, weight, x_seq.flatten(1)).view(x_seq.shape)
+        queue = list(states[0])
+        x_flat = x_seq.flatten(1)
+        # The first outputs also depend on the last k - 1 inputs of earlier calls.
+        history = queue[max(0, len(queue) - self.k + 1) :]
+        if history:
+            x_flat = torch.cat((torch.stack(history), x_flat))
+        weight = self.gen_gemm_weight(x_flat.shape[0])[len(history) :]
+        h_seq = torch.addmm(self.bias, weight, x_flat).view(x_seq.shape)
         output = self.surrogate_function(h_seq)
-        return (output,), (list(states[0]),)
+        return (output,), (list(x_flat[-self.k :]),)
 
     def extra_repr(self):
         return super().extra_repr() + f", order={self.k}"
