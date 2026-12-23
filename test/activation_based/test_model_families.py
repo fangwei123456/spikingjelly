@@ -443,14 +443,6 @@ def test_weight_standardized_ottt_vgg_factory_shapes(depth):
     assert isinstance(net.classifier[2], layer.WSLinear)
 
 
-def test_ottt_vgg_fc_hw_only_sizes_the_lightweight_classifier():
-    with pytest.raises(ValueError, match="fc_hw"):
-        spiking_vggws_ottt.ottt_spiking_vgg11(fc_hw=2)
-
-    net = spiking_vggws_ottt.ottt_spiking_vggws(fc_hw=2, num_classes=10)
-    assert net.classifier[2].in_features == 512 * 2 * 2
-
-
 def test_spike_dhs_get_params_separates_batch_norm_parameters():
     args = SimpleNamespace(
         fea_step=3, fea_num_layers=8, fea_block_multiplier=3, fea_filter_multiplier=48

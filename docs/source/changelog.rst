@@ -158,7 +158,7 @@ spikingjelly.datasets
 spikingjelly.activation_based.model
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- OTTT VGG models accept ``fc_hw`` only with the lightweight classifier, instead of passing it to the neuron, and raise ``ValueError`` for it with the full classifier.
+- OTTT VGG models support ``fc_hw`` for lightweight classifiers and raise ``ValueError`` for non-``None`` values with full classifiers.
 - SpikeDHS ``newFeature.get_params`` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
 - SEW-ResNet ``Bottleneck`` blocks now compute ``IAND`` as ``shortcut * (1 - residual)``, which can change outputs when reusing weights trained with ``IAND``.
 

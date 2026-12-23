@@ -66,8 +66,8 @@ class OTTTSpikingVGG(nn.Module):
         :type light_classifier: bool
         :param drop_rate: Dropout 比率
         :type drop_rate: float
-        :param kwargs: 传给 ``spiking_neuron`` 的关键字参数和分类器的 ``fc_hw``；
-            非 ``None`` 的 ``fc_hw`` 只用于轻量分类器，需要 ``light_classifier=True``
+        :param kwargs: 传给 ``spiking_neuron`` 的参数。``fc_hw`` 指定轻量分类器的池化输出边长，
+            省略或为 ``None`` 时默认为 1。
         :type kwargs: dict
         :raises ValueError: 当 ``light_classifier=False`` 且 ``fc_hw`` 不为 ``None`` 时
 
@@ -93,9 +93,8 @@ class OTTTSpikingVGG(nn.Module):
         :type light_classifier: bool
         :param drop_rate: Dropout rate
         :type drop_rate: float
-        :param kwargs: Keyword arguments for ``spiking_neuron`` and ``fc_hw`` for
-            the classifier; a non-``None`` ``fc_hw`` only sizes the lightweight
-            classifier and requires ``light_classifier=True``
+        :param kwargs: Neuron arguments and ``fc_hw``, the pooled side length for the
+            lightweight classifier (1 if omitted or ``None``).
         :type kwargs: dict
         :raises ValueError: If ``fc_hw`` is not ``None`` and ``light_classifier=False``
         """
