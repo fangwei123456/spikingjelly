@@ -4,7 +4,6 @@ from typing import Callable, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from .. import base
 from ..functional.net_config import detach_net
@@ -303,10 +302,9 @@ def fptt_online_training(
         y_t = model(x_t)
         loss = f_loss_t(y_t, target_t)
         loss += (alpha / 2.0) * sum(
-            F.mse_loss(
-                parameter,
-                w_ra[i] + previous_gradients[i] / (2.0 * alpha),
-            )
+            (parameter - (w_ra[i] + previous_gradients[i] / (2.0 * alpha)))
+            .square()
+            .sum()
             for i, parameter in enumerate(parameters)
         )
         loss.backward()

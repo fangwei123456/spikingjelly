@@ -313,6 +313,24 @@ def test_fptt_updates_parameters_and_running_average():
     torch.testing.assert_close(w_ra[0].squeeze(), average)
 
 
+def test_fptt_regularizer_does_not_depend_on_parameter_size():
+    model = nn.Linear(2, 1, bias=False).double()
+    with torch.no_grad():
+        model.weight.fill_(1.0)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = [torch.zeros_like(model.weight)]
+    x_seq = torch.zeros(1, 1, 2, dtype=torch.double)
+    targets = torch.zeros(1, 1, 1, dtype=torch.double)
+
+    fptt_online_training(
+        model, optimizer, x_seq, targets, nn.functional.mse_loss, 0.3, w_ra
+    )
+
+    # The zero input leaves only alpha / 2 * sum((w - w_ra) ** 2),
+    # so each weight moves by lr * alpha * 1.
+    torch.testing.assert_close(model.weight, torch.full_like(model.weight, 0.97))
+
+
 def test_fptt_preserves_frozen_parameter_and_running_average():
     model = nn.Sequential(
         nn.Linear(1, 1, bias=False), nn.Linear(1, 1, bias=False)
