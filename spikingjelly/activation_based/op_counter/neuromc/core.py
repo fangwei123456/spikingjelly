@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from math import prod
 from typing import Any, Callable, ContextManager, Optional
+from weakref import ReferenceType, ref
 
 import torch
 import torch.nn as nn
@@ -434,6 +435,7 @@ class _TraceMode(TorchDispatchMode):
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         kwargs = {} if kwargs is None else kwargs
+        self.profiler._bind_forward_node()
         out = func(*args, **kwargs)
         if self.profiler._capture != "suspended":
             self.profiler._record_aten(resolve_name(func), args, out)
@@ -489,7 +491,10 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._incomplete: str | None = None
         self._pending_backwards: dict[int, str | None] = {}
         self._contexts = ExitStack()
-        self._forwards: dict[int, _Fragment] = {}
+        self._pending_forward: tuple[ReferenceType[torch.Tensor], _Fragment] | None = (
+            None
+        )
+        self._forwards: dict[int, tuple[dict, _Fragment]] = {}
         self._matrix_hooks: dict[
             tuple[int, int], tuple[RemovableHandle, list[tuple[str, int, bool]]]
         ] = {}
@@ -561,6 +566,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         try:
             return self._contexts.__exit__(exc_type, exc, tb)
         finally:
+            self._pending_forward = None
             self._forwards.clear()
             self._bound_model = None
 
@@ -626,6 +632,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             raise
         finally:
             self._stage_stack.pop()
+            self._bind_forward_node()
             # An earlier autograd hook may have aborted gradient labeling.
             if self._pending_backwards or self._matrix_hooks:
                 self._incomplete = "interrupted backward"
@@ -897,13 +904,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             x, w = args[:2] if op == "aten.linear.default" else args[-2:]
             if phase == "backward":
                 node = torch._C._current_autograd_node()
-                forward = (
-                    self._forwards.get(node._sequence_nr())
-                    if node is not None
-                    else None
-                )
+                forward = self._matching_forward(node)
                 if forward is not None and forward.process_key == "with_nothing":
-                    self._record_matrix_gradient(node, task, op, out.numel())
+                    self._record_matrix_gradient(node, task, forward, op, out.numel())
                     return
                 if not recomputing or task < 0:
                     self._incomplete = f"{op} backward without a matching forward"
@@ -920,9 +923,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 fx=1,
             )
             forward = self._mac_fragment(op, x, w, out, dims)
-            self._record_forward(
-                forward, x.requires_grad or w.requires_grad, recomputing
-            )
+            self._record_forward(forward, out, recomputing)
         elif op in {"aten.native_batch_norm.default", "aten.batch_norm.default"}:
             x = args[0]
             if x.ndim > 4:
@@ -932,7 +933,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 )
             self._record_forward(
                 self._make_bn_forward_fragment(stage, x),
-                any(t is not None and t.requires_grad for t in args[:3]),
+                out[0] if isinstance(out, tuple) else out,
                 recomputing,
             )
         elif self._capture == "loss":
@@ -978,10 +979,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             else:
                 self._fragments.append(forward)
         elif op == "aten.native_batch_norm_backward.default":
-            node = torch._C._current_autograd_node()
-            forward = (
-                self._forwards.get(node._sequence_nr()) if node is not None else None
-            )
+            forward = self._matching_forward(torch._C._current_autograd_node())
             if forward is None or forward.process_key != "with_bn":
                 self._incomplete = "BatchNorm backward without a matching forward"
                 return
@@ -1000,17 +998,28 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             self._unsupported[op] += 1
 
     def _record_forward(
-        self, forward: _Fragment, requires_grad: bool, recomputing: bool
+        self, forward: _Fragment, output: torch.Tensor, recomputing: bool
     ) -> None:
-        if torch.is_grad_enabled() and requires_grad:
-            # Autograd allocates the backward node just before ATen dispatch.
-            sequence = torch.autograd._get_sequence_nr() - 1
-            if sequence in self._forwards:
-                self._incomplete = "ambiguous forward sequence"
-                return
-            self._forwards[sequence] = forward
+        if torch.is_grad_enabled():
+            # Autograd attaches grad_fn after dispatch returns.
+            self._pending_forward = ref(output), forward
         if not recomputing and self._capture == "model":
             self._fragments.append(forward)
+
+    def _bind_forward_node(self) -> None:
+        if self._pending_forward is None:
+            return
+        output_ref, forward = self._pending_forward
+        self._pending_forward = None
+        output = output_ref()
+        if output is not None and output.grad_fn is not None:
+            # Keep the node's unique metadata dictionary alive without pinning its graph.
+            metadata = output.grad_fn.metadata
+            self._forwards[id(metadata)] = metadata, forward
+
+    def _matching_forward(self, node) -> _Fragment | None:
+        entry = self._forwards.get(id(node.metadata)) if node is not None else None
+        return entry[1] if entry is not None else None
 
     def _mac_fragment(self, op, x, w, y, dims, groups=1) -> _Fragment:
         stage = self._current_stage()
@@ -1036,10 +1045,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         )
 
     def _record_matrix_gradient(
-        self, node, task: int, op: str, output_numel: int
+        self, node, task: int, forward: _Fragment, op: str, output_numel: int
     ) -> None:
-        sequence = node._sequence_nr()
-        key = (task, sequence)
+        key = (task, id(forward))
         product = (op, output_numel, torch.is_grad_enabled())
         if key in self._matrix_hooks:
             self._matrix_hooks[key][1].append(product)
@@ -1068,7 +1076,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 return
             self._record_gradients(
                 observed[0][0],
-                self._forwards[sequence],
+                forward,
                 dx is not None,
                 dw is not None,
             )

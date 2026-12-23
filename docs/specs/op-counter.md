@@ -34,6 +34,9 @@ depends-on: [neuron]
 - Convolution backward uses the requested input and weight gradients. Both
   reductions and weight-gradient input reuse stay within the convolution group.
   Matrix gradients use the corresponding forward operands and input precision.
+- Matrix and BatchNorm gradients match the exact forward autograd node.
+  Sequence numbers are thread-local, and the backward thread can differ from
+  the forward thread. An unrelated graph must never supply a matching forward.
 - Matrix products belong to one backward attempt. An interrupted or ambiguous
   attempt invalidates the profile even if a retained graph later succeeds.
   Entering the profiler again starts a fresh report.

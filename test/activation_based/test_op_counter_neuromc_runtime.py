@@ -1,4 +1,5 @@
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -329,6 +330,28 @@ def test_neuromc_loss_matrix_product_only_contributes_backward_cost():
         "ann_be": 24 + 30,
         "ann_we": 24,
     }
+
+
+@pytest.mark.parametrize("model", [nn.Linear(4, 4, bias=False), nn.BatchNorm1d(4)])
+def test_neuromc_rejects_same_shape_forward_from_another_thread(model):
+    spike = torch.ones(3, 4, requires_grad=True)
+    dense = torch.full_like(spike, 0.25, requires_grad=True)
+
+    def profile(other):
+        profiler = op_counter.NeuroMCEnergyProfiler()
+        profiler.bind_model(model)
+        with profiler:
+            with profiler.stage("forward"):
+                tracked = model(dense)
+            with profiler.stage("backward", phase="backward"):
+                (tracked + other).sum().backward()
+        return profiler.get_report()
+
+    # The first forward in each fresh thread can have the same autograd sequence.
+    with ThreadPoolExecutor(1) as producer, ThreadPoolExecutor(1) as consumer:
+        other = producer.submit(model, spike).result()
+        with pytest.raises(ValueError, match="without a matching forward"):
+            consumer.submit(profile, other).result()
 
 
 def test_neuromc_bmm_selective_gradients_on_retained_graph():
@@ -1098,9 +1121,9 @@ def test_neuromc_trace_releases_inputs_before_get_report():
     x = torch.rand(2, 4)
     ref = weakref.ref(x)
     with profiler:
-        model(x)
-    del x
-    assert ref() is None
+        model(x).sum()
+        del x
+        assert ref() is None
     assert profiler.get_report().primitive_counts["totals"]["mac"] == 24
 
 
