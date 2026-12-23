@@ -375,10 +375,12 @@ Its main limits are:
 * transposed and 3D convolutions are unsupported. The profiler rejects matrix
   gradients it cannot associate with a profiled forward call;
 * selective backward through repeated Conv and Linear calls is supported.
-  BatchNorm needs a matching forward for each backward call;
+  Each BatchNorm backward needs a matching forward. If the same BatchNorm
+  module runs several times, backpropagating through only some of its calls
+  leaves the mapping ambiguous and ``get_report()`` rejects the report;
 * ``create_graph=True`` still counts first-order gradients. If checkpoint
-  replay and gradients cannot be distinguished, or backward leaves matrix
-  products unclassified, ``get_report()`` raises ``ValueError``. Rebind the
+  replay and gradients cannot be distinguished, or a profiled backward is
+  interrupted, ``get_report()`` raises ``ValueError``. Rebind the
   model and enter a fresh profiling context to measure a retry;
 * results come from a hardware model, not measurements from a real chip.
 

@@ -300,6 +300,23 @@ def test_neuromc_create_graph_counts_both_gradients(model, shape):
     }
 
 
+@pytest.mark.parametrize("create_graph", [False, True])
+def test_neuromc_rejects_matrix_gradient_without_profiled_forward(create_graph):
+    model = nn.Linear(4, 2)
+    x = torch.randn(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            model(x)
+            with profiler.suspend():
+                out = model(x)
+        with profiler.stage("backward", phase="backward"):
+            torch.autograd.grad(out.sum(), (x, model.weight), create_graph=create_graph)
+    with pytest.raises(ValueError, match="without a matching forward"):
+        profiler.get_report()
+
+
 def test_neuromc_bmm_selective_gradients_on_retained_graph():
     model = nn.Identity()
     x = torch.ones(2, 4, 4, requires_grad=True)
@@ -345,18 +362,23 @@ def test_neuromc_interrupted_backward_does_not_leak_into_next_profile():
 
 
 @pytest.mark.parametrize("same_stage", [False, True])
-def test_neuromc_retry_after_interrupted_matrix_backward(same_stage):
+@pytest.mark.parametrize("failure", ["output", "node", "activation", "input"])
+def test_neuromc_retry_after_interrupted_matrix_backward(same_stage, failure):
     def interrupt(*args):
         raise RuntimeError("interrupted")
 
-    model = nn.Linear(4, 2)
+    model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 2))
     x = torch.randn(2, 4, requires_grad=True)
     profiler = op_counter.NeuroMCEnergyProfiler()
     profiler.bind_model(model)
     with profiler:
         with profiler.stage("forward"):
-            out = model(x)
-        handle = out.grad_fn.register_hook(interrupt)
+            hidden = model[0](x)
+            out = model[1](hidden)
+        target = {"output": out, "node": out.grad_fn, "activation": hidden, "input": x}[
+            failure
+        ]
+        handle = target.register_hook(interrupt)
         with profiler.stage("backward", phase="backward"):
             with pytest.raises(RuntimeError, match="interrupted"):
                 out.sum().backward(retain_graph=True)
