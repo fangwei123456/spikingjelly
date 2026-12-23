@@ -616,6 +616,34 @@ def test_conv_stdp_preserves_weak_trace_under_autocast(device, precision):
     torch.testing.assert_close(dw, torch.full_like(weight, 0.5))
 
 
+@pytest.mark.parametrize(
+    "rule,kernel,output",
+    [
+        (functional.stdp_conv1d_step, (1,), (4096,)),
+        (functional.stdp_conv1d_step, (3,), (4096,)),
+        (functional.stdp_conv2d_step, (2, 3), (256, 256)),
+    ],
+)
+def test_conv_stdp_subtracts_before_rounding_to_half(rule, kernel, output):
+    spatial = tuple(n + k - 1 for n, k in zip(output, kernel))
+    pre = torch.ones(1, 1, *spatial, dtype=torch.float16)
+    post = torch.ones(1, 1, *output, dtype=pre.dtype)
+    weight = torch.ones(1, 1, *kernel, dtype=pre.dtype)
+    trace_pre = torch.zeros_like(pre)
+    trace_pre[..., *kernel] = 1
+    dw, _ = rule(
+        pre,
+        post,
+        (trace_pre, torch.zeros_like(post)),
+        weight,
+        stride=(1,) * len(kernel),
+        tau_pre=2.0,
+        tau_post=2.0,
+    )
+    # Each kernel position sees the decayed trace once, even if the sums exceed FP16.
+    torch.testing.assert_close(dw, torch.full_like(weight, 0.5))
+
+
 def test_conv_stdp_empty_batch_keeps_zero_gradients():
     pre = torch.empty(0, 2, 5, requires_grad=True)
     post = torch.empty(0, 3, 3, requires_grad=True)

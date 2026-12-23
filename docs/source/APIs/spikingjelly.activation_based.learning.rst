@@ -118,12 +118,14 @@ For Conv1d and Conv2d, each modulation function receives one
 multiplication outside autocast, with at least FP32 precision. To preserve weak
 trace updates, STDP uses FP64 on CPU and on CUDA when matrix multiplication
 allows TF32.
-The weight update retains the weight dtype. Reduction order can affect rounding.
+Only the final difference of the modulated correlations is cast to the weight
+dtype. Reduction order can affect rounding.
 
 对于 Conv1d 和 Conv2d，每个调制函数按卷积核位置接收形状为
 ``[C_out, C_in]`` 的权重切片。相关性通过矩阵乘法计算，计算时关闭 autocast，
 使用至少 FP32 精度。CPU 上以及允许矩阵乘法使用 TF32 的 CUDA 上使用
-FP64，以保留微弱的 trace 更新。权重更新量与权重的 dtype 相同，归约顺序可能影响舍入。
+FP64，以保留微弱的 trace 更新。两个相关项经调制后相减，仅将最终差值转换为
+权重的 dtype。归约顺序可能影响舍入。
 
 Reward timing / 奖励时间对齐
 --------------------------------------------------------------------------------

@@ -395,7 +395,7 @@ def _conv_correlation(x, y, weight_shape, stride):
     if kernel_size.numel() == 1:
         sites = tuple(slice(None, None, s) for s in stride)
         x = x[..., *sites].movedim(1, 0).to(acc_dtype).flatten(1)
-        return (y @ x.T).view(weight_shape).to(dtype)
+        return (y @ x.T).view(weight_shape)
     x = x.movedim(1, -1).to(acc_dtype, memory_format=torch.contiguous_format)
     for dim, (kernel, step) in enumerate(zip(kernel_size, stride), 1):
         x = x.unfold(dim, kernel, step)
@@ -406,9 +406,9 @@ def _conv_correlation(x, y, weight_shape, stride):
         return (y @ columns).reshape(*weight_shape[:2], kernel_size[-1])
 
     if len(stride) == 1:
-        return contract(x).to(dtype)
+        return contract(x)
     # Avoid materializing the full 2D window matrix.
-    return torch.stack([contract(row) for row in x.unbind(-2)], 2).to(dtype)
+    return torch.stack([contract(row) for row in x.unbind(-2)], 2)
 
 
 def _stdp_conv_step(
@@ -448,6 +448,7 @@ def _stdp_conv_step(
             -(f_pre(w) * ltd[..., *position]) + f_post(w) * ltp[..., *position]
         )
     dw = updates[0] if len(updates) == 1 else torch.stack(updates, 2)
+    # Rounding the correlations separately can erase or overflow a finite update.
     return dw.view_as(weight).to(weight.dtype), (trace_pre, trace_post)
 
 
