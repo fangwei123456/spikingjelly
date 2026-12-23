@@ -292,6 +292,29 @@ def test_neuromc_bmm_selective_gradients_on_retained_graph():
     ] == [("forward", "fp_soma", 128), ("input", "bp_grad", 128), ("weight", "wg", 128)]
 
 
+def test_neuromc_interrupted_backward_does_not_leak_into_next_profile():
+    def interrupt(*args):
+        raise RuntimeError("interrupted")
+
+    model = nn.Linear(4, 2)
+    x = torch.randn(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with pytest.raises(RuntimeError, match="interrupted"), profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        handle = out.grad_fn.register_hook(interrupt)
+        with profiler.stage("backward", phase="backward"):
+            out.sum().backward(retain_graph=True)
+    handle.remove()
+
+    profiler.bind_model(model)
+    with profiler:
+        model(x)
+    out.sum().backward()
+    assert profiler.get_report().primitive_counts["totals"]["mac"] == 16
+
+
 def test_neuromc_exact_plain_sgd_optimizer_is_supported():
     model = nn.Linear(4, 2)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)

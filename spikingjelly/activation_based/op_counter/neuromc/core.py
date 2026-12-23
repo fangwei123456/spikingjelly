@@ -574,6 +574,11 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         try:
             return self._trace_mode.__exit__(exc_type, exc, tb)
         finally:
+            # Another autograd hook can abort backward before gradient labeling.
+            for handle, _ in self._matrix_hooks.values():
+                handle.remove()
+            self._matrix_hooks.clear()
+            self._matrix_forwards.clear()
             self._module_mode.__exit__(exc_type, exc, tb)
             self._bound_model = None
             self._module_mode = None
