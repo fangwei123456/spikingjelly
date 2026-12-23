@@ -429,10 +429,13 @@ class LatencyEncoder(StatefulEncoder):
 
         * **中文**
 
-        单步编码函数。根据输入的 ``x`` 计算脉冲发放时刻 :math:`t_f`，并生成对应的 one-hot 脉冲张量。
+        根据输入 ``x`` 计算脉冲发放时刻 :math:`t_f`，并舍入到最近的整数，恰好居中时取偶数。
+        对 FP16 和 BF16 输入，使用 FP32 计算发放时刻。
 
-        :param x: 输入数据，取值范围应为 ``[0, 1]``
+        :param x: 取值范围为 ``[0, 1]`` 的输入张量
         :type x: torch.Tensor
+        :return: 形状为 ``[T, *x.shape]`` 的 one-hot 脉冲张量，数据类型和设备与 ``x`` 相同
+        :rtype: torch.Tensor
 
         ----
 
@@ -440,11 +443,15 @@ class LatencyEncoder(StatefulEncoder):
 
         * **English**
 
-        Single-step encoding function. Computes the firing time :math:`t_f` from input ``x`` and
-        generates the corresponding one-hot spike tensor.
+        Compute the firing time :math:`t_f` from ``x`` and round to the nearest
+        integer, breaking ties to even. For FP16 and BF16 inputs, compute
+        firing times in FP32.
 
-        :param x: input data, which should be in the range ``[0, 1]``
+        :param x: input tensor with values in ``[0, 1]``
         :type x: torch.Tensor
+        :return: one-hot spike tensor of shape ``[T, *x.shape]`` with the same
+            dtype and device as ``x``
+        :rtype: torch.Tensor
         """
         if self.enc_function == "log":
             # t_f = -log(x + (1 - x) * exp(-(T - 1))). Work in log
@@ -458,7 +465,9 @@ class LatencyEncoder(StatefulEncoder):
             t_f = -torch.logaddexp(values.log(), torch.log1p(-values) - (self.T - 1))
             t_f = t_f.round().long()
         else:
-            t_f = ((self.T - 1.0) * (1.0 - x)).round().long()
+            # In FP16 or BF16 even the last valid index T - 1 can round up to T.
+            values = x.float() if x.dtype in (torch.float16, torch.bfloat16) else x
+            t_f = ((self.T - 1.0) * (1.0 - values)).round().long()
 
         spike = F.one_hot(t_f, num_classes=self.T).to(x)
         # [*, T] -> [T, *]

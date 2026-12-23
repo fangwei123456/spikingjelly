@@ -87,6 +87,21 @@ def test_latency_encoder_places_boundary_values_at_first_and_last_step(
     assert torch.equal(spike[:, 1], torch.tensor([1.0, 0.0, 0.0, 0.0]))
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("period", [20, 258, 260, 2050, 2052])
+def test_linear_latency_matches_fp32_firing_times(
+    dtype: torch.dtype, period: int
+) -> None:
+    # T - 1 can round down to T - 2 or up to T. At T=20, 0.079 is near a tie.
+    x = torch.tensor([[0.0, 0.079], [0.5, 1.0]], dtype=dtype)
+    times = ((period - 1) * (1 - x.float())).round().long()
+    expected = (torch.arange(period)[:, None, None] == times).to(x)
+
+    spikes = LatencyEncoder(period).single_step_encode(x)
+
+    torch.testing.assert_close(spikes, expected)
+
+
 def test_poisson_encoder_has_deterministic_probability_boundaries():
     x = torch.tensor([0.0, 1.0, 0.0, 1.0])
 
