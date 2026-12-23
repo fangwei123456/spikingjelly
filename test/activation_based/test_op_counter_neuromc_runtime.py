@@ -332,6 +332,42 @@ def test_neuromc_loss_matrix_product_only_contributes_backward_cost():
     }
 
 
+def test_neuromc_loss_ignores_detached_5d_batchnorm_target():
+    model = nn.Linear(4, 3)
+    x = torch.randn(2, 4, requires_grad=True)
+    target = torch.randn(2, 3, 1, 1, 1)
+
+    def loss_fn(y, t):
+        return F.mse_loss(y, F.batch_norm(t, None, None, training=True).flatten(1))
+
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, x, target=target, loss_fn=loss_fn
+    )
+    assert report.primitive_counts["totals"]["mac"] == 3 * 2 * 4 * 3
+    assert "with_bn" not in report.counts_by_process_key
+
+
+@pytest.mark.parametrize("model", [nn.Linear(4, 4), nn.BatchNorm1d(4)])
+def test_neuromc_gradient_edge_survives_deleted_output(model):
+    x = torch.ones(3, 4, requires_grad=True)
+    grad = torch.ones_like(x)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+            output_ref = weakref.ref(out)
+            edge = torch.autograd.graph.get_gradient_edge(out)
+            del out
+        assert output_ref() is None
+        with profiler.stage("backward", phase="backward"):
+            torch.autograd.grad(edge, x, grad_outputs=grad)
+    assert [f["phase"] for f in profiler.get_report().mapping_summary] == [
+        "forward",
+        "backward",
+    ]
+
+
 @pytest.mark.parametrize("model", [nn.Linear(4, 4, bias=False), nn.BatchNorm1d(4)])
 def test_neuromc_rejects_same_shape_forward_from_another_thread(model):
     spike = torch.ones(3, 4, requires_grad=True)
@@ -343,6 +379,7 @@ def test_neuromc_rejects_same_shape_forward_from_another_thread(model):
         with profiler:
             with profiler.stage("forward"):
                 tracked = model(dense)
+            assert tracked.grad_fn._sequence_nr() == other.grad_fn._sequence_nr()
             with profiler.stage("backward", phase="backward"):
                 (tracked + other).sum().backward()
         return profiler.get_report()

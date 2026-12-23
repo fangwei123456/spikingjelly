@@ -6,7 +6,6 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from math import prod
 from typing import Any, Callable, ContextManager, Optional
-from weakref import ReferenceType, ref
 
 import torch
 import torch.nn as nn
@@ -491,9 +490,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._incomplete: str | None = None
         self._pending_backwards: dict[int, str | None] = {}
         self._contexts = ExitStack()
-        self._pending_forward: tuple[ReferenceType[torch.Tensor], _Fragment] | None = (
-            None
-        )
+        self._pending_forward: tuple[torch.Tensor, _Fragment] | None = None
         self._forwards: dict[int, tuple[dict, _Fragment]] = {}
         self._matrix_hooks: dict[
             tuple[int, int], tuple[RemovableHandle, list[tuple[str, int, bool]]]
@@ -925,6 +922,11 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             forward = self._mac_fragment(op, x, w, out, dims)
             self._record_forward(forward, out, recomputing)
         elif op in {"aten.native_batch_norm.default", "aten.batch_norm.default"}:
+            if self._capture == "loss" and (
+                not torch.is_grad_enabled()
+                or not any(t is not None and t.requires_grad for t in args[:3])
+            ):
+                return
             x = args[0]
             if x.ndim > 4:
                 raise ValueError(
@@ -1002,17 +1004,16 @@ class NeuroMCEnergyProfiler(ModuleCounter):
     ) -> None:
         if torch.is_grad_enabled():
             # Autograd attaches grad_fn after dispatch returns.
-            self._pending_forward = ref(output), forward
+            self._pending_forward = output, forward
         if not recomputing and self._capture == "model":
             self._fragments.append(forward)
 
     def _bind_forward_node(self) -> None:
         if self._pending_forward is None:
             return
-        output_ref, forward = self._pending_forward
+        output, forward = self._pending_forward
         self._pending_forward = None
-        output = output_ref()
-        if output is not None and output.grad_fn is not None:
+        if output.grad_fn is not None:
             # Keep the node's unique metadata dictionary alive without pinning its graph.
             metadata = output.grad_fn.metadata
             self._forwards[id(metadata)] = metadata, forward
