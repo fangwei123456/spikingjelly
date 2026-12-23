@@ -315,7 +315,7 @@ NeuroMC 运行时能耗
 固定的 NeuroMC 权重驻留 FE/BE/WE 映射和 v1 成本表估算能耗。统计结果
 随实际分支、调用次数和张量形状变化；未执行的模块不计入报告。
 
-Conv1d、Conv2d 和 Linear 的模块调用与函数调用都通过 ATen 追踪。
+Conv1d、Conv2d、Linear 和 BatchNorm 的模块调用与函数调用都通过 ATen 追踪。
 即使多次调用共享权重、形状相同，每次调用也只计一次。卷积反向按实际请求的
 梯度计数。对于矩阵乘法，分析器根据对应自动求导节点返回的梯度，将观测到的
 乘法区分为输入梯度和权重梯度。检查点重算提供梯度信息，不额外计一次前向能耗。
@@ -327,7 +327,8 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 报告使用实际派发的名称。在 ``mapping_summary`` 中，
 通过 ``phase`` 和 ``core_type`` 区分前向、输入梯度和权重梯度。这些条目的
 ``source="trace"``，``T=1``。例如，4 个时间步、每步 2 个样本合并执行卷积时，
-``B=8``。矩阵乘法的 ``B`` 是各批次的总行数。多步 BatchNorm 保留时间维，
+``B=8``。矩阵乘法的 ``B`` 是各批次的总行数。BatchNorm 保留 ``bn.forward``
+和 ``bn.backward`` 名称，来源为 ``trace``。多步 BatchNorm 保留时间维，
 用于计算逐时间步的统计量。
 
 作者代码以静态工作负载和映射为输入，由 ZigZag 计算 MAC、部分和与
@@ -336,7 +337,8 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 规则和成本常量。运行时实现按片段形状计算，不按网络名或层号查表。
 
 便捷入口始终执行前向；提供 ``target`` 和 ``loss_fn``
-时继续执行反向，另提供 ``optimizer`` 时估算优化器阶段。手工分阶段统计可使用
+时继续执行反向，另提供 ``optimizer`` 时估算优化器阶段。损失构造不计入前向能耗，
+但会保留反向所需的矩阵乘法和 BatchNorm 信息。手工分阶段统计可使用
 :class:`NeuroMCEnergyProfiler <spikingjelly.activation_based.op_counter.neuromc.core.NeuroMCEnergyProfiler>`。
 
 主要限制如下：
@@ -347,12 +349,13 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
   上下文内复用阶段名称时必须使用相同选项；
 * 便捷入口会清空已有梯度，但不会调用 ``optimizer.step()`` 或修改模型参数；
 * 不支持转置卷积和三维卷积。无法关联到已记录前向调用的矩阵梯度会导致报错；
-* 重复调用卷积和线性层时，可以只对部分调用反传。BatchNorm 的每次反传
-  都需要有与之匹配的前向调用。重复调用同一个 BatchNorm 模块时，若只对
-  部分调用反传，映射存在歧义，``get_report()`` 会拒绝生成报告；
+* 重复调用卷积、线性层和 BatchNorm 时，可以只对部分调用反传。即使保留
+  计算图，BatchNorm 的每次反传也使用对应前向的输入精度和维度。若矩阵乘法
+  或 BatchNorm 的前向发生在分析上下文之外或 ``suspend()`` 期间，反传会使报告无效；
 * 使用 ``create_graph=True`` 时仍统计一阶梯度。若无法区分检查点重算和
   梯度计算，或已记录的反向执行中断，``get_report()`` 会抛出
-  ``ValueError``。要单独统计重试，请重新绑定模型并进入新的分析上下文；
+  ``ValueError``。若异常发生在首个 ATen 操作之前，请在退出反向阶段后再捕获，
+  以便分析器识别中断。要单独统计重试，请重新绑定模型并进入新的分析上下文；
 * 结果来自硬件模型，不是真实芯片功耗测量。
 
 SpikeSim 运行时能耗

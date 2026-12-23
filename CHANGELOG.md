@@ -87,7 +87,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.
 - NeuroMC counts module and functional convolutions and linear products once through ATen, including their gradients. Use ATen names and the effective batch size in reports.
-- NeuroMC rejects transposed convolutions and avoids double counting spike-input BatchNorm gradients.
+- NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
 - Lemaire energy estimation accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
 
 #### spikingjelly.activation_based.neuron

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from math import prod
-from typing import Any, Callable, Optional
+from typing import Any, Callable, ContextManager, Optional
 
 import torch
 import torch.nn as nn
@@ -382,19 +382,6 @@ class NeuroMCRuntimeEnergyReport:
         self.mapping_summary = list(self.mapping_summary or [])
 
 
-def _bn_signature(fragment: _Fragment) -> tuple[Any, ...]:
-    # The native BatchNorm kernel sees time and batch folded together.
-    ld = fragment.loop_dims
-    return (
-        fragment.stage,
-        fragment.phase,
-        fragment.core_type,
-        ld["B"] * ld["T"],
-        ld["C"],
-        ld["OY"],
-    )
-
-
 def _tensor_numel(x: Any) -> int:
     if not torch.is_tensor(x):
         return 0
@@ -448,7 +435,7 @@ class _TraceMode(TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         kwargs = {} if kwargs is None else kwargs
         out = func(*args, **kwargs)
-        if not self.profiler._suspended:
+        if self.profiler._capture != "suspended":
             self.profiler._record_aten(resolve_name(func), args, out)
         return out
 
@@ -469,7 +456,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         * **中文**
 
         对实际执行的操作应用固定的 NeuroMC 权重驻留映射和 v1 成本表。
-        卷积和线性层的前向与梯度计算仅按 ATen 调用计数。
+        卷积、线性层和 BatchNorm 的前向与梯度计算仅按 ATen 调用计数。
         模块钩子保留 BatchNorm 的时间维和神经元的状态更新信息。
 
         :param memory_config: 内存层次配置；``None`` 使用 ``neuromc_like_v1``
@@ -482,9 +469,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         * **English**
 
         Applies the fixed NeuroMC weight-stationary mapping and v1 cost tables
-        to executed operations. Only ATen calls contribute convolution and
-        linear forward and gradient costs. Module hooks preserve BatchNorm
-        time dimensions and identify neuron state updates.
+        to executed operations. ATen calls alone determine the forward and
+        gradient costs for convolutions, Linear and BatchNorm. Module hooks
+        preserve BatchNorm time dimensions and identify neuron state updates.
 
         :param memory_config: Memory hierarchy configuration. ``None`` selects
             ``neuromc_like_v1``
@@ -501,20 +488,17 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._unsupported: Counter[str] = Counter()
         self._incomplete: str | None = None
         self._pending_backwards: dict[int, str | None] = {}
-        self._trace_mode = _TraceMode(self)
-        self._matrix_forwards: dict[int, _Fragment] = {}
+        self._contexts = ExitStack()
+        self._forwards: dict[int, _Fragment] = {}
         self._matrix_hooks: dict[
             tuple[int, int], tuple[RemovableHandle, list[tuple[str, int, bool]]]
         ] = {}
-        self._native_bn: list[_Fragment] = []
+        self._bn_batches: list[tuple[nn.Module, tuple[int, int] | None]] = []
         self._fragments: list[_Fragment] = []
-        self._bn_spikes: dict[nn.Module, list[bool]] = defaultdict(list)
-        self._backward_bn: set[nn.Module] = set()
         self._bound_model: nn.Module | None = None
         self._active = False
-        self._suspended = False
+        self._capture = "model"
         self._optimizer: torch.optim.Optimizer | None = None
-        self._module_mode: ModuleCounterMode | None = None
 
     def bind_model(self, model: nn.Module) -> None:
         if self._bound_model is not None:
@@ -525,63 +509,73 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             )
         from ...neuron.base_node import BaseNode
 
-        supported = (
-            nn.BatchNorm1d,
-            nn.BatchNorm2d,
-            nn.BatchNorm3d,
-            BaseNode,
-        )
         for module in model.modules():
             if isinstance(module, nn.Conv3d):
                 raise ValueError("NeuroMC runtime does not support nn.Conv3d yet.")
         self._bound_model = model
         self.rules = {
-            **{
-                ("forward", module_type): self._count_forward_module
-                for module_type in supported
-            },
-            **{
-                ("backward", module_type): self._count_backward_module
-                for module_type in supported
-            },
+            ("forward", BaseNode): self._count_forward_module,
+            ("backward", BaseNode): self._count_backward_module,
         }
-        self._module_mode = ModuleCounterMode([self], model=model)
 
     def bind_optimizer(self, optimizer: torch.optim.Optimizer | None) -> None:
         self._optimizer = optimizer
 
     def __enter__(self):
+        if self._active:
+            raise RuntimeError("NeuroMCEnergyProfiler is already active.")
         self._stage_stack.clear()
         self._stage_options.clear()
         self._unsupported.clear()
         self._incomplete = None
         self._pending_backwards.clear()
-        self._native_bn.clear()
+        self._bn_batches.clear()
         self._fragments.clear()
-        self._bn_spikes.clear()
-        self._backward_bn.clear()
-        if self._module_mode is None:
+        if self._bound_model is None:
             raise RuntimeError(
                 "NeuroMCEnergyProfiler.bind_model() must be called before entering."
             )
-        self._module_mode.__enter__()
-        try:
-            self._trace_mode.__enter__()
-        except BaseException:
-            self._module_mode.__exit__(None, None, None)
-            raise
+        with ExitStack() as stack:
+            stack.enter_context(ModuleCounterMode([self], model=self._bound_model))
+            for module in self._bound_model.modules():
+                if isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d)) and hasattr(
+                    module, "step_mode"
+                ):
+                    stack.enter_context(
+                        module.register_forward_pre_hook(
+                            self._enter_bn, with_kwargs=True
+                        )
+                    )
+                    stack.enter_context(
+                        module.register_forward_hook(
+                            self._exit_bn, prepend=True, always_call=True
+                        )
+                    )
+            stack.enter_context(_TraceMode(self))
+            self._contexts = stack.pop_all()
         self._active = True
         return self
 
     def __exit__(self, exc_type, exc, tb):
         self._active = False
         try:
-            return self._trace_mode.__exit__(exc_type, exc, tb)
+            return self._contexts.__exit__(exc_type, exc, tb)
         finally:
-            self._matrix_forwards.clear()
-            self._module_mode.__exit__(exc_type, exc, tb)
+            self._forwards.clear()
             self._bound_model = None
-            self._module_mode = None
+
+    def _enter_bn(self, module, args, kwargs):
+        # Multi-step BatchNorm folds time into batch before ATen sees its input.
+        x = args[0] if args else kwargs.get("x")
+        batch = None
+        if module.step_mode == "m" and torch.is_tensor(x) and x.ndim >= 2:
+            batch = (x.shape[0], x.shape[1])
+        self._bn_batches.append((module, batch))
+
+    def _exit_bn(self, module, args, out):
+        # An earlier pre-hook can raise before our own pre-hook runs.
+        if self._bn_batches and self._bn_batches[-1][0] is module:
+            self._bn_batches.pop()
 
     @contextmanager
     def stage(
@@ -626,6 +620,10 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._stage_stack.append(name)
         try:
             yield self
+        except Exception:
+            if phase == "backward":
+                self._incomplete = "interrupted backward"
+            raise
         finally:
             self._stage_stack.pop()
             # An earlier autograd hook may have aborted gradient labeling.
@@ -637,23 +635,49 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 self._matrix_hooks.clear()
 
     @contextmanager
-    def suspend(self) -> Iterator["NeuroMCEnergyProfiler"]:
-        old = self._suspended
-        self._suspended = True
+    def _capture_scope(self, scope: str) -> Iterator["NeuroMCEnergyProfiler"]:
+        old = self._capture
+        self._capture = scope
         try:
             yield self
         finally:
-            self._suspended = old
+            self._capture = old
+
+    def suspend(self) -> ContextManager["NeuroMCEnergyProfiler"]:
+        r"""
+        **API Language** - :ref:`中文 <neuromc-suspend-cn>` | :ref:`English <neuromc-suspend-en>`
+
+        ----
+
+        .. _neuromc-suspend-cn:
+
+        * **中文**
+
+        暂停记录上下文中的操作，退出时恢复原有状态。暂停期间的前向不会为
+        后续矩阵乘法或 BatchNorm 反向提供配对信息。
+
+        :return: 进入时返回当前分析器的上下文管理器。
+        :rtype: ContextManager[NeuroMCEnergyProfiler]
+
+        ----
+
+        .. _neuromc-suspend-en:
+
+        * **English**
+
+        Pause recording inside the context and restore the previous state on
+        exit. Suspended forwards provide no matching metadata for subsequent
+        matrix product or BatchNorm gradients.
+
+        :return: A context manager that yields this profiler.
+        :rtype: ContextManager[NeuroMCEnergyProfiler]
+        """
+        return self._capture_scope("suspended")
 
     def _current_stage(self) -> str:
         if not self._stage_stack:
             return "unlabeled"
         return self._stage_stack[-1]
-
-    def _bn_core_type(self, phase: str, is_spike_input: bool) -> str:
-        if is_spike_input:
-            return "fp_bn" if phase == "forward" else "bp_bn"
-        return "ann_bn" if phase == "forward" else "ann_bn_bp"
 
     def _stage_phase(self, stage: str | None = None) -> str:
         name = stage or self._current_stage()
@@ -676,31 +700,17 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         kwargs: dict[str, Any],
         out: Any,
     ) -> int:
-        if not self._active or self._suspended:
+        if not self._active or self._capture != "model":
             return 0
         stage = self._current_stage()
-        from ...neuron.base_node import BaseNode
-
+        if self._stage_phase(stage) == "backward" and torch.is_grad_enabled():
+            return 0
         x = (
             args[0]
             if args
             else next(value for value in kwargs.values() if torch.is_tensor(value))
         )
-        recomputing = self._stage_phase(stage) == "backward" and torch.is_grad_enabled()
-        if isinstance(module, BaseNode):
-            if not recomputing:
-                self._fragments.append(
-                    self._make_soma_forward_fragment(stage, module, x, out)
-                )
-        else:
-            with self.suspend():
-                spike = _is_spike(x)
-            if torch.is_grad_enabled():
-                self._bn_spikes[module].append(spike)
-            if not recomputing:
-                self._fragments.append(
-                    self._make_bn_forward_fragment(stage, module, x, out, spike)
-                )
+        self._fragments.append(self._make_soma_forward_fragment(stage, module, x, out))
         return 0
 
     def _count_backward_module(
@@ -710,26 +720,11 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         kwargs: dict[str, Any],
         grad_output: tuple[Any, ...],
     ) -> int:
-        if not self._active or self._suspended:
+        if not self._active or self._capture != "model":
             return 0
-        stage = self._current_stage()
-        from ...neuron.base_node import BaseNode
-
-        if isinstance(module, BaseNode):
-            self._fragments.append(
-                self._make_soma_backward_fragment(
-                    stage, module, grad_input, grad_output
-                )
-            )
-            return 0
-
-        if not self._bn_spikes[module]:
-            self._incomplete = "BatchNorm backward without a matching forward"
-            return 0
-        self._backward_bn.add(module)
         self._fragments.append(
-            self._make_bn_backward_fragment(
-                stage, module, self._bn_spikes[module].pop(), grad_input, grad_output
+            self._make_soma_backward_fragment(
+                self._current_stage(), module, grad_input, grad_output
             )
         )
         return 0
@@ -760,13 +755,13 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             "FX": max(int(fx), 1),
         }
 
-    def _make_bn_forward_fragment(
-        self, stage: str, module: nn.Module | None, x, out, is_spike_input: bool
-    ) -> _Fragment:
-        t, batch, c, spatial = _tensor_layout(x, module)
-        spatial_prod = max(prod(spatial), 1) if spatial else 1
+    def _make_bn_forward_fragment(self, stage, x) -> _Fragment:
+        batch = self._bn_batches[-1][1] if self._bn_batches else None
+        t, b = batch or (1, x.shape[0])
+        c = x.shape[1]
+        spatial_prod = prod(x.shape[2:])
         loop_dims = self._make_loop_dims(
-            batch_size=batch,
+            batch_size=b,
             time_steps=t,
             channels_in=c,
             channels_out=c,
@@ -779,7 +774,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             stage=stage,
             phase="forward",
             op_name="bn.forward",
-            core_type=self._bn_core_type("forward", is_spike_input),
+            core_type="fp_bn" if _is_spike(x) else "ann_bn",
             process_key="with_bn",
             loop_dims=loop_dims,
             input_precision_bits=16,
@@ -787,11 +782,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             output_precision_bits=16,
             input_numel=_tensor_numel(x),
             weight_numel=c * 2,
-            output_numel=_tensor_numel(
-                out[0] if isinstance(out, (tuple, list)) else out
-            ),
+            output_numel=x.numel(),
             mac_count=0,
-            source="module" if module is not None else "trace",
         )
 
     def _make_soma_forward_fragment(
@@ -831,48 +823,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             b_type=b_type,
             t_type=t_type,
             source="module",
-        )
-
-    def _make_bn_backward_fragment(
-        self, stage, module, is_spike_input, grad_input, grad_output
-    ):
-        grad_out = (
-            grad_output[0] if isinstance(grad_output, (tuple, list)) else grad_output
-        )
-        grad_in = (
-            grad_input[0]
-            if isinstance(grad_input, (tuple, list)) and grad_input
-            else grad_out
-        )
-        t, batch, c, spatial = _tensor_layout(grad_out, module)
-        spatial_prod = max(prod(spatial), 1) if spatial else 1
-        conv_type = self._stage_conv_type(stage)
-        loop_dims = self._make_loop_dims(
-            batch_size=batch,
-            time_steps=t,
-            channels_in=c,
-            channels_out=c,
-            oy=spatial_prod,
-            ox=1,
-            fy=1,
-            fx=1,
-        )
-        return _Fragment(
-            stage=stage,
-            phase="backward",
-            op_name="bn.backward",
-            core_type=self._bn_core_type("backward", is_spike_input),
-            process_key="with_bn",
-            loop_dims=loop_dims,
-            input_precision_bits=16,
-            weight_precision_bits=16,
-            output_precision_bits=16,
-            input_numel=_tensor_numel(grad_out),
-            weight_numel=c * 2,
-            output_numel=_tensor_numel(grad_in),
-            mac_count=0,
-            conv_type=conv_type,
-            source="module" if module is not None else "trace",
         )
 
     def _make_soma_backward_fragment(self, stage, module, grad_input, grad_output):
@@ -947,7 +897,12 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             x, w = args[:2] if op == "aten.linear.default" else args[-2:]
             if phase == "backward":
                 node = torch._C._current_autograd_node()
-                if node is not None and node._sequence_nr() in self._matrix_forwards:
+                forward = (
+                    self._forwards.get(node._sequence_nr())
+                    if node is not None
+                    else None
+                )
+                if forward is not None and forward.process_key == "with_nothing":
                     self._record_matrix_gradient(node, task, op, out.numel())
                     return
                 if not recomputing or task < 0:
@@ -965,15 +920,23 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 fx=1,
             )
             forward = self._mac_fragment(op, x, w, out, dims)
-            if torch.is_grad_enabled() and (x.requires_grad or w.requires_grad):
-                # Autograd allocates the backward node just before ATen dispatch.
-                sequence = torch.autograd._get_sequence_nr() - 1
-                if sequence in self._matrix_forwards:
-                    self._incomplete = "ambiguous matrix forward sequence"
-                    return
-                self._matrix_forwards[sequence] = forward
-            if not recomputing:
-                self._fragments.append(forward)
+            self._record_forward(
+                forward, x.requires_grad or w.requires_grad, recomputing
+            )
+        elif op in {"aten.native_batch_norm.default", "aten.batch_norm.default"}:
+            x = args[0]
+            if x.ndim > 4:
+                raise ValueError(
+                    "NeuroMC runtime does not support multi-step or 3D "
+                    "BatchNorm trace fallback yet."
+                )
+            self._record_forward(
+                self._make_bn_forward_fragment(stage, x),
+                any(t is not None and t.requires_grad for t in args[:3]),
+                recomputing,
+            )
+        elif self._capture == "loss":
+            return
         elif op in {
             "aten.convolution.default",
             "aten.convolution_backward.default",
@@ -1014,26 +977,40 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 self._record_gradients(op, forward, mask[0], mask[1])
             else:
                 self._fragments.append(forward)
-        elif op in {"aten.native_batch_norm.default", "aten.batch_norm.default"}:
-            if recomputing:
-                return
-            x = args[0]
-            if x.ndim > 4:
-                raise ValueError(
-                    "NeuroMC runtime does not support multi-step or 3D "
-                    "BatchNorm trace fallback yet."
-                )
-            self._native_bn.append(
-                self._make_bn_forward_fragment(stage, None, x, out, _is_spike(x))
-            )
         elif op == "aten.native_batch_norm_backward.default":
-            self._native_bn.append(
-                self._make_bn_backward_fragment(
-                    stage, None, _is_spike(args[1]), out, args[0]
+            node = torch._C._current_autograd_node()
+            forward = (
+                self._forwards.get(node._sequence_nr()) if node is not None else None
+            )
+            if forward is None or forward.process_key != "with_bn":
+                self._incomplete = "BatchNorm backward without a matching forward"
+                return
+            self._fragments.append(
+                replace(
+                    forward,
+                    stage=stage,
+                    phase="backward",
+                    op_name="bn.backward",
+                    core_type="bp_bn" if forward.core_type == "fp_bn" else "ann_bn_bp",
+                    conv_type=self._stage_conv_type(stage),
+                    output_numel=_tensor_numel(out[0]),
                 )
             )
         else:
             self._unsupported[op] += 1
+
+    def _record_forward(
+        self, forward: _Fragment, requires_grad: bool, recomputing: bool
+    ) -> None:
+        if torch.is_grad_enabled() and requires_grad:
+            # Autograd allocates the backward node just before ATen dispatch.
+            sequence = torch.autograd._get_sequence_nr() - 1
+            if sequence in self._forwards:
+                self._incomplete = "ambiguous forward sequence"
+                return
+            self._forwards[sequence] = forward
+        if not recomputing and self._capture == "model":
+            self._fragments.append(forward)
 
     def _mac_fragment(self, op, x, w, y, dims, groups=1) -> _Fragment:
         stage = self._current_stage()
@@ -1091,7 +1068,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 return
             self._record_gradients(
                 observed[0][0],
-                self._matrix_forwards[sequence],
+                self._forwards[sequence],
                 dx is not None,
                 dw is not None,
             )
@@ -1492,27 +1469,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         if self._incomplete or self._pending_backwards or self._matrix_hooks:
             reason = self._incomplete or "unfinished backward"
             raise ValueError(f"NeuroMC profile is incomplete: {reason}.")
-        ambiguous_modules = {
-            type(module).__name__
-            for module in self._backward_bn
-            if self._bn_spikes[module]
-        }
-        if ambiguous_modules:
-            raise ValueError(
-                "NeuroMC runtime cannot match selective backward calls for repeated "
-                "modules: " + ", ".join(sorted(ambiguous_modules))
-            )
-        fragments = list(self._fragments)
-        unmatched_bn = Counter(
-            _bn_signature(f) for f in fragments if f.process_key == "with_bn"
-        )
-        for fragment in self._native_bn:
-            signature = _bn_signature(fragment)
-            if unmatched_bn[signature]:
-                unmatched_bn[signature] -= 1
-            else:
-                fragments.append(fragment)
-
+        fragments = self._fragments
         if self._unsupported:
             unsupported = sorted(
                 f"{op} (calls={count})" for op, count in self._unsupported.items()
@@ -1713,27 +1670,26 @@ def estimate_neuromc_runtime_energy(
 
     * **中文**
 
-    运行一次真实 forward；提供 loss 时继续捕获 backward，并按 optimizer 配置
-    估算更新阶段。该函数不会执行 ``optimizer.step()``，因此不会修改参数。
+    清空已有梯度并执行模型前向。提供损失函数时，记录反向计算，按可选的
+    优化器配置估算更新能耗。构造损失的前向计算不计费，但保留反向所需的
+    矩阵乘法和 BatchNorm 信息。不会调用 ``optimizer.step()``。
 
-    :param model: The PyTorch model to profile
+    :param model: 要分析的 PyTorch 模型。
     :type model: ``nn.Module``
-    :param inputs: Input tensors for the forward pass
+    :param inputs: 前向输入，按模型签名提供张量、位置参数或关键字参数。
     :type inputs: Any
-    :param target: Target tensors for loss computation
+    :param target: 传给损失函数的目标张量。默认 ``None``，仅在计算损失时必需。
     :type target: torch.Tensor | None
-    :param loss_fn: Loss function for the backward pass
+    :param loss_fn: 接收模型输出和目标张量，返回可反传的标量损失。默认
+        ``None`` 时只执行前向。
     :type loss_fn: Callable | None
-    :param optimizer: Optimizer for training-stage profiling
+    :param optimizer: 用于估算更新能耗的优化器。默认 ``None`` 时跳过该阶段。
     :type optimizer: torch.optim.Optimizer | None
-    :param memory_config: Memory hierarchy configuration. If ``None``, uses the default config
+    :param memory_config: 内存层次配置。默认 ``None`` 时使用默认配置。
     :type memory_config: MemoryHierarchyConfig | None
-    :return: Energy profiling report
+    :return: 能耗分析报告。
     :rtype: NeuroMCRuntimeEnergyReport
-
-    This is a convenience function that creates a :class:`NeuroMCEnergyProfiler`,
-    binds the model and optional optimizer, runs the full profile, and returns
-    the energy report.
+    :raises ValueError: 缺少必需的目标或损失，存在不支持的操作，或分析结果不完整。
 
     ----
 
@@ -1741,15 +1697,20 @@ def estimate_neuromc_runtime_energy(
 
     * **English**
 
-    Run one real forward pass, optionally capture backward, and estimate the
-    configured optimizer stage. The function does not call ``optimizer.step()``
-    and therefore does not update model parameters.
+    Clear existing gradients and run the model forward. With a loss function,
+    record backward and estimate the optional optimizer update. Loss construction
+    incurs no forward charge, but provides matrix product and BatchNorm metadata
+    for backward. The function does not call ``optimizer.step()``.
 
     :param model: The PyTorch model to profile
-    :param inputs: Input tensors for the forward pass
-    :param target: Target tensors for loss computation
-    :param loss_fn: Loss function for the backward pass
-    :param optimizer: Optimizer for training-stage profiling
+    :param inputs: A tensor, positional arguments or keyword arguments matching
+        the model's forward signature.
+    :param target: Target tensor passed to the loss function. Defaults to
+        ``None`` and is required only when computing a loss.
+    :param loss_fn: Callable taking the model output and target and returning
+        a differentiable scalar loss. The default ``None`` runs forward only.
+    :param optimizer: Optimizer for estimating update energy. The default
+        ``None`` skips this stage.
     :param memory_config: Memory hierarchy configuration. If ``None``, uses the default config
     :type model: ``nn.Module``
     :type inputs: Any
@@ -1759,6 +1720,8 @@ def estimate_neuromc_runtime_energy(
     :type memory_config: MemoryHierarchyConfig | None
     :return: Energy profiling report
     :rtype: NeuroMCRuntimeEnergyReport
+    :raises ValueError: A required target or loss is missing, an operation
+        is unsupported, or the profile is incomplete.
     """
     profiler = NeuroMCEnergyProfiler(
         memory_config=memory_config,
@@ -1772,7 +1735,8 @@ def estimate_neuromc_runtime_energy(
             output = call_model(model, inputs)
         loss = None
         if loss_fn is not None:
-            with profiler.suspend():
+            # Save operand metadata for backward without charging loss construction.
+            with profiler._capture_scope("loss"):
                 if target is None:
                     raise ValueError("target is required when loss_fn is provided")
                 loss = loss_fn(output, target)

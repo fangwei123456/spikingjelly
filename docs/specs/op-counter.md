@@ -40,8 +40,13 @@ depends-on: [neuron]
 - Reports use ATen names and `source="trace"` for these operations. The mapping
   uses the executed batch of examples or matrix rows (`B`, with `T=1`). Use the
   stage and core type to distinguish forward, input gradients and weight gradients.
-- BatchNorm retains module time dimensions for per-step statistics. Neuron
-  hooks identify state updates and optimizer stages use parameter groups.
+- ATen also owns BatchNorm costs. Multi-step module hooks supply the time and
+  batch dimensions before flattening. A backward node reuses its own recorded
+  forward, so different backward orders and retained graphs preserve precision.
+  Neuron hooks identify state updates and optimizer stages use parameter groups.
+- The convenience estimator excludes loss construction from forward cost while
+  capturing matrix and BatchNorm metadata needed by backward. Explicitly
+  suspended operations supply no such metadata.
 
 ## Energy-model fidelity
 

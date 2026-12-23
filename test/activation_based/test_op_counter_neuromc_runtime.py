@@ -317,6 +317,20 @@ def test_neuromc_rejects_matrix_gradient_without_profiled_forward(create_graph):
         profiler.get_report()
 
 
+def test_neuromc_loss_matrix_product_only_contributes_backward_cost():
+    model = nn.Linear(4, 3, bias=False)
+    x = torch.randn(2, 4, requires_grad=True)
+    target = torch.randn(3, 5)
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, x, target=target, loss_fn=lambda y, t: (y @ t).sum()
+    )
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "ann_fe": 24,
+        "ann_be": 24 + 30,
+        "ann_we": 24,
+    }
+
+
 def test_neuromc_bmm_selective_gradients_on_retained_graph():
     model = nn.Identity()
     x = torch.ones(2, 4, 4, requires_grad=True)
@@ -395,18 +409,84 @@ def test_neuromc_retry_after_interrupted_matrix_backward(same_stage, failure):
             profiler.get_report()
 
 
-def test_neuromc_repeated_batchnorm_backward_rejects_incomplete_report():
+@pytest.mark.parametrize("reverse", [False, True])
+def test_neuromc_batchnorm_backward_uses_its_own_input_and_time_steps(reverse):
+    model = layer.BatchNorm1d(4, step_mode="m")
+    spike = torch.ones(2, 3, 4, requires_grad=True)
+    dense = torch.full((3, 5, 4), 0.25, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            calls = [("spike", model(spike)), ("dense", model(dense))]
+        for stage, out in reversed(calls) if reverse else calls:
+            with profiler.stage(stage, phase="backward"):
+                out.sum().backward()
+    report = profiler.get_report()
+    assert len(report.mapping_summary) == 4
+    assert {
+        f["stage"]: (f["core_type"], f["loop_dims"]["T"], f["loop_dims"]["B"])
+        for f in report.mapping_summary
+        if f["phase"] == "backward"
+    } == {"spike": ("bp_bn", 2, 3), "dense": ("ann_bn_bp", 3, 5)}
+
+
+def test_neuromc_selective_and_retained_batchnorm_backward():
     model = nn.BatchNorm1d(4)
-    x = torch.randn(2, 4, requires_grad=True)
+    x = torch.ones(2, 4, requires_grad=True)
     profiler = op_counter.NeuroMCEnergyProfiler()
     profiler.bind_model(model)
     with profiler:
         with profiler.stage("forward"):
             out = model(x)
+            model(x * 0.5)
         with profiler.stage("backward", phase="backward"):
             out.sum().backward(retain_graph=True)
             out.sum().backward()
-    with pytest.raises(ValueError, match="BatchNorm"):
+    report = profiler.get_report()
+    assert [f["core_type"] for f in report.mapping_summary] == [
+        "fp_bn",
+        "ann_bn",
+        "bp_bn",
+        "bp_bn",
+    ]
+
+
+def test_neuromc_rejects_unmatched_functional_batchnorm_backward():
+    x = torch.randn(3, 4, requires_grad=True)
+    out = F.batch_norm(x, None, None, training=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(nn.Identity())
+    with profiler:
+        with profiler.stage("forward"):
+            F.batch_norm(x, None, None, training=True)
+        with profiler.stage("backward", phase="backward"):
+            out.sum().backward()
+    with pytest.raises(
+        ValueError, match="BatchNorm backward without a matching forward"
+    ):
+        profiler.get_report()
+
+
+def test_neuromc_backward_stage_escaping_before_first_dispatch():
+    def interrupt(*args):
+        raise RuntimeError("interrupted")
+
+    model = nn.Linear(4, 2)
+    x = torch.randn(2, 4, requires_grad=True)
+    grad = torch.ones(2, 2)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        with (
+            out.register_hook(interrupt),
+            pytest.raises(RuntimeError, match="interrupted"),
+        ):
+            with profiler.stage("backward", phase="backward"):
+                out.backward(grad)
+    with pytest.raises(ValueError, match="incomplete"):
         profiler.get_report()
 
 
