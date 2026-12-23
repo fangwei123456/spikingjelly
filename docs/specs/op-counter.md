@@ -26,6 +26,31 @@ depends-on: [neuron]
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
 
+## NeuroMC runtime counting
+
+- Each executed ATen convolution or matrix product owns its compute and memory
+  costs, including gradients. Module calls and functional calls share this path.
+  Shape equality cannot identify a call or tell which gradient ran.
+- Convolution backward uses the requested input and weight gradients. Both
+  reductions and weight-gradient input reuse stay within the convolution group.
+  Matrix gradients use the corresponding forward operands and input precision.
+- Matrix and BatchNorm gradients match the exact forward autograd node.
+  Sequence numbers are thread-local, and the backward thread can differ from
+  the forward thread. An unrelated graph must never supply a matching forward.
+- Matrix products belong to one backward attempt. An interrupted or ambiguous
+  attempt invalidates the profile even if a retained graph later succeeds.
+  Entering the profiler again starts a fresh report.
+- Reports use ATen names and `source="trace"` for these operations. The mapping
+  uses the executed batch of examples or matrix rows (`B`, with `T=1`). Use the
+  stage and core type to distinguish forward, input gradients and weight gradients.
+- ATen also owns BatchNorm costs. Multi-step module hooks supply the time and
+  batch dimensions before flattening. A backward node reuses its own recorded
+  forward, so different backward orders and retained graphs preserve precision.
+  Neuron hooks identify state updates and optimizer stages use parameter groups.
+- The convenience estimator excludes loss construction from forward cost while
+  capturing matrix and BatchNorm metadata needed by backward. Explicitly
+  suspended operations supply no such metadata.
+
 ## Energy-model fidelity
 
 Each estimator reports its provenance through `EnergyModelInfo`, and new models must
