@@ -4,6 +4,7 @@ from typing import Callable, Tuple
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .. import base
 from ..functional.net_config import detach_net
@@ -166,7 +167,7 @@ def fptt_online_training(
     :param f_loss_t: 单个时间步的损失函数，调用形式应为 ``f_loss_t(y_t, target_t) -> torch.Tensor``
     :type f_loss_t: Callable
 
-    :param alpha: FPTT 使用的超参数
+    :param alpha: 动态正则项的系数。每个时间步的损失加上 ``alpha / 2`` 乘以各参数与其滑动目标之差的平方在所有元素上的和
     :type alpha: float
 
     :param w_ra: 由 :func:`fptt_online_training_init_w_ra` 初始化的运行平均列表，
@@ -231,7 +232,9 @@ def fptt_online_training(
         ``def f_loss_t(y_t, target_t) -> torch.Tensor``
     :type f_loss_t: Callable
 
-    :param alpha: the hyper-parameter
+    :param alpha: the coefficient of the dynamic regularizer. Each time step adds
+        ``alpha / 2`` times the squared differences between the parameters and
+        their running targets, summed over all elements
     :type alpha: float
 
     :param w_ra: the running-average list initialized by
@@ -302,9 +305,11 @@ def fptt_online_training(
         y_t = model(x_t)
         loss = f_loss_t(y_t, target_t)
         loss += (alpha / 2.0) * sum(
-            (parameter - (w_ra[i] + previous_gradients[i] / (2.0 * alpha)))
-            .square()
-            .sum()
+            F.mse_loss(
+                parameter,
+                w_ra[i] + previous_gradients[i] / (2.0 * alpha),
+                reduction="sum",
+            )
             for i, parameter in enumerate(parameters)
         )
         loss.backward()
