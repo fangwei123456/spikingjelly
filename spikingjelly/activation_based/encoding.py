@@ -30,8 +30,8 @@ class StatelessEncoder(nn.Module, base.StepModule):
 
         * **中文**
 
-        无状态编码器的基类。
-        无状态编码器 ``encoder = StatelessEncoder()``，直接调用 ``encoder(x)`` 即可将 ``x`` 编码为 ``spike`` 。
+        无状态编码器的基类。请使用具体子类，如 :class:`PoissonEncoder`。
+        每次调用 ``encoder(x)`` 都会对当前输入 ``x`` 进行编码。
 
         :param step_mode: 步进模式，可以为 ``'s'`` (单步) 或 ``'m'`` (多步)
         :type step_mode: str
@@ -42,9 +42,8 @@ class StatelessEncoder(nn.Module, base.StepModule):
 
         * **English**
 
-        The base class of stateless encoder.
-        The stateless encoder ``encoder = StatelessEncoder()`` can encode ``x`` to
-        ``spike`` by ``encoder(x)``.
+        Base class for stateless encoders. Use a concrete subclass such as
+        :class:`PoissonEncoder`. Each call to ``encoder(x)`` encodes the current input.
 
         :param step_mode: the step mode, which can be ``'s'`` (single-step) or ``'m'`` (multi-step)
         :type step_mode: str
@@ -76,7 +75,7 @@ class StatelessEncoder(nn.Module, base.StepModule):
 
         * **English**
 
-        Encode function that converts input ``x`` to spike ``spike`` .
+        Encode the input ``x`` as spikes.
 
         :param x: input data
         :type x: torch.Tensor
@@ -97,14 +96,14 @@ class StatefulEncoder(base.MemoryModule):
 
         * **中文**
 
-        有状态编码器的基类。
-        有状态编码器 ``encoder = StatefulEncoder(T)`` ，编码器会在首次调用 ``encoder(x)`` 时对 ``x`` 进行编码。
-        在第 ``t`` 次调用 ``encoder(x)`` 时会输出 ``spike[t % T]`` 。
+        有状态编码器的基类。在单步模式下，具体子类首次调用时将 ``x`` 编码为
+        脉冲序列 ``spike``。从 ``t = 0`` 开始，第 ``t`` 次调用返回 ``spike[t % T]``。
+        调用 ``reset()`` 清空序列和计数器，下次调用时重新编码。
 
-        :param T: 编码周期。通常情况下，与SNN的仿真周期（总步长一致）
+        :param T: 编码周期，单位为时间步，须为正整数
         :type T: int
 
-        :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
+        :param step_mode: 步进模式，``'s'`` 表示单步（默认），``'m'`` 表示多步
         :type step_mode: str
 
         ----
@@ -113,15 +112,15 @@ class StatefulEncoder(base.MemoryModule):
 
         * **English**
 
-        The base class of stateful encoder.
-        The stateful encoder ``encoder = StatefulEncoder(T)`` will encode ``x`` to
-        ``spike`` at the first time of calling ``encoder(x)``.
-        It will output ``spike[t % T]``  at the ``t`` -th calling
+        Base class for stateful encoders. In single-step mode, a concrete subclass
+        encodes ``x`` as a spike sequence ``spike`` on the first call. Call ``t`` returns
+        ``spike[t % T]``, starting at ``t = 0``. Calling ``reset()`` clears the sequence
+        and counter so the next call encodes a new input.
 
-        :param T: the encoding period. It is usually same with the total simulation time-steps of SNN
+        :param T: Encoding period in time steps. Must be a positive integer.
         :type T: int
 
-        :param step_mode: the step mode, which can be `'s'` (single-step) or `'m'` (multi-step)
+        :param step_mode: ``'s'`` for single-step (default) or ``'m'`` for multi-step.
         :type step_mode: str
 
         ----
@@ -130,10 +129,15 @@ class StatefulEncoder(base.MemoryModule):
 
         .. code-block:: python
 
-            encoder = StatefulEncoder(T)
-            s_list = []
-            for t in range(T):
-                s_list.append(encoder(x))  # s_list[t] == spike[t]
+            import torch
+            from spikingjelly.activation_based.encoding import PeriodicEncoder
+
+            spike = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+            encoder = PeriodicEncoder(spike)
+            for t in range(3):
+                torch.testing.assert_close(encoder(spike), spike[t % 2])
+            encoder.reset()
+            torch.testing.assert_close(encoder(spike), spike[0])
         """
         super().__init__()
         self.step_mode = step_mode

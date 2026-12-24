@@ -165,7 +165,8 @@ where :math:`X[t]` is the external input. To avoid confusion, we use :math:`H[t]
 
 The neuronal dynamics can be described by the following figure (the figure is cited from `Incorporating Learnable Membrane Time Constant to Enhance Learning of Spiking Neural Networks <https://arxiv.org/abs/2007.05785>`_):
 
-.. image:: ../../_static/tutorials/neuron/neuron.*
+.. image:: ../../_static/tutorials/neuron/neuron.png
+    :alt: Charge, fire and reset over two time steps. The post-reset voltage carries over to the next step.
     :width: 100%
 
 

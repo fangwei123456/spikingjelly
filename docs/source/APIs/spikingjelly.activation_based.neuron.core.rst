@@ -14,7 +14,7 @@ SpikingJelly 的 **核心神经元模块** 提供了规范神经元抽象。
 ----
 
 SpikingJelly's **core neuron modules** provide canonical and stable neuron abstractions.
-These neurons represent widely accepted models in SNN (SNN) literature and are designed to serve as
+These neurons represent widely accepted models in the SNN literature and are designed to serve as
 fundamental building blocks for both research and practical applications.
 
 The main criteria for inclusion in this category are:

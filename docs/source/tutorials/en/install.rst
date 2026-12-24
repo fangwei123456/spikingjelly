@@ -240,8 +240,20 @@ Other optional dependencies
       - ``uv pip install "spikingjelly[nir]"``
     * - Lightning integration
       - ``uv pip install "spikingjelly[lightning]"``
+    * - Reinforcement learning (CartPole, Atari, MuJoCo and Box2D)
+      - ``uv pip install "spikingjelly[rl]"``
+    * - Google Speech Commands (WAV audio)
+      - ``uv pip install "spikingjelly[speech]"``
     * - Transformer Engine precision features
       - ``uv pip install "spikingjelly[fp8]"``; see :doc:`./precision` for scope. This does not enable every neuron FP8 combination.
+
+To run the reinforcement learning examples from a source checkout, run
+``uv pip install -e ".[rl]"`` from the repository root. See the
+:doc:`DSQN <../cn/dsqn>` and :doc:`ILC-SAN <../cn/ilc_san>` tutorials (in Chinese).
+
+The Speech Commands example reads WAV audio. TorchAudio 2.9 and later use
+TorchCodec. Install FFmpeg and match TorchCodec to your PyTorch version.
+SHD and SSC read HDF5 files directly and do not need the ``speech`` extra.
 
 See the repository's ``pyproject.toml`` for other extras and version constraints.
 See :doc:`./migrate_from_legacy` for CuPy installation options.

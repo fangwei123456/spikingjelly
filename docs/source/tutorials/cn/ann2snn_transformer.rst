@@ -303,7 +303,7 @@ STA 脉冲编码器
 ViT-B/16 ImageNet 示例
 ^^^^^^^^^^^^^^^^^^^^^^
 
-完整可运行示例位于 ``spikingjelly.activation_based.ann2snn.examples.imagenet_vit_sta``。脚本会读取 ``torchvision.models.vit_b_16``（``ViT_B_16_Weights.DEFAULT``）和一个可以用 ``torchvision.datasets.ImageFolder`` 直接加载的 ImageNet 验证集目录。
+完整可运行示例位于 ``spikingjelly.activation_based.ann2snn.examples.imagenet_vit_sta``。脚本会读取 ``torchvision.models.vit_b_16`` （``ViT_B_16_Weights.DEFAULT``）和一个可以用 ``torchvision.datasets.ImageFolder`` 直接加载的 ImageNet 验证集目录。
 
 下面的命令假设 ``/path/to/imagenet/val`` 目录中按类别分子目录，且需要 CUDA：
 

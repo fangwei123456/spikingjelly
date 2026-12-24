@@ -355,8 +355,8 @@ class KLIFNode(BaseNode):
 
 
         :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，
-            是否保存所有时间步的膜电位序列 ``self.v_seq``（形状为 ``[T, N, *]``）。
-            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v``（形状为 ``[N, *]``），
+            是否保存所有时间步的膜电位序列 ``self.v_seq`` （形状为 ``[T, N, *]``）。
+            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v`` （形状为 ``[N, *]``），
             以降低内存开销。当 ``step_mode = 's'`` 时，每个时间步结束后的膜电位会被追加到
             ``self.v_seq``，直到调用 ``reset()``；每一步都会复制整个序列，因此该选项主要用于监控和调试
         :type store_v_seq: bool

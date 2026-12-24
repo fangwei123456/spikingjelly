@@ -199,7 +199,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
     :class:`~spikingjelly.activation_based.base.StepModule`，则该函数仍会尝试赋值，
     同时记录告警。此时不会执行 ``StepModule`` 的步进模式校验，但模块自身的 setter
     仍可能校验该值。若希望该模块遵循步进模式约定，请让其继承
-    :class:`~spikingjelly.activation_based.base.StepModule`（或
+    :class:`~spikingjelly.activation_based.base.StepModule` （或
     :class:`~spikingjelly.activation_based.base.MemoryModule`），并在调用本函数前初始化
     有效的 ``step_mode``。
 

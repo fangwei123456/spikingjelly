@@ -1,18 +1,15 @@
-import ptan
 import argparse
 import os
-from itertools import count
+from tempfile import TemporaryDirectory
 
 import numpy as np
-
 import torch
 import torch.optim as optim
+from torch.utils.tensorboard import SummaryWriter
 
+import ptan
 from spikingjelly.activation_based import functional
-
-from tensorboardX import SummaryWriter
-
-from utils import model, common, atari_wrappers
+from utils import atari_wrappers, common, model
 
 PLAY_STEPS = 4
 MODEL_SAVE_FREQUENCY = 10**5
@@ -21,84 +18,53 @@ MODEL_SAVE_FREQUENCY = 10**5
 EVAL_LEN = 125000
 
 
-def make_env(params):
-    env = atari_wrappers.make_atari(params["env_name"])
-    env = atari_wrappers.wrap_deepmind(env, frame_stack=True, pytorch_img=True)
-    return env
+def _save_checkpoint(state, path):
+    # A failed write must leave the previous checkpoint intact.
+    with TemporaryDirectory(dir=os.path.dirname(path)) as tmp_dir:
+        tmp_path = os.path.join(tmp_dir, "checkpoint.pth")
+        torch.save(state, tmp_path)
+        os.replace(tmp_path, path)
 
 
-def make_test_env(params):
-    env = atari_wrappers.make_atari(params["env_name"])
-    env = atari_wrappers.wrap_deepmind(
-        env, episode_life=False, clip_rewards=False, frame_stack=True, pytorch_img=True
+def make_env(params, training=True):
+    env = atari_wrappers.make_atari(
+        params["env_name"], params["repeat_action_probability"]
     )
-    return env
+    return atari_wrappers.wrap_deepmind(env, training)
+
+
+@torch.no_grad()
+def _eval_step(env, obs, net, device, selector):
+    state = ptan.agent.default_states_preprocessor([obs]).to(device)
+    q = net(state).cpu().numpy()
+    obs, reward, terminated, truncated, _ = env.step(selector(q).item())
+    functional.reset_net(net)
+    return obs, reward, terminated or truncated, q.max()
 
 
 def eval_Q(env, net, cuda):
     device = torch.device("cuda" if cuda else "cpu")
-
-    epsilon = 0.05
-
+    selector = ptan.actions.EpsilonGreedyActionSelector(epsilon=0.05)
     value_estimate = 0.0
-    step_cnt = 0
-
-    with torch.no_grad():
-        while step_cnt < EVAL_LEN:
-            obs = env.reset()
-            for _ in count():
-                state = torch.tensor(np.expand_dims(obs, 0)).to(device).float() / 256
-                q_v = net(state)
-                q = q_v.data.cpu().numpy()
-                n_actions = q.shape[1]
-                actions = np.argmax(q, axis=1)
-                mask = np.random.random(size=1) < epsilon
-                rand_actions = np.random.choice(n_actions, sum(mask))
-                actions[mask] = rand_actions
-
-                obs, _, done, _ = env.step(actions.item())
-
-                value_estimate += q.max()
-                step_cnt += 1
-
-                functional.reset_net(net)
-
-                if done:
-                    break
-
+    done = True
+    for _ in range(EVAL_LEN):
+        if done:
+            obs, _ = env.reset()
+        obs, _, done, value = _eval_step(env, obs, net, device, selector)
+        value_estimate += value
     return value_estimate / EVAL_LEN
 
 
 def test(env, net, n_episodes, cuda):
     device = torch.device("cuda" if cuda else "cpu")
-
+    selector = ptan.actions.EpsilonGreedyActionSelector(epsilon=0.05)
     total_reward = 0.0
-    epsilon = 0.05
-
-    with torch.no_grad():
-        for episode in range(n_episodes):
-            obs = env.reset()
-            ep_reward = 0.0
-            for _ in count():
-                state = torch.tensor(np.expand_dims(obs, 0)).to(device).float() / 256
-                q_v = net(state)
-                q = q_v.data.cpu().numpy()
-                n_actions = q.shape[1]
-                actions = np.argmax(q, axis=1)
-                mask = np.random.random(size=1) < epsilon
-                rand_actions = np.random.choice(n_actions, sum(mask))
-                actions[mask] = rand_actions
-
-                obs, reward, done, _ = env.step(actions.item())
-
-                ep_reward += reward
-
-                functional.reset_net(net)
-
-                if done:
-                    total_reward += ep_reward
-                    break
-
+    for _ in range(n_episodes):
+        obs, _ = env.reset()
+        done = False
+        while not done:
+            obs, reward, done, _ = _eval_step(env, obs, net, device, selector)
+            total_reward += reward
     return total_reward / n_episodes
 
 
@@ -107,7 +73,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--cuda", default=False, action="store_true", help="Enable cuda"
     )
-    parser.add_argument("--game", type=str, default="breakout", help="ATARI game (gym)")
+    parser.add_argument("--game", type=str, default="breakout", help="Atari game")
     parser.add_argument("--T", type=int, default=8, help="The simulation time")
     parser.add_argument(
         "--dec_type",
@@ -138,57 +104,35 @@ if __name__ == "__main__":
 
     device = torch.device("cuda" if args.cuda else "cpu")
 
-    if args.seed is not None:
-        np.random.seed(args.seed)
-        torch.manual_seed(args.seed)
-        torch.cuda.manual_seed_all(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
 
     game = args.game + "-sa" if args.sticky_actions else args.game
-    results_dir = (
-        "results/"
-        + game
-        + "/snn/seed="
-        + str(args.seed)
-        + "/T="
-        + str(args.T)
-        + "/"
-        + args.dec_type
-    )
-
-    test_writer = SummaryWriter(logdir=results_dir)
-
     params = common.HYPERPARAMS[game]
-    params["batch_size"] *= PLAY_STEPS
+    results_dir = f"results/{game}/snn/seed={args.seed}/T={args.T}/{args.dec_type}"
+    test_writer = SummaryWriter(log_dir=results_dir)
+
+    batch_size = params["batch_size"] * PLAY_STEPS
 
     env = make_env(params)
-    test_env = make_test_env(params)
+    test_env = make_env(params, training=False)
 
-    if args.seed is not None:
-        env.seed(args.seed)
-
-    suffix = "" if args.seed is None else "_seed=%s" % args.seed
-    writer = SummaryWriter(comment="-" + params["run_name"] + "-dsqn%s" % (suffix))
+    writer = SummaryWriter(comment=f"-{game}-dsqn_seed={args.seed}")
     net = model.DSQN(
-        env.observation_space.shape,
+        (len(env.observation_space), *env.observation_space[0].shape),
         env.action_space.n,
         args.T,
         args.dec_type,
         args.cuda,
     ).to(device)
-    net_ = model.DSQN(
-        env.observation_space.shape,
-        env.action_space.n,
-        args.T,
-        args.dec_type,
-        args.cuda,
-    ).to(device)
-    tgt_net = ptan.agent.TargetNet(net, net_)
+    tgt_net = ptan.agent.TargetNet(net)
     selector = ptan.actions.EpsilonGreedyActionSelector(epsilon=params["epsilon_start"])
     epsilon_tracker = common.EpsilonTracker(selector, params)
     agent = ptan.agent.DQNAgent(net, selector, device=device)
 
     exp_source = ptan.experience.ExperienceSourceFirstLast(
-        env, agent, gamma=params["gamma"], steps_count=1
+        env, agent, gamma=params["gamma"], steps_count=1, seed=args.seed
     )
     buffer = ptan.experience.ExperienceReplayBuffer(
         exp_source, buffer_size=params["replay_size"]
@@ -200,65 +144,64 @@ if __name__ == "__main__":
     max_reward = -float("Inf")
 
     backup_path = os.path.join(results_dir, "dsqn_" + args.game + "_backup.pth")
-    reload_flag = os.path.exists(backup_path)
-
-    if reload_flag:
+    if os.path.exists(backup_path):
         print("Reloading!")
-        checkpoint = torch.load(backup_path)
+        checkpoint = torch.load(backup_path, map_location=device)
         net.load_state_dict(checkpoint["net"])
         tgt_net.sync()
         optimizer.load_state_dict(checkpoint["optimizer"])
         frame_idx = checkpoint["frame_idx"]
         max_frame_idx = checkpoint["max_frame_idx"]
         max_reward = checkpoint["max_reward"]
+        if frame_idx < args.frame_num:
+            # Checkpoints omit replay data. Refill without advancing the training clock.
+            epsilon_tracker.frame(frame_idx)
+            buffer.populate(min(frame_idx, params["replay_initial"]))
+            exp_source.pop_total_rewards()
 
     print("------------------------------------------------")
     print("Frame: %d / %d" % (frame_idx, args.frame_num))
     print("Max Frame Idx: ", max_frame_idx, ", Max Reward: ", max_reward)
     print("------------------------------------------------")
 
-    with common.RewardTracker(writer, args.frame_num) as reward_tracker:
-        while True:
-            frame_idx += PLAY_STEPS
-            buffer.populate(PLAY_STEPS)
+    with common.RewardTracker(writer, frame_idx) as reward_tracker:
+        while frame_idx < args.frame_num:
+            play_steps = min(PLAY_STEPS, args.frame_num - frame_idx)
+            buffer.populate(play_steps)
+            frame_idx += play_steps
             epsilon_tracker.frame(frame_idx)
 
-            new_rewards = exp_source.pop_total_rewards()
-            if new_rewards:
-                if reward_tracker.reward(new_rewards[0], frame_idx, selector.epsilon):
-                    break
+            for reward in exp_source.pop_total_rewards():
+                reward_tracker.reward(reward, frame_idx, selector.epsilon)
 
-            if len(buffer) < params["replay_initial"]:
-                if reload_flag:
-                    frame_idx -= PLAY_STEPS
-                continue
+            if len(buffer) >= params["replay_initial"]:
+                optimizer.zero_grad()
+                batch = buffer.sample(batch_size)
+                loss_v = common.calc_loss_dqn(
+                    batch,
+                    net,
+                    tgt_net.target_model,
+                    gamma=params["gamma"],
+                    cuda=args.cuda,
+                    cuda_async=True,
+                )
+                loss_v.backward()
+                optimizer.step()
 
-            optimizer.zero_grad()
-            batch = buffer.sample(params["batch_size"])
-            loss_v = common.calc_loss_dqn(
-                batch,
-                net,
-                tgt_net.target_model,
-                gamma=params["gamma"],
-                cuda=args.cuda,
-                cuda_async=True,
-            )
-            loss_v.backward()
-            optimizer.step()
+                functional.reset_net(net)
+                functional.reset_net(tgt_net.target_model)
 
-            functional.reset_net(net)
-            functional.reset_net(tgt_net.target_model)
+                if frame_idx % params["target_net_sync"] < play_steps:
+                    tgt_net.sync()
 
-            if frame_idx % params["target_net_sync"] < PLAY_STEPS:
-                tgt_net.sync()
-
-            if frame_idx % MODEL_SAVE_FREQUENCY == 0:
+            evaluate = frame_idx % MODEL_SAVE_FREQUENCY < play_steps
+            if evaluate:
                 # Save the best-performance model
                 test_reward = test(test_env, net, n_episodes=30, cuda=args.cuda)
                 if test_reward > max_reward:
                     max_reward = test_reward
                     max_frame_idx = frame_idx
-                    torch.save(
+                    _save_checkpoint(
                         net.state_dict(),
                         os.path.join(results_dir, "dsqn_" + args.game + ".pth"),
                     )
@@ -277,36 +220,24 @@ if __name__ == "__main__":
 
                 print("------------------------------------------------")
 
-                # Backup
-                backup_state = {
-                    "net": net.state_dict(),
-                    "optimizer": optimizer.state_dict(),
-                    "frame_idx": frame_idx,
-                    "max_frame_idx": max_frame_idx,
-                    "max_reward": max_reward,
-                }
-
-                backup_path = os.path.join(
-                    results_dir, "dsqn_" + args.game + "_backup.pth"
+            if evaluate or frame_idx == args.frame_num:
+                _save_checkpoint(
+                    {
+                        "net": net.state_dict(),
+                        "optimizer": optimizer.state_dict(),
+                        "frame_idx": frame_idx,
+                        "max_frame_idx": max_frame_idx,
+                        "max_reward": max_reward,
+                    },
+                    backup_path,
                 )
-                torch.save(backup_state, backup_path)
 
-                if args.early_stop and test_reward > params["stop_reward"]:
-                    print("Solved in %d frames!" % frame_idx)
-                    break
-
-    # Backup
-    backup_state = {
-        "net": net.state_dict(),
-        "optimizer": optimizer.state_dict(),
-        "frame_idx": frame_idx,
-        "max_frame_idx": max_frame_idx,
-        "max_reward": max_reward,
-    }
-
-    backup_path = os.path.join(results_dir, "dsqn_" + args.game + "_backup.pth")
-    torch.save(backup_state, backup_path)
+            if evaluate and args.early_stop and test_reward > params["stop_reward"]:
+                print("Solved in %d frames!" % frame_idx)
+                break
 
     print("Max Frame Idx: ", max_frame_idx, ", Max Reward: ", max_reward)
 
+    env.close()
+    test_env.close()
     test_writer.close()

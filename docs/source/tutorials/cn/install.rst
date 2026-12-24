@@ -218,7 +218,18 @@ sdist 的 ``--no-binary`` 等参数。可编辑安装中修改 ``.cu`` 或头文
       - ``uv pip install "spikingjelly[nir]"``
     * - Lightning 集成
       - ``uv pip install "spikingjelly[lightning]"``
+    * - 强化学习（CartPole、Atari、MuJoCo 和 Box2D）
+      - ``uv pip install "spikingjelly[rl]"``
+    * - Google Speech Commands（WAV 音频）
+      - ``uv pip install "spikingjelly[speech]"``
     * - Transformer Engine 精度功能
       - ``uv pip install "spikingjelly[fp8]"``；范围见 :doc:`./precision`，不等同于开启所有神经元 FP8 组合。
+
+在源码仓库中运行强化学习示例时，从仓库根目录执行 ``uv pip install -e ".[rl]"``。
+训练步骤见 :doc:`./dsqn` 和 :doc:`./ilc_san`。
+
+Speech Commands 示例读取 WAV 音频。TorchAudio 2.9 及以上版本使用 TorchCodec，
+请安装 FFmpeg 并确保 TorchCodec 与 PyTorch 版本兼容。SHD 和 SSC 直接读取
+HDF5 文件，无需安装 ``speech``。
 
 其他可选依赖及版本约束见仓库 ``pyproject.toml``。CuPy 安装选项的迁移见 :doc:`./migrate_from_legacy`。

@@ -222,7 +222,7 @@ class SpikingRNNCellBase(nn.Module):
         .. note::
 
             所有权重和偏置项都会按照 :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})` 进行初始化。
-            其中 :math:`k = \frac{1}{\text{hidden_size}}`.
+            其中 :math:`k = \frac{1}{\text{hidden\_size}}`.
 
         ----
 
@@ -246,7 +246,7 @@ class SpikingRNNCellBase(nn.Module):
             :class: note
 
             All the weights and biases are initialized from :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})`
-            where :math:`k = \frac{1}{\text{hidden_size}}`.
+            where :math:`k = \frac{1}{\text{hidden\_size}}`.
         """
         super().__init__()
         self.input_size = input_size
@@ -787,7 +787,7 @@ class SpikingLSTMCell(SpikingRNNCellBase):
         .. note::
 
             所有权重和偏置项都会按照 :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})` 进行初始化。
-            其中 :math:`k = \frac{1}{\text{hidden_size}}`.
+            其中 :math:`k = \frac{1}{\text{hidden\_size}}`.
 
         示例代码：
 
@@ -854,7 +854,7 @@ class SpikingLSTMCell(SpikingRNNCellBase):
             :class: note
 
             All the weights and biases are initialized from :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})`
-            where :math:`k = \frac{1}{\text{hidden_size}}`.
+            where :math:`k = \frac{1}{\text{hidden\_size}}`.
 
         Examples:
 

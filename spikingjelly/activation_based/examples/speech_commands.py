@@ -3,43 +3,28 @@ r"""
 
 A reproduction of the paper `Technical report: supervised training of convolutional spiking neural networks with PyTorch <https://arxiv.org/pdf/1911.10124.pdf>`_\ .
 
-This code reproduces an audio recognition task using convolutional SNN. It provides comparable performance to ANN.
+This example trains a convolutional spiking neural network on Google Speech
+Commands. It computes the Mel filter bank directly using the Slaney scale
+by default. Set ``dct_type="htk"`` to use the HTK scale.
 
-..  note::
+Each row is the true class and each column is the predicted class.
 
-    To prevent too much dependency like `librosa <https://librosa.org/doc/latest/index.html>`_, we implement MelScale ourselves. We provide two kinds of DCT types: Slaney & HTK. Slaney style is used in the original paper and will be applied by default.
+.. csv-table:: Test set confusion matrix after 50 epochs
+    :header: Actual, Yes, Stop, No, Right, Up, Left, On, Down, Off, Go, Other, Silence
+    :stub-columns: 1
 
-Confusion matrix of TEST set after training (50 epochs):
-
-+------------------------+--------------------------------------------------------------------------------------------------+
-| Count                  | Prediction                                                                                       |
-|                        +-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|                        | "Yes" | "Stop" | "No" | "Right" | "Up" | "Left" | "On" | "Down" | "Off" | "Go" | Other | Silence |
-+--------------+---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-| Ground Truth | "Yes"   | 234   | 0      | 2    | 0       | 0    | 3      | 0    | 0      | 0     | 1    | 16    | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "Stop"  | 0     | 233    | 0    | 1       | 5    | 0      | 0    | 0      | 0     | 1    | 9     | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "No"    | 0     | 1      | 223  | 1       | 0    | 1      | 0    | 5      | 0     | 9    | 12    | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "Right" | 0     | 0      | 0    | 234     | 0    | 0      | 0    | 0      | 0     | 0    | 24    | 1       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "Up"    | 0     | 4      | 0    | 0       | 249  | 0      | 0    | 0      | 8     | 0    | 11    | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "Left"  | 3     | 1      | 2    | 3       | 1    | 250    | 0    | 0      | 1     | 0    | 6     | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "On"    | 0     | 3      | 0    | 0       | 0    | 0      | 231  | 0      | 2     | 1    | 9     | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "Down"  | 0     | 0      | 7    | 0       | 0    | 1      | 2    | 230    | 0     | 4    | 8     | 1       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "Off"   | 0     | 0      | 2    | 1       | 4    | 2      | 6    | 0      | 237   | 1    | 9     | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | "Go"    | 0     | 2      | 5    | 0       | 0    | 2      | 0    | 1      | 5     | 220  | 16    | 0       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | Other   | 6     | 21     | 12   | 25      | 22   | 19     | 25   | 14     | 11    | 40   | 4072  | 1       |
-|              +---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
-|              | Silence | 0     | 0      | 0    | 0       | 0    | 0      | 0    | 0      | 0     | 0    | 0     | 260     |
-+--------------+---------+-------+--------+------+---------+------+--------+------+--------+-------+------+-------+---------+
+    Yes, 234, 0, 2, 0, 0, 3, 0, 0, 0, 1, 16, 0
+    Stop, 0, 233, 0, 1, 5, 0, 0, 0, 0, 1, 9, 0
+    No, 0, 1, 223, 1, 0, 1, 0, 5, 0, 9, 12, 0
+    Right, 0, 0, 0, 234, 0, 0, 0, 0, 0, 0, 24, 1
+    Up, 0, 4, 0, 0, 249, 0, 0, 0, 8, 0, 11, 0
+    Left, 3, 1, 2, 3, 1, 250, 0, 0, 1, 0, 6, 0
+    On, 0, 3, 0, 0, 0, 0, 231, 0, 2, 1, 9, 0
+    Down, 0, 0, 7, 0, 0, 1, 2, 230, 0, 4, 8, 1
+    Off, 0, 0, 2, 1, 4, 2, 6, 0, 237, 1, 9, 0
+    Go, 0, 2, 5, 0, 0, 2, 0, 1, 5, 220, 16, 0
+    Other, 6, 21, 12, 25, 22, 19, 25, 14, 11, 40, 4072, 1
+    Silence, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 260
 """
 
 import argparse
@@ -51,7 +36,6 @@ import numpy as np
 import torch
 import torchvision.transforms
 from scipy.signal import savgol_filter
-from sklearn.metrics import confusion_matrix
 from torch import Tensor, nn
 from torch.optim import Adam
 from torch.utils.data import DataLoader
@@ -616,36 +600,18 @@ if __name__ == "__main__":
 
         ##### TEST #####
         with torch.no_grad():
-            test_sum = 0
-            correct_sum = 0
-            pred = []
-            label = []
+            cmatrix = np.zeros((label_cnt, label_cnt), dtype=np.int64)
             for audios, labels in tqdm(test_dataloader):
                 audios = audios.to(device, non_blocking=True)
-                labels = labels.to(device, non_blocking=True)
-
-                out_spikes_counter = net(audios)
-
-                preds = out_spikes_counter.argmax(dim=1)
-
-                correct_sum += (preds == labels).float().sum().item()
-
-                pred.append(preds)
-                label.append(labels)
-
-                test_sum += labels.numel()
+                preds = net(audios).argmax(dim=1).cpu().numpy()
+                np.add.at(cmatrix, (labels.numpy(), preds), 1)
                 reset_net(net)
 
-            pred = torch.cat(pred).cpu().numpy()
-            label = torch.cat(label).cpu().numpy()
-
-            # Confusion matrix
-            cmatrix = confusion_matrix(label, pred)
-
+            present = cmatrix.any(axis=0) | cmatrix.any(axis=1)
             print("Confusion Matrix:")
-            print(cmatrix)
+            print(cmatrix[np.ix_(present, present)])
 
-            test_accuracy = correct_sum / test_sum
+            test_accuracy = cmatrix.trace() / cmatrix.sum()
             writer.add_scalar("Test Acc.", test_accuracy, global_step=net.epochs)
 
         net.epochs += 1

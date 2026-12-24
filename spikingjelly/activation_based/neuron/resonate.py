@@ -47,9 +47,9 @@ class RAFNode(BaseNode):
             v[t] &= \alpha (u[t-1]\sin\theta + v[t-1]\cos\theta)
 
         其中 :math:`\alpha = \exp(b\,dt)`，:math:`\theta = \omega\,dt`。状态
-        由两个实数张量 ``self.u``（实部，接收输入）和 ``self.v``（虚部，放电分量）
+        由两个实数张量 ``self.u`` （实部，接收输入）和 ``self.v`` （虚部，放电分量）
         表示，而非复数张量。放电依据 ``self.v`` 相对 ``v_threshold`` 判定；放电后
-        只重置 ``self.v``（复用 :class:`BaseNode` 的 soft/hard reset 规则），
+        只重置 ``self.v`` （复用 :class:`BaseNode` 的 soft/hard reset 规则），
         ``self.u`` 不受影响 —— 这正是产生放电后反弹（post-inhibitory rebound）
         的原因。
 
@@ -75,7 +75,7 @@ class RAFNode(BaseNode):
         :param step_mode: 步进模式，可选 ``'s'`` （单步）或 ``'m'`` （多步）
         :type step_mode: str
         :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，
-            是否保存所有时间步的放电分量序列 ``self.v_seq``（形状为
+            是否保存所有时间步的放电分量序列 ``self.v_seq`` （形状为
             ``[T, N, *]``）。若为 ``False``，仅保留最后一个时间步的 ``self.v``
             （形状为 ``[N, *]``），以降低内存开销
         :type store_v_seq: bool

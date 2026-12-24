@@ -291,7 +291,7 @@ class TernaryLIFNode(BaseNode):
         硬重置均回到 ``v_reset``；``None`` 使用有符号软重置。
         硬重置对两个阈值事件之和求导，``detach_reset`` 仅分离重置分支。
         ``spiking=False`` 使用连续输出和重置掩码。``v`` 保存重置后的电位；
-        :meth:`reset` 恢复 ``v_reset``（软重置时为 ``0.0``）并清空 ``v_seq``。
+        :meth:`reset` 恢复 ``v_reset`` （软重置时为 ``0.0``）并清空 ``v_seq``。
 
         .. note::
 
