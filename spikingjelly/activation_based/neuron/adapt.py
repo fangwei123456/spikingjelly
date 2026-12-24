@@ -19,11 +19,11 @@ class AdaptBaseNode(BaseNode):
         tau_w: float = 2.0,
         a: float = 0.0,
         b: float = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         """
         **API Language** - :ref:`中文 <AdaptBaseNode.__init__-cn>` | :ref:`English <AdaptBaseNode.__init__-en>`
 
@@ -49,8 +49,9 @@ class AdaptBaseNode(BaseNode):
         :type a: float
         :param b: 脉冲触发跳跃幅度，控制脉冲后适应电流的增加量
         :type b: float
-        :param surrogate_function: 替代梯度函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否将重置过程的计算图分离
         :type detach_reset: bool
         :param step_mode: 步进模式，可为 ``'s'`` (单步) 或 ``'m'`` (多步)
@@ -82,8 +83,9 @@ class AdaptBaseNode(BaseNode):
         :type a: float
         :param b: Spike-triggered jump amplitude, controls adaptation current increase after each spike
         :type b: float
-        :param surrogate_function: Surrogate gradient function
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: Whether to detach the reset computation graph
         :type detach_reset: bool
         :param step_mode: Step mode, can be ``'s'`` (single-step) or ``'m'`` (multi-step)
@@ -191,11 +193,11 @@ class IzhikevichNode(AdaptBaseNode):
         tau_w: float = 2.0,
         a: float = 0.0,
         b: float = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         """
         **API Language** - :ref:`中文 <IzhikevichNode.__init__-cn>` | :ref:`English <IzhikevichNode.__init__-en>`
 
@@ -228,8 +230,9 @@ class IzhikevichNode(AdaptBaseNode):
         :type a: float
         :param b: 脉冲触发跳跃幅度
         :type b: float
-        :param surrogate_function: 替代梯度函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否分离重置计算图
         :type detach_reset: bool
         :param step_mode: 步进模式
@@ -268,8 +271,9 @@ class IzhikevichNode(AdaptBaseNode):
         :type a: float
         :param b: Spike-triggered jump amplitude
         :type b: float
-        :param surrogate_function: Surrogate gradient function
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: Whether to detach reset computation graph
         :type detach_reset: bool
         :param step_mode: Step mode, ``'s'`` or ``'m'``

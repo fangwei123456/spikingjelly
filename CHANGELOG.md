@@ -96,6 +96,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.neuron
 
+- Each neuron now creates its own default surrogate. Pass the same object explicitly to share it across neurons.
 - `MPBNLIFNode` with `learnable_vth=True` and soft reset (`v_reset=None`) now subtracts the learned firing threshold in training, eval and folded inference, which changes the forward pass and the gradient of `a` for existing models.
 - Folded `MPBNLIFNode` with `learnable_vth=True` and soft reset broadcasts the per-channel threshold correctly for convolutional inputs.
 - Fixed residual normalization for `MPBNLIFNode` with soft reset (`v_reset=None`) and a fixed threshold (`learnable_vth=False`) when using `re_parameterize_v_threshold(normalize_residual=True)`.
@@ -110,6 +111,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `GatedLIFNode` draws its initial gates from Torch's generator, so `torch.manual_seed` makes them reproducible; seeded values differ from earlier releases.
 - `SimpleLIFNode` accepts `v_reset=None` (soft reset) like `LIFNode` instead of raising `TypeError`.
 - `DSRIFNode`, `DSRLIFNode` and `PSN` print their settings without stray commas; the DSR nodes also show `step_mode`.
+
+#### spikingjelly.activation_based.rnn
+
+- Spiking RNNs now create a separate default `Erf` surrogate for each cell across layers and directions.
 
 #### spikingjelly.activation_based.layer
 

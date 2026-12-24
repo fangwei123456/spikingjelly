@@ -35,7 +35,9 @@ English version: :doc:`../en/neuron`
 
     - ``v_reset``： 神经元的重置电压。如果不为 ``None``，当神经元释放脉冲后，电压会被重置为 ``v_reset``；如果设置为 ``None``，则电压会被减去 ``v_threshold``
 
-    - ``surrogate_function``： 反向传播时用来计算脉冲函数梯度的替代函数
+    - ``surrogate_function``：反向传播时用于计算脉冲函数梯度的替代函数。
+      省略此参数或传入 ``None`` 时，每个 ``IFNode`` 都会创建自己的 ``surrogate.Sigmoid()``。
+      若要让多个神经元层共享替代函数，请向各层显式传入同一个对象。
 
 
 IFNode 的神经元数量由初始化或 ``reset()`` 后首次输入的 ``shape`` 决定。

@@ -30,7 +30,7 @@ class TernaryIFNode(BaseNode):
         self,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
         step_mode: str = "s",
         store_v_seq: bool = False,
@@ -72,11 +72,11 @@ class TernaryIFNode(BaseNode):
         :param v_reset: 两个方向共用的硬重置电位，默认 ``0.0``，必须是严格
             位于两个阈值之间的有限浮点数。``None`` 表示有符号软重置。
         :type v_reset: Optional[float]
-        :param surrogate_function: 两个阈值共用的替代梯度函数，默认
+        :param surrogate_function: 两个阈值共用的替代梯度函数。默认情况下（``None``），每个实例都有独立的
             :class:`~spikingjelly.activation_based.surrogate.Sigmoid` 。
             离散模式要求前向为二值 Heaviside 函数，且 :math:`\Theta(0)=1`；
             ``spiking=False`` 时输出连续值。
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否分离重置掩码或有符号脉冲的梯度，默认 ``False``。
         :type detach_reset: bool
         :param step_mode: 步进模式，``"s"`` 为单步（默认），``"m"`` 为多步。
@@ -139,11 +139,11 @@ class TernaryIFNode(BaseNode):
             ``None`` selects signed soft reset.
         :type v_reset: Optional[float]
         :param surrogate_function: Shared surrogate gradient function for both
-            thresholds; defaults to
+            thresholds. The default ``None`` gives each instance its own
             :class:`~spikingjelly.activation_based.surrogate.Sigmoid`.
             Discrete mode requires binary Heaviside forward with :math:`\Theta(0)=1`;
             ``spiking=False`` gives continuous values.
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: Whether to detach the reset mask or signed spike
             during reset; defaults to ``False``.
         :type detach_reset: bool
@@ -259,7 +259,7 @@ class TernaryLIFNode(BaseNode):
         decay_input: bool = True,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
         step_mode: str = "s",
         store_v_seq: bool = False,
@@ -316,11 +316,11 @@ class TernaryLIFNode(BaseNode):
             必须是严格位于两个阈值之间的有限浮点数。``None`` 使用有符号
             软重置和零静息电位。
         :type v_reset: Optional[float]
-        :param surrogate_function: 两个阈值共用的替代梯度函数，默认
+        :param surrogate_function: 两个阈值共用的替代梯度函数。默认情况下（``None``），每个实例都有独立的
             :class:`~spikingjelly.activation_based.surrogate.Sigmoid` 。
             离散模式要求前向为二值 Heaviside 函数，且 :math:`\Theta(0)=1`；
             ``spiking=False`` 时输出连续值。
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否分离重置掩码或有符号脉冲的梯度，默认 ``False``。
         :type detach_reset: bool
         :param step_mode: 步进模式，``"s"`` 为单步（默认），``"m"`` 为多步。
@@ -403,11 +403,11 @@ class TernaryLIFNode(BaseNode):
             ``None`` selects signed soft reset and zero resting voltage.
         :type v_reset: Optional[float]
         :param surrogate_function: Shared surrogate gradient function for both
-            thresholds; defaults to
+            thresholds. The default ``None`` gives each instance its own
             :class:`~spikingjelly.activation_based.surrogate.Sigmoid`.
             Discrete mode requires binary Heaviside forward with :math:`\Theta(0)=1`;
             ``spiking=False`` gives continuous values.
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: Whether to detach the reset mask or signed spike
             during reset; defaults to ``False``.
         :type detach_reset: bool

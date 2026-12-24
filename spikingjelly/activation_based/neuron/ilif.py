@@ -1,3 +1,5 @@
+from typing import Optional
+
 import torch
 
 from .. import functional, surrogate
@@ -11,9 +13,7 @@ class ILIFNode(LIFNode):
         self,
         tau: float = 4.0 / 3.0,
         v_threshold: float = 1.0,
-        surrogate_function: surrogate.MultiLevelSpikeCount = surrogate.MultiLevelSpikeCount(
-            4
-        ),
+        surrogate_function: Optional[surrogate.MultiLevelSpikeCount] = None,
         detach_reset: bool = False,
         step_mode: str = "s",
         store_v_seq: bool = False,
@@ -132,9 +132,9 @@ class ILIFNode(LIFNode):
         :type v_threshold: float
         :param surrogate_function: 多级整数发放函数，必须是 ``spiking=True`` 的
             :class:`~spikingjelly.activation_based.surrogate.MultiLevelSpikeCount`。
-            ``max_spike_count`` 和矩形替代梯度区间均由该对象配置。默认为
+            ``max_spike_count`` 和矩形替代梯度区间均由该对象配置。默认情况下（``None``），每个实例都有独立的
             ``MultiLevelSpikeCount(4)``，对应 :math:`D=4` 和梯度区间 ``[0, 4]``
-        :type surrogate_function: surrogate.MultiLevelSpikeCount
+        :type surrogate_function: Optional[surrogate.MultiLevelSpikeCount]
         :param detach_reset: 是否在反向传播时分离 reset 中的发放值，默认为
             ``False``
         :type detach_reset: bool
@@ -145,7 +145,7 @@ class ILIFNode(LIFNode):
             ``False``。单步模式下膜电位会逐步追加，直到调用 ``reset()``；每一步都会
             复制整个序列，因此该选项主要用于监控和调试
         :type store_v_seq: bool
-        :raises ValueError: 当 ``surrogate_function`` 不是
+        :raises ValueError: 当传入的 ``surrogate_function`` 既非 ``None`` 也非
             ``MultiLevelSpikeCount`` 或 ``surrogate_function.spiking=False`` 时
 
         ----
@@ -280,9 +280,9 @@ class ILIFNode(LIFNode):
             :class:`~spikingjelly.activation_based.surrogate.MultiLevelSpikeCount`
             with ``spiking=True``. Its ``max_spike_count`` and rectangular
             surrogate-gradient window define the corresponding neuron settings.
-            Defaults to ``MultiLevelSpikeCount(4)``, giving :math:`D=4` and the
-            gradient window ``[0, 4]``
-        :type surrogate_function: surrogate.MultiLevelSpikeCount
+            The default ``None`` creates a new ``MultiLevelSpikeCount(4)`` per
+            instance with :math:`D=4` and gradient window ``[0, 4]``
+        :type surrogate_function: Optional[surrogate.MultiLevelSpikeCount]
         :param detach_reset: Whether to detach the emitted value used by reset in
             backward; defaults to ``False``
         :type detach_reset: bool
@@ -294,9 +294,11 @@ class ILIFNode(LIFNode):
             step copies the whole sequence, so this option is meant for monitoring
             and debugging
         :type store_v_seq: bool
-        :raises ValueError: If ``surrogate_function`` is not
-            ``MultiLevelSpikeCount`` or if ``surrogate_function.spiking=False``
+        :raises ValueError: If the supplied surrogate is not a spiking
+            ``MultiLevelSpikeCount``.
         """
+        if surrogate_function is None:
+            surrogate_function = surrogate.MultiLevelSpikeCount(4)
         if (
             not isinstance(surrogate_function, surrogate.MultiLevelSpikeCount)
             or not surrogate_function.spiking

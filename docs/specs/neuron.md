@@ -21,6 +21,9 @@ research neurons, which reproduce specific papers.
 - Depends on `base`, `functional` and `surrogate`.
 - Reaches `ops` only for FlexSN, few-spike execution and surrogate eligibility checks.
   Ordinary dynamics go through `functional`.
+- When a constructor has a default surrogate, omitting it or passing `None` creates
+  a fresh instance with the neuron-specific defaults. The constructor keeps an
+  explicitly supplied surrogate by reference.
 
 ## Transition contract
 
