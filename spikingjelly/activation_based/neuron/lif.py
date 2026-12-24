@@ -16,7 +16,7 @@ class SimpleLIFNode(SimpleBaseNode):
         decay_input: bool,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
         step_mode: str = "s",
     ) -> None:
@@ -39,8 +39,9 @@ class SimpleLIFNode(SimpleBaseNode):
         :type v_threshold: float
         :param v_reset: 神经元的重置电压；为 ``None`` 时使用软重置，充电时膜电位向 0 衰减（详见父类）
         :type v_reset: Optional[float]
-        :param surrogate_function: 替代梯度函数（详见父类）
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否将 reset 过程的计算图分离
         :type detach_reset: bool
         :param step_mode: 步进模式，可为 ``"s"`` 或 ``"m"``
@@ -64,8 +65,9 @@ class SimpleLIFNode(SimpleBaseNode):
         :param v_reset: Reset voltage of the neuron; ``None`` selects soft reset
             and the charge decays toward 0 (see parent)
         :type v_reset: Optional[float]
-        :param surrogate_function: Surrogate gradient function (see parent)
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: Whether to detach reset graph in backward
         :type detach_reset: bool
         :param step_mode: Step mode, either ``"s"`` or ``"m"``
@@ -139,11 +141,11 @@ class LIFNode(BaseNode):
         decay_input: bool = True,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         """
         **API Language** - :ref:`中文 <LIFNode.__init__-cn>` | :ref:`English <LIFNode.__init__-en>`
 
@@ -178,8 +180,9 @@ class LIFNode(BaseNode):
             如果设置为 ``None``，当神经元释放脉冲后，电压会被减去 ``v_threshold``
         :type v_reset: Optional[float]
 
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: 是否将 reset 过程的计算图分离
         :type detach_reset: bool
@@ -225,8 +228,9 @@ class LIFNode(BaseNode):
             after firing a spike. If ``None``, the neuron's voltage will subtract ``v_threshold`` after firing a spike
         :type v_reset: Optional[float]
 
-        :param surrogate_function: the function for calculating surrogate gradients of the heaviside step function in backward
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: whether detach the computation graph of reset in backward
         :type detach_reset: bool

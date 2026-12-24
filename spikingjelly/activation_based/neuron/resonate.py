@@ -17,7 +17,7 @@ class RAFNode(BaseNode):
         dt: float = 1.0,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
         step_mode: str = "s",
         store_v_seq: bool = False,
@@ -67,8 +67,9 @@ class RAFNode(BaseNode):
             将被重置为 ``v_reset``；若为 ``None``，则放电后 ``self.v`` 减去
             ``v_threshold``。``self.u`` 在任一情况下都不重置
         :type v_reset: Optional[float]
-        :param surrogate_function: 反向传播中用于近似阶跃函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否在反向传播时将 reset 过程从计算图中分离
         :type detach_reset: bool
         :param step_mode: 步进模式，可选 ``'s'`` （单步）或 ``'m'`` （多步）
@@ -126,9 +127,9 @@ class RAFNode(BaseNode):
             ``v_threshold`` will be subtracted from ``self.v``. ``self.u`` is
             never reset either way
         :type v_reset: Optional[float]
-        :param surrogate_function: surrogate function used to approximate the
-            gradient of the Heaviside step function during backpropagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: whether to detach the reset operation from the
             computation graph
         :type detach_reset: bool

@@ -224,17 +224,75 @@ def _get_normal_distribution(
 
 
 class NoisyBaseNode(nn.Module, base.MultiStepModule):
+    r"""
+    **API Language** - :ref:`中文 <NoisyBaseNode-cn>` | :ref:`English <NoisyBaseNode-en>`
+
+    ----
+
+    .. _NoisyBaseNode-cn:
+
+    * **中文**
+
+    带噪声的多步脉冲神经元基类。每次前向传播都重新初始化膜电位。
+
+    :param num_node: 神经元数量，必须为正。
+    :type num_node: int
+    :param is_training: 是否向输入和脉冲添加噪声，默认 ``True``。
+    :type is_training: bool
+    :param T: 每次前向传播处理的时间步数，默认 5。
+    :type T: int
+    :param sigma_init: 噪声初始幅度，除以神经元数量的平方根后使用，默认 0.5。
+    :type sigma_init: float
+    :param beta: 噪声功率谱指数，默认 0.0（白噪声）。
+    :type beta: float
+    :param v_threshold: 发放阈值，默认 0.5。
+    :type v_threshold: float
+    :param v_reset: 重置电位，默认 0.0。设为 ``None`` 时采用软重置。
+    :type v_reset: Optional[float]
+    :param surrogate_function: 替代梯度函数。
+        默认情况下（``None``），每个实例都有独立的 ``surrogate.Rect()``。
+    :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
+
+    ----
+
+    .. _NoisyBaseNode-en:
+
+    * **English**
+
+    Base class for noisy multi-step spiking neurons. Each forward call
+    reinitializes the membrane voltage.
+
+    :param num_node: Number of neurons. Must be positive.
+    :type num_node: int
+    :param is_training: Add noise to inputs and spikes. Defaults to ``True``.
+    :type is_training: bool
+    :param T: Time steps processed per forward call. Defaults to 5.
+    :type T: int
+    :param sigma_init: Initial noise amplitude before division by the square root
+        of the neuron count. Defaults to 0.5.
+    :type sigma_init: float
+    :param beta: Noise power spectrum exponent. Defaults to 0.0 (white noise).
+    :type beta: float
+    :param v_threshold: Firing threshold. Defaults to 0.5.
+    :type v_threshold: float
+    :param v_reset: Reset voltage. Defaults to 0.0. Use ``None`` for soft reset.
+    :type v_reset: Optional[float]
+    :param surrogate_function: Surrogate gradient function.
+        By default (``None``), each instance gets its own ``surrogate.Rect()``.
+    :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
+    """
+
     def __init__(
         self,
-        num_node,
+        num_node: int,
         is_training: bool = True,
         T: int = 5,
         sigma_init: float = 0.5,
         beta: float = 0.0,
         v_threshold: float = 0.5,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         assert isinstance(v_reset, float) or v_reset is None
         assert isinstance(v_threshold, float)
         super().__init__()
@@ -253,6 +311,8 @@ class NoisyBaseNode(nn.Module, base.MultiStepModule):
         self.v_threshold = v_threshold
         self.v_reset = v_reset
 
+        if surrogate_function is None:
+            surrogate_function = surrogate.Rect()
         self.surrogate_function = surrogate_function
 
     @abstractmethod
@@ -376,7 +436,7 @@ class NoisyBaseNode(nn.Module, base.MultiStepModule):
 class NoisyCUBALIFNode(NoisyBaseNode):
     def __init__(
         self,
-        num_node,
+        num_node: int,
         c_decay: float = 0.5,
         v_decay: float = 0.75,
         is_training: bool = True,
@@ -385,8 +445,8 @@ class NoisyCUBALIFNode(NoisyBaseNode):
         beta: float = 0.0,
         v_threshold: float = 0.5,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         super().__init__(
             num_node,
             is_training,
@@ -446,16 +506,16 @@ class NoisyCUBALIFNode(NoisyBaseNode):
 class NoisyILCBaseNode(NoisyBaseNode):
     def __init__(
         self,
-        act_dim,
-        dec_pop_dim,
+        act_dim: int,
+        dec_pop_dim: int,
         is_training: bool = True,
         T: int = 5,
         sigma_init: float = 0.5,
         beta: float = 0.0,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         self.act_dim = act_dim
         self.dec_pop_dim = dec_pop_dim
         num_node = act_dim * dec_pop_dim
@@ -482,8 +542,8 @@ class NoisyILCBaseNode(NoisyBaseNode):
 class NoisyILCCUBALIFNode(NoisyILCBaseNode):
     def __init__(
         self,
-        act_dim,
-        dec_pop_dim,
+        act_dim: int,
+        dec_pop_dim: int,
         c_decay: float = 0.5,
         v_decay: float = 0.75,
         is_training: bool = True,
@@ -492,8 +552,8 @@ class NoisyILCCUBALIFNode(NoisyILCBaseNode):
         beta: float = 0.0,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         super().__init__(
             act_dim,
             dec_pop_dim,

@@ -14,10 +14,10 @@ class SimpleBaseNode(base.MemoryModule):
         self,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
-    ):
+        step_mode: str = "s",
+    ) -> None:
         """
         **API Language** - :ref:`中文 <SimpleBaseNode.__init__-cn>` | :ref:`English <SimpleBaseNode.__init__-en>`
 
@@ -39,8 +39,9 @@ class SimpleBaseNode(base.MemoryModule):
         :type v_threshold: float
         :param v_reset: 神经元的重置电压
         :type v_reset: Optional[float]
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否将 reset 过程的计算图分离
         :type detach_reset: bool
         :param step_mode: 步进模式，可以为 ``'s'`` (单步) 或 ``'m'`` (多步)
@@ -66,8 +67,9 @@ class SimpleBaseNode(base.MemoryModule):
         :type v_threshold: float
         :param v_reset: reset voltage of this neurons layer
         :type v_reset: Optional[float]
-        :param surrogate_function: the function for calculating surrogate gradients of the heaviside step function in backward
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: whether detach the computation graph of reset in backward
         :type detach_reset: bool
         :param step_mode: the step mode, which can be ``'s'`` (single-step) or ``'m'`` (multi-step)
@@ -76,6 +78,8 @@ class SimpleBaseNode(base.MemoryModule):
         super().__init__()
         self.v_threshold = v_threshold
         self.v_reset = v_reset
+        if surrogate_function is None:
+            surrogate_function = surrogate.Sigmoid()
         self.surrogate_function = surrogate_function
         self.detach_reset = detach_reset
         self.step_mode = step_mode
@@ -254,11 +258,11 @@ class BaseNode(base.MemoryModule):
         self,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         """
         **API Language** - :ref:`中文 <BaseNode.__init__-cn>` | :ref:`English <BaseNode.__init__-en>`
 
@@ -284,8 +288,9 @@ class BaseNode(base.MemoryModule):
             如果设置为 ``None``，当神经元释放脉冲后，电压会被减去 ``v_threshold``
         :type v_reset: Optional[float]
 
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: 是否将reset过程的计算图分离
         :type detach_reset: bool
@@ -324,8 +329,9 @@ class BaseNode(base.MemoryModule):
             after firing a spike. If ``None``, the neuron's voltage will subtract ``v_threshold`` after firing a spike
         :type v_reset: Optional[float]
 
-        :param surrogate_function: the function for calculating surrogate gradients of the heaviside step function in backward
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: whether detach the computation graph of reset in backward
         :type detach_reset: bool
@@ -355,6 +361,8 @@ class BaseNode(base.MemoryModule):
         self.v_reset = v_reset
 
         self.detach_reset = detach_reset
+        if surrogate_function is None:
+            surrogate_function = surrogate.Sigmoid()
         self.surrogate_function = surrogate_function
 
         self.step_mode = step_mode

@@ -4,7 +4,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from . import base, neuron, quantize, surrogate
+from . import base, neuron, quantize
 from .functional import neuron as functional
 
 from spikingjelly.logger import logger
@@ -300,15 +300,15 @@ class CubaLIFNode(neuron.BaseNode):
         voltage_decay: Union[float, torch.Tensor],
         v_threshold: float = 1.0,
         v_reset: float = 0.0,
-        scale=1 << 6,
-        requires_grad=False,
-        surrogate_function: Callable = surrogate.Sigmoid(),
-        norm: BatchNorm2d = None,
-        detach_reset=False,
-        step_mode="s",
+        scale: float = 1 << 6,
+        requires_grad: bool = False,
+        surrogate_function: Optional[Callable] = None,
+        norm: Optional[BatchNorm2d] = None,
+        detach_reset: bool = False,
+        step_mode: str = "s",
         store_v_seq: bool = False,
         store_i_seq: bool = False,
-    ):
+    ) -> None:
         # author: https://github.com/AllenYolk
         r"""
         **API Language** - :ref:`中文 <CubaLIFNode.__init__-cn>` | :ref:`English <CubaLIFNode.__init__-en>`
@@ -346,10 +346,11 @@ class CubaLIFNode(neuron.BaseNode):
             通常设置成 ``False`` ，可以节省内存。与 ``store_v_seq`` 不同， ``store_i_seq`` 只在 ``step_mode = 'm'`` 时记录，
             在 ``step_mode = 's'`` 时不会累积 ``self.i_seq`` 。
         :type store_i_seq: bool
-        :param surrogate_function: 替代梯度函数。默认为 ``surrogate.Sigmoid()``
-        :type surrogate_function: Callable
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[Callable]
         :param norm: 量化归一化层，可选。若提供，则在每个时间步前对输入进行量化
-        :type norm: BatchNorm2d, optional
+        :type norm: Optional[BatchNorm2d]
         :raises ValueError: 前向传播时，若已保存的电流或电压形状与单个时间步的输入形状不匹配则抛出，
             不会静默丢弃状态；改变输入形状前须调用 ``reset()``。
 
@@ -365,7 +366,9 @@ class CubaLIFNode(neuron.BaseNode):
 
         :param current_decay: current decay constant
         :type current_decay: Union[float, torch.Tensor]
-        :param v_threshold: threshold of the the neurons in this layer. Default to 1.
+        :param voltage_decay: voltage decay constant
+        :type voltage_decay: Union[float, torch.Tensor]
+        :param v_threshold: firing threshold, default 1.
         :type v_threshold: float
         :param v_reset: reset potential of the neurons in this layer, 0 by default
         :type v_reset: float
@@ -385,12 +388,17 @@ class CubaLIFNode(neuron.BaseNode):
             time-step is appended to ``self.v_seq`` until ``reset()`` is called; every step copies the whole sequence, so this
             option is meant for monitoring and debugging.
         :type store_v_seq: bool
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[Callable]
         :param store_i_seq: when using ``step_mode = 'm'`` and given input with ``shape = [T, N, *]``, this option controls
             whether storing the current at each time-step to ``self.i_seq`` with ``shape = [T, N, *]``. If set to ``False``,
             only the current at last time-step will be stored to ``self.current_state`` with ``shape = [N, *]``, which can reduce the
             memory consumption. Default to ``False`` . Unlike ``store_v_seq``, ``store_i_seq`` only records in
             ``step_mode = 'm'``; ``self.i_seq`` is not accumulated in ``step_mode = 's'``.
         :type store_i_seq: bool
+        :param norm: Optional normalization layer applied at each time step.
+        :type norm: Optional[BatchNorm2d]
         :raises ValueError: During the forward pass, if the stored current or voltage does not match the shape of
             one input time-step, instead of silently discarding the state; call ``reset()`` before changing the
             input shape.

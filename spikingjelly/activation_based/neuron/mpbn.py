@@ -15,18 +15,18 @@ class MPBNBaseNode(BaseNode):
         self,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
         mpbn: bool = True,
-        out_features=None,
-        out_channels=None,
+        out_features: Optional[int] = None,
+        out_channels: Optional[int] = None,
         learnable_vth: bool = False,
         bn_momentum: float = 0.1,
         bn_decay_momentum: float = 0.94,
         bn_min_momentum: float = 0.005,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <MPBNBaseNode.__init__-cn>` | :ref:`English <MPBNBaseNode.__init__-en>`
 
@@ -48,14 +48,18 @@ class MPBNBaseNode(BaseNode):
             (\tilde{V}_{th})_{i} &= \frac{(V_{th}-\beta_{i})\sqrt{\sigma_{i}^{2}}}{\gamma_{i}}+\mu_{i}, & \text{（测试时适应）}
             \end{align*}
 
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
+
         :param mpbn: 是否启用 MPBN
         :type mpbn: bool
 
         :param out_features: 特征维度，用于线性层后
-        :type out_features: int
+        :type out_features: Optional[int]
 
         :param out_channels: 特征通道数，用于 2D 卷积层后
-        :type out_channels: int
+        :type out_channels: Optional[int]
 
         :param learnable_vth: 阈值是否可训练
         :type learnable_vth: bool
@@ -90,14 +94,18 @@ class MPBNBaseNode(BaseNode):
             (\tilde{V}_{th})_{i} &= \frac{(V_{th}-\beta_{i})\sqrt{\sigma_{i}^{2}}}{\gamma_{i}}+\mu_{i}, & \text{(test-time adaptation)}
             \end{align*}
 
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
+
         :param mpbn: whether to enable MPBN
         :type mpbn: bool
 
         :param out_features: feature dimension, when used after `Linear`
-        :type out_features: int
+        :type out_features: Optional[int]
 
         :param out_channels: number of channels, when used after `Conv2d`
-        :type out_channels: int
+        :type out_channels: Optional[int]
 
         :param learnable_vth: whether to train a (positive) threshold
         :type learnable_vth: bool
@@ -221,18 +229,18 @@ class MPBNLIFNode(MPBNBaseNode):
         decay_input: bool = False,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
         mpbn: bool = True,
-        out_features=None,
-        out_channels=None,
+        out_features: Optional[int] = None,
+        out_channels: Optional[int] = None,
         learnable_vth: bool = False,
         bn_momentum: float = 0.1,
         bn_decay_momentum: float = 0.94,
         bn_min_momentum: float = 0.005,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <MPBNLIFNode.__init__-cn>` | :ref:`English <MPBNLIFNode.__init__-en>`
 

@@ -40,8 +40,9 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
     :type v_threshold: float
     :param v_reset: 重置电压。若为 ``None``，采用软重置（减去阈值）；否则硬重置到此值
     :type v_reset: Optional[float]
-    :param surrogate_function: 替代梯度函数，用于在反向传播中计算脉冲函数的近似梯度
-    :type surrogate_function: surrogate.SurrogateFunctionBase
+    :param surrogate_function: 替代梯度函数。
+        默认情况下（``None``），每个实例都有独立的 ``surrogate.Rect()``。
+    :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
     ----
 
@@ -71,18 +72,19 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
     :type v_threshold: float
     :param v_reset: Reset voltage. If ``None``, soft reset (subtract threshold); otherwise hard reset
     :type v_reset: Optional[float]
-    :param surrogate_function: Surrogate gradient function for approximating the spike function gradient
-    :type surrogate_function: surrogate.SurrogateFunctionBase
+    :param surrogate_function: Surrogate gradient function.
+        By default (``None``), each instance gets its own ``surrogate.Rect()``.
+    :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
     """
 
     def __init__(
         self,
-        act_dim,
-        dec_pop_dim,
+        act_dim: int,
+        dec_pop_dim: int,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         assert isinstance(v_reset, float) or v_reset is None
         assert isinstance(v_threshold, float)
         super().__init__()
@@ -96,6 +98,8 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
         self.v_threshold = v_threshold
         self.v_reset = v_reset
 
+        if surrogate_function is None:
+            surrogate_function = surrogate.Rect()
         self.surrogate_function = surrogate_function
 
     @abstractmethod
@@ -346,12 +350,12 @@ class ILCBaseNode(nn.Module, base.MultiStepModule):
 class ILCIFNode(ILCBaseNode):
     def __init__(
         self,
-        act_dim,
-        dec_pop_dim,
+        act_dim: int,
+        dec_pop_dim: int,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         """
         **API Language** - :ref:`中文 <ILCIFNode-cn>` | :ref:`English <ILCIFNode-en>`
 
@@ -421,13 +425,13 @@ class ILCIFNode(ILCBaseNode):
 class ILCLIFNode(ILCBaseNode):
     def __init__(
         self,
-        act_dim,
-        dec_pop_dim,
+        act_dim: int,
+        dec_pop_dim: int,
         v_decay: float = 0.75,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         """
         **API Language** - :ref:`中文 <ILCLIFNode-cn>` | :ref:`English <ILCLIFNode-en>`
 
@@ -503,14 +507,14 @@ class ILCLIFNode(ILCBaseNode):
 class ILCCUBALIFNode(ILCBaseNode):
     def __init__(
         self,
-        act_dim,
-        dec_pop_dim,
+        act_dim: int,
+        dec_pop_dim: int,
         c_decay: float = 0.5,
         v_decay: float = 0.75,
         v_threshold: float = 0.5,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         """
         **API Language** - :ref:`中文 <ILCCUBALIFNode-cn>` | :ref:`English <ILCCUBALIFNode-en>`
 
