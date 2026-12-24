@@ -374,7 +374,7 @@ def test_shd_event_dataset_works_with_spawn_workers(tmp_path):
     ],
 )
 def test_shd_and_ssc_frame_labels_match_event_labels(
-    tmp_path, dataset_cls, n_classes, splits, kwargs
+    tmp_path, dataset_cls, n_classes, splits, kwargs, recwarn
 ):
     raw_root = tmp_path / "events_h5"
     raw_root.mkdir()
@@ -388,13 +388,27 @@ def test_shd_and_ssc_frame_labels_match_event_labels(
             spikes.create_dataset("units", data=np.stack([labels, labels], axis=1))
             h5_file.create_dataset("labels", data=labels)
 
-    dataset = dataset_cls(
-        tmp_path, data_type="frame", frames_number=2, split_by="number", **kwargs
-    )
+    events = dataset_cls(tmp_path, data_type="event", **kwargs)
+    assert [label for _, label in events] == labels.tolist()
+    assert not recwarn
 
+    frame_args = dict(data_type="frame", frames_number=2, split_by="number", **kwargs)
+    dataset = dataset_cls(tmp_path, **frame_args)
+    assert "old frame labels" in str(recwarn.pop(UserWarning).message)
     assert len(dataset) == n_classes
-    for frames, label in dataset:
-        assert label == np.asarray(frames).sum(axis=0).argmax()
+    assert dataset.classes == [str(i) for i in range(n_classes)]
+    assert dataset.class_to_idx == {str(i): i for i in range(n_classes)}
+    for (frames, label), target in zip(dataset, dataset.targets, strict=True):
+        assert label == target == np.asarray(frames).sum(axis=0).argmax()
+
+    sample = Path(dataset.samples[0][0])
+    renamed = sample.rename(sample.with_name("cached.npz"))
+    cached = dataset_cls(tmp_path, **frame_args)
+    assert (str(renamed), dataset.targets[0]) in cached.samples
+    assert cached.targets == dataset.targets
+    (dataset.processed_root / "train" / "1").rename(tmp_path / "missing_class")
+    with pytest.raises(ValueError, match="Missing.*'1'"):
+        dataset_cls(tmp_path, **frame_args)
 
 
 def test_speechcommands_loads_waveform_and_label(tmp_path, monkeypatch):

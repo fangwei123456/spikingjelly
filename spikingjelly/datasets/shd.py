@@ -1,16 +1,17 @@
-from spikingjelly.logger import logger
-from typing import Callable, Optional, Tuple
-import os
-from pathlib import Path
+import math
 import multiprocessing
+import os
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-import math
+from pathlib import Path
+from typing import Callable, Optional, Tuple
 
 import h5py
 import numpy as np
 from torchvision.datasets.utils import extract_archive
 
+from ..logger import logger
 from . import utils
 from .base import (
     EventBuilder,
@@ -239,15 +240,31 @@ class SHDFrameCustomIntegrateBuilder(_SHDFrameBuilder):
         return _custom_frames_root(self.cfg)
 
 
-class _NumericClassOrder:
-    """Number the frame class directories ``"0"``, ``"1"``, ... by their value."""
+def _find_frame_classes(
+    directory: str | Path, n_classes: int
+) -> tuple[list[str], dict[str, int]]:
+    class_to_idx = {str(i): i for i in range(n_classes)}
+    found = {entry.name for entry in os.scandir(directory) if entry.is_dir()}
+    expected = class_to_idx.keys()
+    if found != expected:
+        raise ValueError(
+            f"Expected class directories 0 to {n_classes - 1} in {directory}. "
+            f"Missing: {sorted(expected - found)}. Unexpected: {sorted(found - expected)}."
+        )
 
-    def find_classes(self, directory):
-        classes = sorted(super().find_classes(directory)[0], key=int)
-        return classes, {name: index for index, name in enumerate(classes)}
+    warnings.warn(
+        "SHD/SSC frame labels now match the original HDF5 labels. "
+        "Remap outputs of checkpoints trained with the old frame labels before "
+        "evaluation or accuracy may be incorrect. Existing frame caches remain valid. "
+        "See https://spikingjelly.readthedocs.io/zh_CN/latest/APIs/"
+        "spikingjelly.datasets.shd.html#shd-frame-labels",
+        UserWarning,
+        stacklevel=2,
+    )
+    return list(class_to_idx), class_to_idx
 
 
-class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
+class SpikingHeidelbergDigits(NeuromorphicDatasetFolder):
     def __init__(
         self,
         root: str,
@@ -260,8 +277,8 @@ class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
         custom_integrated_frames_dir_name: Optional[str] = None,
         transform: Optional[Callable] = None,
         target_transform: Optional[Callable] = None,
-    ):
-        """
+    ) -> None:
+        r"""
         **API Language** - :ref:`中文 <SpikingHeidelbergDigits.__init__-cn>` | :ref:`English <SpikingHeidelbergDigits.__init__-en>`
 
         ----
@@ -273,6 +290,34 @@ class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
         Spiking Heidelberg Digits (SHD) 数据集，由 `The Heidelberg Spiking Data Sets for the Systematic Evaluation of Spiking Neural Networks <https://doi.org/10.1109/TNNLS.2020.3044364>`_ 提出。
 
         有关参数信息的更多详细信息，请参考 :class:`NeuromorphicDatasetFolder <spikingjelly.datasets.base.NeuromorphicDatasetFolder>`
+
+        .. warning::
+
+            帧模式现使用 HDF5 原始标签。直接评估按旧帧标签训练的模型可能得到错误的准确率。
+            请先 :ref:`重排模型输出 <shd-frame-labels>`。已有标准帧缓存可直接复用。
+
+        :param root: 数据集的根路径
+        :type root: str
+        :param train: 是否使用训练集
+        :type train: bool
+        :param data_type: ``"event"`` 或 ``"frame"``
+        :type data_type: str
+        :param frames_number: 积分帧的数量
+        :type frames_number: Optional[int]
+        :param split_by: ``"time"`` 或 ``"number"``
+        :type split_by: Optional[str]
+        :param duration: 每帧的时间时长
+        :type duration: Optional[int]
+        :param custom_integrate_function: 用户自定义积分函数
+        :type custom_integrate_function: Optional[Callable]
+        :param custom_integrated_frames_dir_name: 自定义积分帧目录名
+        :type custom_integrated_frames_dir_name: Optional[str]
+        :param transform: 数据变换
+        :type transform: Optional[Callable]
+        :param target_transform: 标签变换
+        :type target_transform: Optional[Callable]
+
+        :raises ValueError: 帧模式下，类别子目录名不是完整的 ``0`` 至 ``19``。
 
         .. note::
 
@@ -293,31 +338,16 @@ class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
 
         Refer to :class:`NeuromorphicDatasetFolder <spikingjelly.datasets.base.NeuromorphicDatasetFolder>` for more details about params information.
 
-        :param root: 数据集的根路径
-        :type root: Union[str, Path]
-        :param train: 是否使用训练集
-        :type train: Optional[bool]
-        :param data_type: ``"event"`` 或 ``"frame"``
-        :type data_type: str
-        :param frames_number: 积分帧的数量
-        :type frames_number: Optional[int]
-        :param split_by: ``"time"`` 或 ``"number"``
-        :type split_by: Optional[str]
-        :param duration: 每帧的时间时长
-        :type duration: Optional[int]
-        :param custom_integrate_function: 用户自定义积分函数
-        :type custom_integrate_function: Optional[Callable]
-        :param custom_integrated_frames_dir_name: 自定义积分帧目录名
-        :type custom_integrated_frames_dir_name: Optional[str]
-        :param transform: 数据变换
-        :type transform: Optional[Callable]
-        :param target_transform: 标签变换
-        :type target_transform: Optional[Callable]
+        .. warning::
+
+            Frame mode now uses the original HDF5 labels. For checkpoints trained
+            with the old frame labels, :ref:`remap the outputs <shd-frame-labels>`
+            before evaluation to avoid incorrect accuracy. Reuse existing frame caches.
 
         :param root: Root directory of the dataset
-        :type root: Union[str, Path]
+        :type root: str
         :param train: Whether to use training set or test set
-        :type train: Optional[bool]
+        :type train: bool
         :param data_type: ``"event"`` or ``"frame"``
         :type data_type: str
         :param frames_number: Number of frames to integrate
@@ -334,6 +364,9 @@ class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
         :type transform: Optional[Callable]
         :param target_transform: Target transform function
         :type target_transform: Optional[Callable]
+
+        :raises ValueError: In frame mode, the class directories do not match
+            the full range from ``0`` through ``19``.
 
         .. note::
 
@@ -376,6 +409,40 @@ class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
                 transform=self.cfg.transform,
                 target_transform=self.cfg.target_transform,
             )
+
+    def find_classes(self, directory: str | Path) -> tuple[list[str], dict[str, int]]:
+        r"""
+        **API Language** - :ref:`中文 <SHD-find-classes-cn>` | :ref:`English <SHD-find-classes-en>`
+
+        ----
+
+        .. _SHD-find-classes-cn:
+
+        * **中文**
+
+        按 HDF5 标签的数值顺序列出 SHD 帧类别。
+
+        :param directory: 单个数据划分的帧目录。
+        :type directory: str | Path
+        :return: 类别目录名列表及目录名到原始整数标签的映射。
+        :rtype: tuple[list[str], dict[str, int]]
+        :raises ValueError: 类别目录名集合与 ``0`` 至 ``19`` 不符。
+
+        ----
+
+        .. _SHD-find-classes-en:
+
+        * **English**
+
+        List SHD frame classes in numeric HDF5 label order.
+
+        :param directory: Frame directory for one split.
+        :type directory: str | Path
+        :return: Class names and a mapping from each name to its original integer label.
+        :rtype: tuple[list[str], dict[str, int]]
+        :raises ValueError: Class directories do not match ``0`` through ``19``.
+        """
+        return _find_frame_classes(directory, SHD_N_CLASSES)
 
     @property
     def raw_root(self) -> Path:
@@ -485,7 +552,7 @@ class SpikingHeidelbergDigits(_NumericClassOrder, NeuromorphicDatasetFolder):
         return state
 
 
-class SpikingSpeechCommands(_NumericClassOrder, NeuromorphicDatasetFolder):
+class SpikingSpeechCommands(NeuromorphicDatasetFolder):
     def __init__(
         self,
         root: str,
@@ -498,8 +565,8 @@ class SpikingSpeechCommands(_NumericClassOrder, NeuromorphicDatasetFolder):
         custom_integrated_frames_dir_name: Optional[str] = None,
         transform: Optional[Callable] = None,
         target_transform: Optional[Callable] = None,
-    ):
-        """
+    ) -> None:
+        r"""
         **API Language** - :ref:`中文 <SpikingSpeechCommands.__init__-cn>` | :ref:`English <SpikingSpeechCommands.__init__-en>`
 
         ----
@@ -511,6 +578,34 @@ class SpikingSpeechCommands(_NumericClassOrder, NeuromorphicDatasetFolder):
         Spiking Speech Commands (SSC) 数据集，由 `The Heidelberg Spiking Data Sets for the Systematic Evaluation of Spiking Neural Networks <https://doi.org/10.1109/TNNLS.2020.3044364>`_ 提出。
 
         有关参数信息的更多详细信息，请参考 :class:`NeuromorphicDatasetFolder <spikingjelly.datasets.base.NeuromorphicDatasetFolder>`
+
+        .. warning::
+
+            帧模式现使用 HDF5 原始标签。直接评估按旧帧标签训练的模型可能得到错误的准确率。
+            请先 :ref:`重排模型输出 <shd-frame-labels>`。已有标准帧缓存可直接复用。
+
+        :param root: 数据集的根路径
+        :type root: str
+        :param split: "train"、"valid" 或 "test"
+        :type split: str
+        :param data_type: ``"event"`` 或 ``"frame"``
+        :type data_type: str
+        :param frames_number: 积分帧的数量
+        :type frames_number: Optional[int]
+        :param split_by: ``"time"`` 或 ``"number"``
+        :type split_by: Optional[str]
+        :param duration: 每帧的时间时长
+        :type duration: Optional[int]
+        :param custom_integrate_function: 用户自定义积分函数
+        :type custom_integrate_function: Optional[Callable]
+        :param custom_integrated_frames_dir_name: 自定义积分帧目录名
+        :type custom_integrated_frames_dir_name: Optional[str]
+        :param transform: 数据变换
+        :type transform: Optional[Callable]
+        :param target_transform: 标签变换
+        :type target_transform: Optional[Callable]
+
+        :raises ValueError: 帧模式下，类别子目录名不是完整的 ``0`` 至 ``34``。
 
         .. note::
 
@@ -536,29 +631,14 @@ class SpikingSpeechCommands(_NumericClassOrder, NeuromorphicDatasetFolder):
 
         Refer to :class:`NeuromorphicDatasetFolder <spikingjelly.datasets.base.NeuromorphicDatasetFolder>` for more details about params information.
 
-        :param root: 数据集的根路径
-        :type root: Union[str, Path]
-        :param split: "train"、"valid" 或 "test"
-        :type split: str
-        :param data_type: ``"event"`` 或 ``"frame"``
-        :type data_type: str
-        :param frames_number: 积分帧的数量
-        :type frames_number: Optional[int]
-        :param split_by: ``"time"`` 或 ``"number"``
-        :type split_by: Optional[str]
-        :param duration: 每帧的时间时长
-        :type duration: Optional[int]
-        :param custom_integrate_function: 用户自定义积分函数
-        :type custom_integrate_function: Optional[Callable]
-        :param custom_integrated_frames_dir_name: 自定义积分帧目录名
-        :type custom_integrated_frames_dir_name: Optional[str]
-        :param transform: 数据变换
-        :type transform: Optional[Callable]
-        :param target_transform: 标签变换
-        :type target_transform: Optional[Callable]
+        .. warning::
+
+            Frame mode now uses the original HDF5 labels. For checkpoints trained
+            with the old frame labels, :ref:`remap the outputs <shd-frame-labels>`
+            before evaluation to avoid incorrect accuracy. Reuse existing frame caches.
 
         :param root: Root directory of the dataset
-        :type root: Union[str, Path]
+        :type root: str
         :param split: "train", "valid", or "test"
         :type split: str
         :param data_type: ``"event"`` or ``"frame"``
@@ -583,6 +663,9 @@ class SpikingSpeechCommands(_NumericClassOrder, NeuromorphicDatasetFolder):
             version in the same ``root``. Both datasets use the same ``download``,
             ``extract``, ``events_h5`` and frame directory names, so use a
             separate, empty ``root`` for SSC.
+
+        :raises ValueError: In frame mode, the class directories do not match
+            the full range from ``0`` through ``34``.
 
         .. note::
 
@@ -648,6 +731,40 @@ class SpikingSpeechCommands(_NumericClassOrder, NeuromorphicDatasetFolder):
                 "SpikingSpeechCommands: both datasets use the same download, "
                 "extract, events_h5 and frame directory names."
             )
+
+    def find_classes(self, directory: str | Path) -> tuple[list[str], dict[str, int]]:
+        r"""
+        **API Language** - :ref:`中文 <SSC-find-classes-cn>` | :ref:`English <SSC-find-classes-en>`
+
+        ----
+
+        .. _SSC-find-classes-cn:
+
+        * **中文**
+
+        按 HDF5 标签的数值顺序列出 SSC 帧类别。
+
+        :param directory: 单个数据划分的帧目录。
+        :type directory: str | Path
+        :return: 类别目录名列表及目录名到原始整数标签的映射。
+        :rtype: tuple[list[str], dict[str, int]]
+        :raises ValueError: 类别目录名集合与 ``0`` 至 ``34`` 不符。
+
+        ----
+
+        .. _SSC-find-classes-en:
+
+        * **English**
+
+        List SSC frame classes in numeric HDF5 label order.
+
+        :param directory: Frame directory for one split.
+        :type directory: str | Path
+        :return: Class names and a mapping from each name to its original integer label.
+        :rtype: tuple[list[str], dict[str, int]]
+        :raises ValueError: Class directories do not match ``0`` through ``34``.
+        """
+        return _find_frame_classes(directory, SSC_N_CLASSES)
 
     @property
     def raw_root(self) -> Path:

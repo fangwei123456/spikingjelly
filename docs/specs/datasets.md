@@ -41,7 +41,10 @@ name.
   changelog must tell them to.
 - `<dir>.building` exists during a build and is left behind on failure. The next run
   raises instead of loading partial results, and the user removes the partial output.
-- SSC and SHD need separate roots.
+- SSC and SHD need separate roots. In both event and frame mode, labels before
+  `target_transform` are the original HDF5 IDs. Each frame split must have exactly
+  the decimal class directories `0` through `19` (SHD) or `34` (SSC). Read the
+  IDs from the directory names even when reusing an existing cache.
 
 `configure` sets preprocessing thread count and NPZ compression; `architecture` covers
 how it is read.

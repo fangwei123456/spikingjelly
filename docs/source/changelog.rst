@@ -168,7 +168,7 @@ spikingjelly.datasets
 - ``Bullying10kClassification`` sorts categories and files before its every-fifth-file test split, so the split no longer depends on the file system. Delete ``events_np/`` and frame directories to rebuild it.
 - NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Check that ``navgesture-walk.zip`` or ``navgesture-sit.zip``, which SpikingJelly cannot download, is in ``download/``, then delete ``events_np/`` and frame directories to rebuild them.
 - ``create_sub_dataset(use_soft_link=True)`` copies files when Windows denies the symlink privilege, like the dataset builders, and its debug summary counts copies separately from links.
-- ``SpikingHeidelbergDigits`` and ``SpikingSpeechCommands`` with ``data_type="frame"`` return the HDF5 label, as event mode does. Remap the outputs of models trained on the earlier frame labels.
+- **Breaking change:** SHD and SSC frame datasets now use HDF5 labels. Reuse existing frame caches and `remap old frame checkpoint outputs <https://spikingjelly.readthedocs.io/zh_CN/latest/APIs/spikingjelly.datasets.shd.html#shd-frame-labels>`__ before evaluation.
 
 spikingjelly.activation_based.model
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
