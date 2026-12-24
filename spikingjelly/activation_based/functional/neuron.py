@@ -2658,10 +2658,15 @@ def if_multi_step(
             storage_dtype=neuron_storage,
             compute_dtype=neuron_fwd,
             backward_compute_dtype=neuron_bwd,
+            store_v_seq=store_v_seq,
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return spikes, voltage[-1].clone(), voltage if store_v_seq else None
+        return (
+            spikes,
+            voltage[-1].clone() if store_v_seq else voltage,
+            voltage if store_v_seq else None,
+        )
     from ..._ops.if_ import _forward, _selection
 
     if spec is None or not _supports_kernel_inputs(x_seq, v, _selection):
@@ -2837,10 +2842,15 @@ def plif_multi_step(
             storage_dtype=neuron_storage,
             compute_dtype=neuron_fwd,
             backward_compute_dtype=neuron_bwd,
+            store_v_seq=store_v_seq,
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return spikes, voltage[-1].clone(), voltage if store_v_seq else None
+        return (
+            spikes,
+            voltage[-1].clone() if store_v_seq else voltage,
+            voltage if store_v_seq else None,
+        )
     from ..._ops.plif import _forward, _selection
 
     if (

@@ -299,6 +299,99 @@ def test_explicit_precision_preserves_spike_dtype_and_optional_trace(
         torch.testing.assert_close(actual, expected)
 
 
+def _run_explicit_precision(kind, x, v, w, **kwargs):
+    if kind == "if":
+        return functional_neuron.if_multi_step(x, v, **kwargs)
+    if kind == "lif":
+        return functional_neuron.lif_multi_step(x, v, tau=2.0, **kwargs)
+    return functional_neuron.plif_multi_step(x, v, w, **kwargs)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("kind", ["if", "plif"])
+@pytest.mark.parametrize(("dynamic", "v_reset"), [(False, 0.0), (True, None)])
+@pytest.mark.parametrize("training", [False, True])
+def test_explicit_precision_final_voltage_matches_trace(
+    kind, dynamic, v_reset, training, monkeypatch
+):
+    monkeypatch.setattr(
+        configure, "triton_neuron_kernel_static_range_max_T", 4 if dynamic else 64
+    )
+    torch.manual_seed(864)
+    x = (3 * torch.rand(3, 8, 5, device="cuda")).transpose(0, 1)
+    x.requires_grad_(training)
+    v = torch.rand(3, 5, device="cuda", requires_grad=training)
+    w = torch.tensor(0.3, device="cuda", requires_grad=training)
+    inputs = (x, v, w) if kind == "plif" else (x, v)
+
+    def run(store_v_seq):
+        spikes, final, trace = _run_explicit_precision(
+            kind,
+            x,
+            v,
+            w,
+            v_reset=v_reset,
+            neuron_storage="fp32",
+            store_v_seq=store_v_seq,
+        )
+        grads = ()
+        if training:
+            weight = torch.arange(1.0, 6.0, device="cuda")
+            grads = torch.autograd.grad((final * weight).sum() + spikes.sum(), inputs)
+        return (spikes, final, *grads), trace
+
+    full, trace = run(True)
+    final_only, no_trace = run(False)
+    assert no_trace is None
+    assert full[0].any()
+    torch.testing.assert_close(final_only[1], trace[-1], rtol=0, atol=0)
+    for actual, expected in zip(final_only, full, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize(
+    ("kind", "training"),
+    [("if", False), ("lif", False), ("plif", False), ("if", True), ("lif", True)],
+)
+def test_explicit_precision_skips_voltage_buffer_without_trace(kind, training):
+    # PLIF training keeps the sequence: its backward reads the previous voltages.
+    x = torch.rand(32, 1 << 16, device="cuda", requires_grad=training)
+    v = torch.zeros(1 << 16, device="cuda")
+    w = torch.tensor(0.0, device="cuda")
+
+    def peak(store_v_seq):
+        for _ in range(2):  # The first call may autotune and allocate more.
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats()
+            base = torch.cuda.memory_allocated()
+            output = _run_explicit_precision(
+                kind, x, v, w, neuron_storage="fp32", store_v_seq=store_v_seq
+            )
+            torch.cuda.synchronize()
+            used = torch.cuda.max_memory_allocated() - base
+            del output
+        return used
+
+    buffer_bytes = x.numel() * x.element_size()
+    assert peak(True) - peak(False) >= buffer_bytes * 0.9
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize(
+    "module", [if_triton_kernel, lif_triton_kernel, plif_triton_kernel]
+)
+def test_precision_autotune_keys_include_layout(module):
+    kernels = [
+        value
+        for name, value in vars(module).items()
+        if name.endswith(("_kernel_static", "_kernel_dynamic"))
+    ]
+    assert len(kernels) == 4
+    for kernel in kernels:
+        assert {"SIZES", "STRIDES"} <= set(kernel.keys)
+
+
 def test_triton_fp8_capability_report_cpu_is_unavailable():
     report = triton_fp8_neuron_capability_report(torch.device("cpu"))
     assert report["device_type"] == "cpu"
@@ -1284,6 +1377,7 @@ def test_plif_launch_requires_device_local_r_tau():
             soft_reset=False,
             compute_dtype=None,
             save_intermediates=True,
+            store_v_seq=True,
             use_torch_wrap=True,
         )
 
@@ -1416,12 +1510,14 @@ def test_triton_plif_low_precision_dynamic_backward_compiles(dtype, variant):
         "if_inference",
         "if_forward",
         "if_mp_inference",
+        "if_mp_forward",
         "lif_backward",
         "plif_forward",
+        "plif_mp_inference",
     ],
 )
 def test_registered_triton_neuron_contracts_pass_opcheck(kind):
-    training = kind in {"if_forward", "plif_forward", "ilif_forward"}
+    training = kind in {"if_forward", "if_mp_forward", "plif_forward", "ilif_forward"}
     x = torch.randn(4, 32, device="cuda", requires_grad=training)
     v = torch.zeros(32, device="cuda", requires_grad=training)
     scalar = torch.tensor(0.25, device="cuda")
@@ -1436,7 +1532,17 @@ def test_registered_triton_neuron_contracts_pass_opcheck(kind):
     elif kind == "if_mp_inference":
         name, args = (
             "multistep_if_mp_inference",
-            (x, v, 1.0, 0.0, False, 1, 0, 0, False),
+            (x, v, 1.0, 0.0, False, 1, 0, 0, False, False),
+        )
+    elif kind == "if_mp_forward":
+        name, args = (
+            "multistep_if_mp_forward",
+            (x, v, 1.0, 0.0, False, False, 0, 4.0, 0, 0, 0, 0, False),
+        )
+    elif kind == "plif_mp_inference":
+        name, args = (
+            "multistep_plif_mp_inference",
+            (x, v, scalar, True, 1.0, 0.0, False, 1, 0, 0, False, False),
         )
     elif kind == "lif_backward":
         name = "lif_backward_kernel"
