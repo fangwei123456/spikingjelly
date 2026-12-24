@@ -34,6 +34,8 @@ From SpikingJelly to NIR
 * ``torch.nn.Conv1d``, :class:`layer.Conv1d <spikingjelly.activation_based.layer.Conv1d>`
 * ``torch.nn.Conv2d``, :class:`layer.Conv2d <spikingjelly.activation_based.layer.Conv2d>`
 * ``torch.nn.AvgPool2d``, :class:`layer.AvgPool2d <spikingjelly.activation_based.layer.AvgPool2d>`
+* ``torch.nn.AdaptiveAvgPool2d``, :class:`layer.AdaptiveAvgPool2d <spikingjelly.activation_based.layer.AdaptiveAvgPool2d>`
+* :class:`layer.Delay <spikingjelly.activation_based.layer.Delay>`
 * ``torch.nn.Flatten``, :class:`layer.Flatten <spikingjelly.activation_based.layer.Flatten>`
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
 * :class:`LIFNode <spikingjelly.activation_based.neuron.LIFNode>` and :class:`ParametricLIFNode <spikingjelly.activation_based.neuron.ParametricLIFNode>`
@@ -77,7 +79,8 @@ The meanings of the parameters of :func:`export_to_nir <spikingjelly.activation_
 * ``net``: the SpikingJelly model;
 * ``example_input``: an example input to the model, used to determine the input and output shapes of submodules;
 * ``save_path``: the path to the HDF5 file used to save the NIR graph (if ``None``, the graph is not saved);
-* ``dt``: the NIR simulation time step in seconds. It must be positive and defaults to ``1e-4``. Use the same value when importing.
+* ``dt`` is a finite positive step duration in seconds, defaulting to ``1e-4``. Use the same value when importing.
+* ``fuse_bn=True`` folds BatchNorm directly after a matching Conv1d or Conv2d in evaluation mode. The default is ``False``.
 
 Unsupported-layer diagnostics name called unmapped FX leaves and built-in SpikingJelly atomic step layers, including batch normalization and max pooling. Known built-in layers that cannot be traced fail immediately; other layer diagnostics are reported after a successful trace. Model, custom-module, and container tracing errors propagate unchanged. Unused modules and evaluation-mode ``layer.Dropout`` sublayers do not prevent export. These diagnostics do not validate arbitrary FX operations.
 
@@ -93,7 +96,7 @@ After execution, a file named ``example.nir`` will appear in the current directo
 
             '_1': IF(r=array(...), v_threshold=array(...), v_reset=array(...), input_type={'input': array([16, 32, 32])}, output_type={'output': array([16, 32, 32])}, metadata={}),
 
-            '_2': AvgPool2d(kernel_size=(2, 2), stride=(2, 2), padding=0, metadata={}),
+            '_2': AvgPool2d(kernel_size=(2, 2), stride=(2, 2), padding=(0, 0), metadata={}),
 
             '_3': Flatten(input_type={'input': array([16, 16, 16])}, start_dim=0, end_dim=-1, output_type={'output': array([4096])}, metadata={}),
 
@@ -129,7 +132,50 @@ An NIR graph contains nodes (``nodes``) and edges (``edges``). Nodes correspond 
 
 .. warning::
 
-    NIR cannot distinguish SpikingJelly's soft reset from hard reset, so neurons with ``v_reset=None`` are rejected. Grouped convolutions and pooling options without an exact NIR representation are also rejected.
+    NIR cannot distinguish SpikingJelly's soft reset from hard reset, so neurons with ``v_reset=None`` are rejected.
+    Grouped convolutions are unsupported. When NIR infers a different Conv2d output shape from PyTorch,
+    export stops before writing the file. For rectangular kernels, use a version with
+    `the upstream shape fix <https://github.com/neuromorphs/NIR/pull/201>`_ on both ends and re-export the model.
+
+    Each stateful layer must have its own instance. An addition needs two distinct, unscaled
+    tensor sources and a downstream layer to sum the incoming edges. Export skips
+    ``nn.Identity`` and evaluation-mode ``nn.Dropout``, ``nn.Dropout1d``, ``nn.Dropout2d`` and ``nn.Dropout3d``.
+
+Pooling and delays
+------------------
+
+Use ``layer.AvgPool2d(2, divisor_override=1)`` to exchange a sum over each window as
+``nir.SumPool2d``. Ordinary average pooling uses ``nir.AvgPool2d``. Both require
+``ceil_mode=False``. Padded averages must include padding in the divisor.
+``AdaptiveAvgPool2d`` exports fixed windows when each input dimension is divisible by
+the corresponding positive output dimension. For example, global average pooling on
+a ``4 × 6`` feature map becomes a single ``4 × 6`` window. Re-export for a new spatial size.
+
+SpikingJelly keeps ``dt`` and neuron time constants in seconds. Following the
+`NIR Delay definition <https://neuroir.org/docs/primitives/>`_, the delay field is
+in milliseconds. At ``dt=0.00025``, two steps correspond to ``0.5`` ms.
+Import requires a uniform, non-negative, finite delay of a whole number of steps.
+The graph stores the duration. The queue starts empty and missing inputs produce zeros.
+
+.. code-block:: python
+
+    import torch
+    from spikingjelly.activation_based import layer, nir_exchange
+
+    pulse = torch.ones(1, 2)
+    node = nir_exchange.export_to_nir(layer.Delay(2), pulse, dt=0.00025)
+    model = nir_exchange.import_from_nir(node, dt=0.00025)
+    zero = torch.zeros_like(pulse)
+    y0, state = model(pulse)
+    y1, state = model(zero, state)
+    y2, state = model(zero, state)
+    assert torch.equal(y0, zero) and torch.equal(y1, zero)
+    assert torch.equal(y2, pulse)
+    assert torch.equal(model(zero, None)[0], zero)
+
+A single mapped layer returns its NIR node directly. A saved file always contains a
+graph with input and output nodes. Pass the returned state between calls, including
+when splitting a multi-step sequence into chunks.
 
 From NIR to SpikingJelly
 ==========================
@@ -151,7 +197,7 @@ The function :func:`import_from_nir <spikingjelly.activation_based.nir_exchange.
 
 The output shape is ``[9, 10]``, with 10 output neurons per image. The arguments of :func:`import_from_nir <spikingjelly.activation_based.nir_exchange.from_nir.import_from_nir>` mean:
 
-* ``graph``: A ``NIRGraph`` object or a string/``Path`` pointing to an HDF5 NIR file.
+* ``graph`` accepts an NIR graph, a single supported node with a known input shape, or the path to an HDF5 NIR graph.
 * ``dt``: The simulation time step of the NIR graph. This parameter should be consistent with the ``dt`` argument of :func:`export_to_nir <spikingjelly.activation_based.nir_exchange.to_nir.export_to_nir>`.
 
 The returned ``torch.fx.GraphModule`` uses explicit state. Calling it with ``state=None`` always starts from the initial neuron and graph state. A step-by-step loop must pass the returned state into the next call; otherwise every step restarts from the initial state. :func:`functional.reset_net <spikingjelly.activation_based.functional.reset_net>` does not reset a previously returned state; pass ``state=None`` to restart. Recurrent NIR graphs must use single-step mode and advance one time step per call.
@@ -161,7 +207,8 @@ Currently, :func:`import_from_nir <spikingjelly.activation_based.nir_exchange.fr
 * ``nir.Linear``, ``nir.Affine``
 * ``nir.Conv1d``
 * ``nir.Conv2d``
-* ``nir.AvgPool2d``
+* ``nir.AvgPool2d``, ``nir.SumPool2d``
+* ``nir.Delay``
 * ``nir.Flatten``
 * ``nir.IF``
 * ``nir.LIF``

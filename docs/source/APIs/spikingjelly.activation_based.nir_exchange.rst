@@ -23,6 +23,8 @@ Supported Modules
 * ``torch.nn.Conv1d``, :class:`layer.Conv1d <spikingjelly.activation_based.layer.Conv1d>`
 * ``torch.nn.Conv2d``, :class:`layer.Conv2d <spikingjelly.activation_based.layer.Conv2d>`
 * ``torch.nn.AvgPool2d``, :class:`layer.AvgPool2d <spikingjelly.activation_based.layer.AvgPool2d>`
+* ``torch.nn.AdaptiveAvgPool2d``, :class:`layer.AdaptiveAvgPool2d <spikingjelly.activation_based.layer.AdaptiveAvgPool2d>`
+* :class:`layer.Delay <spikingjelly.activation_based.layer.Delay>`
 * ``torch.nn.Flatten``, :class:`layer.Flatten <spikingjelly.activation_based.layer.Flatten>`
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
 * :class:`LIFNode <spikingjelly.activation_based.neuron.LIFNode>` and :class:`ParametricLIFNode <spikingjelly.activation_based.neuron.ParametricLIFNode>`
@@ -33,7 +35,8 @@ Supported Modules
 * ``nir.Linear``, ``nir.Affine``
 * ``nir.Conv1d``
 * ``nir.Conv2d``
-* ``nir.AvgPool2d``
+* ``nir.AvgPool2d``, ``nir.SumPool2d``
+* ``nir.Delay``
 * ``nir.Flatten``
 * ``nir.IF``
 * ``nir.LIF``
@@ -42,10 +45,14 @@ Supported Modules
 .. warning::
 
    转换仅支持 hard reset 和非分组卷积。NIR 神经元参数必须在所有神经元上均匀，
-   并符合 SpikingJelly 使用的离散化关系。
+   并符合 SpikingJelly 使用的离散化关系。``dt`` 和神经元时间常量使用秒，
+   ``nir.Delay.delay`` 使用毫秒，且各位置的延迟必须等于相同的非负整数步。
 
    Conversion supports only hard reset and ungrouped convolutions. NIR neuron
    parameters must be uniform and match the discretization used by SpikingJelly.
+   ``dt`` and neuron time constants use seconds. ``nir.Delay.delay`` uses
+   milliseconds and must represent the same non-negative whole number of steps
+   at every position.
 
 SpikingJelly to NIR
 -----------------------------

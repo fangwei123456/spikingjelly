@@ -84,6 +84,160 @@ def test_linear_without_bias_round_trip():
     assert any(isinstance(node, nir.Linear) for node in graph.nodes.values())
 
 
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_delay_round_trip(tmp_path: Path, step_mode: str):
+    delay = layer.Delay(2, step_mode=step_mode)
+    net = nn.Sequential(delay)
+    x = torch.arange(1, 31, dtype=torch.float64).reshape(5, 2, 3)
+    chunks = x.unbind() if step_mode == "s" else x.split([1, 4])
+    net(chunks[0])
+    history = delay.queue[0]
+    path = tmp_path / "delay.nir"
+
+    nir_exchange.export_to_nir(net, chunks[0], path, dt=0.00025)
+    assert len(delay.queue) == 1 and delay.queue[0] is history
+    graph = nir.read(path)
+    (node,) = [n for n in graph.nodes.values() if isinstance(n, nir.Delay)]
+    np.testing.assert_array_equal(node.delay, np.full(3, 0.5))  # milliseconds
+
+    model = nir_exchange.import_from_nir(
+        path, dt=0.00025, step_mode=step_mode, dtype=x.dtype
+    )
+    outputs = []
+    state = None
+    for chunk in chunks:
+        y, state = model(chunk, state)
+        outputs.append(y)
+    actual = torch.stack(outputs) if step_mode == "s" else torch.cat(outputs)
+    torch.testing.assert_close(actual, torch.cat([torch.zeros_like(x[:2]), x[:-2]]))
+    fresh, _ = model(chunks[0])
+    assert torch.count_nonzero(fresh) == 0
+
+
+@pytest.mark.parametrize("delay_ms, steps", [(0.0, 0), (10.1, 101)])
+def test_import_nir_delay(delay_ms: float, steps: int):
+    graph = nir.NIRGraph.from_list(nir.Delay(np.full((2, 2), delay_ms, np.float32)))
+    model = nir_exchange.import_from_nir(graph, dt=0.0001, step_mode="m")
+    x = torch.zeros(steps + 2, 1, 2, 2)
+    x[0] = 1
+    y, _ = model(x)
+    torch.testing.assert_close(y, torch.roll(x, steps, dims=0))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [[0.1, 0.2], [-0.1], [0.15], [np.float16(100.25)], [np.nan], [np.inf]],
+)
+def test_rejects_unrepresentable_delay(values):
+    graph = nir.NIRGraph.from_list(nir.Delay(np.array(values)))
+    with pytest.raises(ValueError, match="nir.Delay.delay"):
+        nir_exchange.import_from_nir(graph, dt=0.0001)
+
+
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_sum_pool_round_trip(tmp_path: Path, step_mode: str):
+    pool = layer.AvgPool2d(
+        (2, 3),
+        stride=(1, 2),
+        padding=(0, 1),
+        count_include_pad=False,
+        divisor_override=1,
+        step_mode=step_mode,
+    )
+    x = torch.tensor([[[[-1.0, 2.0, 3.0], [4.0, -5.0, -6.0]]]])
+    expected = torch.tensor([[[[0.0, -6.0]]]])
+    if step_mode == "m":
+        x = torch.stack([x, -x])
+        expected = torch.stack([expected, -expected])
+    path = tmp_path / "sum_pool.nir"
+    nir_exchange.export_to_nir(nn.Sequential(pool), x, path)
+
+    graph = nir.read(path)
+    (node,) = [n for n in graph.nodes.values() if isinstance(n, nir.SumPool2d)]
+    np.testing.assert_array_equal(node.input_type["input"], [1, 2, 3])
+    np.testing.assert_array_equal(node.output_type["output"], [1, 1, 2])
+    np.testing.assert_array_equal(node.padding, [0, 1])
+    model = nir_exchange.import_from_nir(graph, step_mode=step_mode)
+    torch.testing.assert_close(pool(x), expected)
+    torch.testing.assert_close(model(x)[0], expected)
+
+
+def test_standalone_layer_writes_readable_graph(tmp_path: Path):
+    x = torch.tensor([[[1.0]], [[2.0]], [[3.0]]])
+    path = tmp_path / "single.nir"
+    node = nir_exchange.export_to_nir(layer.Delay(1, step_mode="m"), x, path)
+    assert isinstance(node, nir.Delay)
+    assert nir.read(path).check_types()
+    for source in (node, path):
+        model = nir_exchange.import_from_nir(source, step_mode="m")
+        y, _ = model(x)
+        torch.testing.assert_close(y, torch.tensor([[[0.0]], [[1.0]], [[2.0]]]))
+
+
+def test_scalar_features_round_trip(tmp_path: Path):
+    net = nn.Sequential(layer.Delay(1), neuron.LIFNode(tau=2.0))
+    x = torch.tensor([[2.0, 0.0], [0.0, 2.0], [0.0, 0.0]])
+    path = tmp_path / "scalar.nir"
+    nir_exchange.export_to_nir(net, x[0], path)
+    model = nir_exchange.import_from_nir(path, step_mode="m")
+    y, _ = model(x)
+    torch.testing.assert_close(y, torch.tensor([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]))
+
+
+def test_reused_pool_tracks_each_input_shape(tmp_path: Path):
+    pool = nn.AvgPool2d(2)
+    net = nn.Sequential(pool, pool)
+    x = torch.randn(2, 3, 8, 12)
+    path = tmp_path / "pool.nir"
+    nir_exchange.export_to_nir(net, x, path)
+    restored = nir_exchange.import_from_nir(path)
+    torch.testing.assert_close(restored(x)[0], net(x))
+
+
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_adaptive_pool_exports_fixed_windows(tmp_path: Path, step_mode: str):
+    pool = layer.AdaptiveAvgPool2d((2, 3), step_mode=step_mode)
+    x = torch.randn(2, 3, 8, 9)
+    if step_mode == "m":
+        x = torch.stack([x, -x])
+    path = tmp_path / "pool.nir"
+    node = nir_exchange.export_to_nir(pool, x, path)
+    assert isinstance(node, nir.AvgPool2d)
+    np.testing.assert_array_equal(node.kernel_size, [4, 3])
+    np.testing.assert_array_equal(node.stride, [4, 3])
+    restored = nir_exchange.import_from_nir(path, step_mode=step_mode)
+    torch.testing.assert_close(restored(x)[0], pool(x))
+
+
+@pytest.mark.parametrize("shared", [layer.Delay(1), neuron.IFNode()])
+def test_rejects_shared_stateful_layer(shared: nn.Module):
+    with pytest.raises(NotImplementedError, match="shared state"):
+        nir_exchange.export_to_nir(nn.Sequential(shared, shared), torch.ones(1, 2))
+
+
+def test_rectangular_conv_never_writes_incorrect_shape(tmp_path: Path):
+    conv = layer.Conv2d(2, 4, (3, 1))
+    x = torch.randn(1, 2, 8, 8)
+    path = tmp_path / "rectangular.nir"
+    node = nir.Conv2d(
+        input_shape=(8, 8),
+        weight=conv.weight.detach().numpy(),
+        stride=1,
+        padding=0,
+        dilation=1,
+        groups=1,
+        bias=conv.bias.detach().numpy(),
+    )
+    expected = conv(x).shape[1:]
+    if not np.array_equal(node.output_type["output"], expected):
+        with pytest.raises(ValueError, match="nir.Conv2d.*shape"):
+            nir_exchange.export_to_nir(nn.Sequential(conv), x, path)
+        assert not path.exists()
+    else:
+        nir_exchange.export_to_nir(nn.Sequential(conv), x, path)
+        np.testing.assert_array_equal(nir.read(path).output_type["output"], expected)
+
+
 def test_integer_if_parameters_import_as_floats():
     graph = nir.NIRGraph.from_list(
         nir.IF(
@@ -127,18 +281,26 @@ def test_imported_state_is_explicit():
     assert list(base.memories(model)) == [0.0]
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
-def test_plif_cuda_round_trip():
-    net = nn.Sequential(neuron.ParametricLIFNode(v_reset=0.0)).cuda()
-    x = torch.rand(2, 3, device="cuda")
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_linear_plif_delay_round_trip(device: str):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+    net = nn.Sequential(
+        nn.Linear(3, 3, bias=False), neuron.ParametricLIFNode(), layer.Delay(1)
+    ).to(device)
+    with torch.no_grad():
+        net[0].weight.copy_(torch.eye(3, device=device))
+    x = torch.tensor([[2.0, 1.0, 3.0]], device=device)
 
     graph = nir_exchange.export_to_nir(net, x)
-    restored = nir_exchange.import_from_nir(graph, device="cuda")
+    restored = nir_exchange.import_from_nir(graph, device=device)
 
     functional.reset_net(net)
-    expected = net(x)
-    actual, _ = restored(x)
-    torch.testing.assert_close(actual, expected)
+    first, state = restored(x)
+    torch.testing.assert_close(first, net(x))
+    second, _ = restored(torch.zeros_like(x), state)
+    torch.testing.assert_close(second, net(torch.zeros_like(x)))
+    torch.testing.assert_close(second, torch.tensor([[1.0, 0.0, 1.0]], device=device))
 
 
 def test_export_preserves_memories():
@@ -197,7 +359,8 @@ def test_export_isolates_queue_history_and_releases_shape_constants():
     queue = net.queue
     queue.append(history)
 
-    nir_exchange.export_to_nir(net, torch.zeros(1, 2))
+    with pytest.raises(NotImplementedError, match="addition"):
+        nir_exchange.export_to_nir(net, torch.zeros(1, 2))
 
     assert all(value is not traced_history[0] for value in vars(net).values())
     assert net.queue is queue and len(queue) == 1
@@ -278,11 +441,19 @@ def test_rejects_unrepresentable_models():
             torch.rand(1, 2, 5, 5),
         )
 
+
+@pytest.mark.parametrize(
+    "pool",
+    [
+        layer.AvgPool2d(2, padding=1, count_include_pad=False),
+        layer.AvgPool2d(2, divisor_override=2),
+        nn.AvgPool2d(2, divisor_override=1, ceil_mode=True),
+        layer.AdaptiveAvgPool2d((2, 3)),
+    ],
+)
+def test_rejects_unrepresentable_pooling(pool: nn.Module):
     with pytest.raises(NotImplementedError, match="AvgPool2d"):
-        nir_exchange.export_to_nir(
-            nn.Sequential(layer.AvgPool2d(2, padding=1, count_include_pad=False)),
-            torch.rand(1, 2, 5, 5),
-        )
+        nir_exchange.export_to_nir(nn.Sequential(pool), torch.rand(1, 2, 5, 5))
 
 
 @pytest.mark.parametrize(
@@ -291,10 +462,8 @@ def test_rejects_unrepresentable_models():
         nn.BatchNorm2d(2),
         nn.MaxPool2d(2),
         nn.ReLU(),
-        nn.Identity(),
         layer.BatchNorm2d(2),
         layer.MaxPool2d(2),
-        layer.AdaptiveAvgPool2d(1),
         neuron.QIFNode(),
         neuron.LIAFNode(act=nn.ReLU(), threshold_related=False),
     ],
@@ -321,7 +490,6 @@ def test_reports_unsupported_module(module: nn.Module, step_mode: str):
         nn.BatchNorm2d(2),
         nn.MaxPool2d(2),
         nn.ReLU(),
-        nn.Identity(),
         layer.BatchNorm2d(2),
         layer.MaxPool2d(2),
         neuron.QIFNode(),
@@ -404,15 +572,80 @@ def test_exports_unmapped_modules_that_add_no_operation(step_container: bool):
             self.conv = layer.Conv2d(2, 2, 3)
             if step_container:
                 self.conv = layer.StepModeContainer(False, "s", self.conv)
-            self.dropout = layer.Dropout(0.5)
+            self.dropout = nn.Sequential(layer.Dropout(0.5), nn.Dropout2d())
+            self.identity = nn.Identity()
             self.unused = nn.BatchNorm2d(2)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
-            return self.dropout(self.conv(x))
+            return self.dropout(self.conv(self.identity(input=x)))
 
-    graph = nir_exchange.export_to_nir(Net().eval(), torch.rand(1, 2, 5, 5))
+    net = Net().eval()
+    x = torch.rand(1, 2, 5, 5)
+    graph = nir_exchange.export_to_nir(net, x)
     assert sum(isinstance(node, nir.Conv2d) for node in graph.nodes.values()) == 1
     assert len(graph.nodes) == 3
+    torch.testing.assert_close(nir_exchange.import_from_nir(graph)(x)[0], net(x))
+
+
+@pytest.mark.parametrize(
+    ("net", "shape"),
+    [
+        (nn.Identity(), (3, 2)),
+        (nn.Dropout().eval(), (3, 2)),
+        (nn.Sequential(layer.Dropout(step_mode="m")).eval(), (4, 3, 2)),
+    ],
+)
+def test_export_identity_graph(net: nn.Module, shape):
+    x = torch.randn(shape)
+    graph = nir_exchange.export_to_nir(net, x)
+    np.testing.assert_array_equal(graph.output_type["output"], [2])
+    torch.testing.assert_close(nir_exchange.import_from_nir(graph)(x)[0], x)
+
+
+def test_unused_multistep_layer_does_not_change_identity_shape():
+    class Passthrough(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.unused = layer.Delay(2, step_mode="m")
+
+        def forward(self, x):
+            return x
+
+    graph = nir_exchange.export_to_nir(Passthrough(), torch.ones(3, 2))
+    np.testing.assert_array_equal(graph.output_type["output"], [2])
+
+
+def test_export_rejects_training_dropout_in_eval_model():
+    net = nn.Sequential(nn.Linear(3, 2), nn.Dropout()).eval()
+    net[1].train()
+    with pytest.raises(NotImplementedError, match="'1' .*Dropout"):
+        nir_exchange.export_to_nir(net, torch.ones(1, 3))
+
+
+def test_identity_skip_preserves_distinct_inputs():
+    class Residual(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.skip = nn.Identity()
+            self.project = nn.Linear(2, 2)
+            self.readout = layer.Delay(0)
+
+        def forward(self, x):
+            return self.readout(self.project(x) + self.skip(x))
+
+    net = Residual()
+    x = torch.ones(1, 2)
+    graph = nir_exchange.export_to_nir(net, x)
+    torch.testing.assert_close(nir_exchange.import_from_nir(graph)(x)[0], net(x))
+
+    net.readout = nn.Identity()
+    with pytest.raises(NotImplementedError, match="output"):
+        nir_exchange.export_to_nir(net, x)
+
+    net.readout = layer.Delay(0)
+    net.project = nn.Identity()
+    with pytest.raises(NotImplementedError, match="distinct"):
+        nir_exchange.export_to_nir(net, x)
 
 
 def test_reports_unsupported_module_when_tracing_fails_later():
@@ -535,7 +768,18 @@ def test_fuse_bn_round_trip_preserves_model(tmp_path: Path):
     torch.testing.assert_close(actual, expected)
 
 
-def test_rejects_invalid_public_arguments():
+@pytest.mark.parametrize("dt", [0.0, -1.0, np.inf, np.nan])
+def test_rejects_invalid_time_step(dt: float):
+    graph = nir.NIRGraph.from_list(nir.Delay(np.zeros(2)))
+    with pytest.raises(ValueError, match="positive"):
+        nir_exchange.import_from_nir(graph, dt=dt)
+    with pytest.raises(ValueError, match="positive"):
+        nir_exchange.export_to_nir(
+            nn.Sequential(layer.Delay(1)), torch.rand(1, 2), dt=dt
+        )
+
+
+def test_rejects_invalid_step_mode():
     graph = nir.NIRGraph.from_list(
         nir.IF(
             r=np.full(2, 1e4),
@@ -543,12 +787,8 @@ def test_rejects_invalid_public_arguments():
             v_reset=np.zeros(2),
         )
     )
-    with pytest.raises(ValueError, match="positive"):
-        nir_exchange.import_from_nir(graph, dt=0.0)
     with pytest.raises(ValueError, match="step_mode"):
         nir_exchange.import_from_nir(graph, step_mode="invalid")
-    with pytest.raises(ValueError, match="positive"):
-        nir_exchange.export_to_nir(nn.Identity(), torch.rand(1, 2), dt=0.0)
 
 
 def test_rejects_recurrent_multistep():

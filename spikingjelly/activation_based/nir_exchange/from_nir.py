@@ -90,8 +90,10 @@ class _NodeMapper:
             nir.Linear: self.map_linear,
             nir.Conv1d: self.map_conv1d,
             nir.Conv2d: self.map_conv2d,
-            nir.AvgPool2d: self.map_avgpool2d,
+            nir.AvgPool2d: self.map_pool2d,
+            nir.SumPool2d: self.map_pool2d,
             nir.Flatten: self.map_flatten,
+            nir.Delay: self.map_delay,
             nir.IF: self.map_if,
             nir.LIF: self.map_lif,
             nir.CubaLIF: self.map_cuba_lif,
@@ -147,7 +149,7 @@ class _NodeMapper:
         module.bias.data = torch.from_numpy(bias)
         return module
 
-    def map_avgpool2d(self, node: nir.AvgPool2d) -> layer.AvgPool2d:
+    def map_pool2d(self, node: Union[nir.AvgPool2d, nir.SumPool2d]) -> layer.AvgPool2d:
         kernel_size = _to_python_value(node.kernel_size)
         stride = _to_python_value(node.stride)
         padding = _to_python_value(node.padding)
@@ -156,6 +158,7 @@ class _NodeMapper:
             kernel_size=kernel_size,
             stride=stride,
             padding=padding,
+            divisor_override=1 if isinstance(node, nir.SumPool2d) else None,
         )
 
     def map_flatten(self, node: nir.Flatten) -> layer.Flatten:
@@ -163,6 +166,25 @@ class _NodeMapper:
         start_dim = start_dim + 1 if start_dim >= 0 else start_dim
         end_dim = end_dim + 1 if end_dim >= 0 else end_dim
         return layer.Flatten(start_dim, end_dim)
+
+    def map_delay(self, node: nir.Delay) -> nn.Module:
+        delay_ms = _uniform_scalar(node.delay, "nir.Delay.delay")
+        dt_ms = self.dt * 1000.0
+        steps = np.rint(delay_ms / dt_ms)
+        # Re-encode at the original precision so that a long delay cannot hide half a step.
+        encoded_ms = steps * dt_ms
+        if node.delay.dtype.kind == "f":
+            encoded_ms = node.delay.dtype.type(encoded_ms)
+        if (
+            not np.isfinite(steps)
+            or delay_ms < 0
+            or not np.isclose(delay_ms, encoded_ms, rtol=np.finfo(float).eps, atol=0)
+        ):
+            raise ValueError(
+                "nir.Delay.delay must be a finite, non-negative integer multiple "
+                f"of the step duration ({dt_ms} ms)."
+            )
+        return _NIRStatefulModule(layer.Delay(int(steps)))
 
     def map_if(self, node: nir.IF) -> nn.Module:
         r = _uniform_scalar(node.r, "nir.IF.r")
@@ -231,13 +253,13 @@ class _NodeMapper:
 
 
 def import_from_nir(
-    graph: Union[nir.NIRGraph, str, Path],
+    graph: Union[nir.NIRNode, str, Path],
     dt: float = 1e-4,
     device: str = "cpu",
     dtype: torch.dtype = torch.float32,
     step_mode: str = "s",
 ) -> fx.GraphModule:
-    """
+    r"""
     **API Language** - :ref:`中文 <import_from_nir-cn>` | :ref:`English <import_from_nir-en>`
 
     ----
@@ -254,26 +276,32 @@ def import_from_nir(
     从初始状态重新运行。:func:`functional.reset_net <spikingjelly.activation_based.functional.reset_net>`
     不会重置已经返回的显式状态；传入 ``state=None`` 可重新开始。
 
-    :param graph: NIR 图，或存储 NIR 图的 HDF5 文件路径
-    :type graph: Union[nir.NIRGraph, str, Path]
+    ``nir.Delay`` 映射为初始队列为空、缺失输入补零的 ``layer.Delay``。
+    单步或分段多步执行时，返回的 ``state`` 包含延迟历史。
+    ``nir.SumPool2d`` 映射为 ``layer.AvgPool2d(divisor_override=1)``。
 
-    :param dt: 网络时间步长，单位为秒，用于重构 IF/LIF 节点的时间常量等超参数。默认值为 ``1e-4``，与大多数兼容 NIR 的框架一致
+    :param graph: NIR 图、输入形状已知的单个受支持节点或存储 NIR 图的 HDF5 文件路径。
+    :type graph: Union[nir.NIRNode, str, Path]
+
+    :param dt: 有限正时间步长，单位为秒，默认 ``1e-4``。神经元时间常量按秒解释。
+        ``nir.Delay.delay`` 按毫秒解释，必须处处相同且为 ``dt * 1000`` 的非负整数倍。
     :type dt: float
 
-    :param device: 模型运行设备，如 ``'cpu'`` 或 ``'cuda'``
+    :param device: 模型运行设备，如 ``'cpu'`` （默认）或 ``'cuda'``。
     :type device: str
 
-    :param dtype: 模型张量数据类型，通常为 ``torch.float32`` 或 ``torch.float64``
+    :param dtype: 模型张量数据类型，通常为 ``torch.float32`` （默认）或 ``torch.float64``。
     :type dtype: torch.dtype
 
-    :param step_mode: 步进模式，可选 ``'s'`` (单步) 或 ``'m'`` (多步)。NIR 图将首先转换到单步模式的 SpikingJelly 模型，
-        随后统一改变模型中所有子模块的步进模式。循环图仅支持 ``'s'``
+    :param step_mode: ``'s'`` （默认）处理单步输入 ``[B, ...]``，``'m'`` 处理多步输入
+        ``[T, B, ...]``。循环图仅支持 ``'s'``。
     :type step_mode: str
 
     :return: 转换得到的 ``fx.GraphModule`` 对象
     :rtype: torch.fx.GraphModule
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
-    :raises ValueError: ``dt`` 非正、``step_mode`` 非法，或 NIR 神经元参数非均匀、不符合 SpikingJelly 离散化约束
+    :raises ValueError: ``dt`` 非有限或非正、``step_mode`` 非法，或延迟、神经元参数
+        不均匀或不符合 SpikingJelly 离散化约束。
     :raises NotImplementedError: NIR 图包含 grouped convolution，或循环图使用多步模式
 
     ----
@@ -293,33 +321,38 @@ def import_from_nir(
     :func:`functional.reset_net <spikingjelly.activation_based.functional.reset_net>`
     does not reset a previously returned explicit state; pass ``state=None`` to restart.
 
-    :param graph: NIR graph, or the path to the HDF5 file storing the NIR graph
-    :type graph: Union[nir.NIRGraph, str, Path]
+    ``nir.Delay`` maps to ``layer.Delay`` with an initially empty queue and zero
+    padding for missing inputs. The returned ``state`` carries delay history
+    between individual steps or multi-step chunks. ``nir.SumPool2d`` maps to
+    ``layer.AvgPool2d(divisor_override=1)``.
 
-    :param dt: simulation time step in seconds, used to reconstruct time constant
-        and other neuronal hyperparameters. Default is ``1e-4``, which is consistent
-        with most frameworks that support NIR
+    :param graph: an NIR graph, a single supported node with a known input shape,
+        or the path to an HDF5 file containing an NIR graph.
+    :type graph: Union[nir.NIRNode, str, Path]
+
+    :param dt: finite positive step duration in seconds, default ``1e-4``. Neuron
+        time constants are interpreted in seconds. ``nir.Delay.delay`` is in
+        milliseconds and must be a uniform non-negative integer multiple of
+        ``dt * 1000``.
     :type dt: float
 
-    :param device: device on which the model will run, e.g., ``'cpu'`` or ``'cuda'``
+    :param device: model device, e.g., ``'cpu'`` (default) or ``'cuda'``.
     :type device: str
 
-    :param dtype: data type of model tensors, usually ``torch.float32`` or ``torch.float64``
+    :param dtype: model tensor dtype, usually ``torch.float32`` (default) or ``torch.float64``.
     :type dtype: torch.dtype
 
-    :param step_mode: step mode, either ``'s'`` (single-step) or ``'m'`` (multi-step).
-        NIR graph will first be converted to a single-step SpikingJelly model.
-        Then, all the submodules will be set to the specified step mode. Recurrent
-        graphs support only ``'s'``.
+    :param step_mode: ``'s'`` (default) processes one step ``[B, ...]`` and ``'m'``
+        processes a sequence ``[T, B, ...]``. Recurrent graphs support only ``'s'``.
     :type step_mode: str
 
     :return: the converted SpikingJelly ``fx.GraphModule`` object
     :rtype: torch.fx.GraphModule
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
-    :raises ValueError: If ``dt`` is not positive, ``step_mode`` is invalid, or
-        NIR neuron parameters are non-uniform or incompatible with SpikingJelly
-        discretization
+    :raises ValueError: If ``dt`` is non-finite or non-positive, ``step_mode`` is
+        invalid, or delays or neuron parameters are non-uniform or incompatible
+        with SpikingJelly discretization.
     :raises NotImplementedError: If the NIR graph contains grouped convolution,
         or a recurrent graph uses multi-step mode
     """
@@ -328,14 +361,16 @@ def import_from_nir(
             "NIR exchange requires nir and nirtorch; "
             "install them with uv pip install 'spikingjelly[nir]'."
         )
-    if dt <= 0:
-        raise ValueError("dt must be positive.")
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be finite and positive.")
     if step_mode not in ("s", "m"):
         raise ValueError("step_mode must be 's' or 'm'.")
 
     source_is_path = isinstance(graph, (str, Path))
     if source_is_path:
         graph = nir.read(graph)
+    if not isinstance(graph, nir.NIRGraph):
+        graph = nir.NIRGraph.from_list(graph)
     if step_mode == "m" and _has_cycle(graph):
         raise NotImplementedError("Recurrent NIR graphs require step_mode='s'.")
     mapper = _NodeMapper(dt=dt)

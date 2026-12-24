@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import operator
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
@@ -11,6 +11,7 @@ import torch.nn as nn
 from torch import fx
 from torch.fx.passes.shape_prop import ShapeProp
 from torch.nn.modules.batchnorm import _BatchNorm
+from torch.nn.modules.utils import _pair
 
 from .. import base, layer, neuron
 from ..functional.conv_bn_fusion import _trace_graph_module, fuse_conv_bn_eval_modules
@@ -35,6 +36,11 @@ def _to_numpy(x: torch.Tensor) -> np.ndarray:
     return x.detach().cpu().numpy()
 
 
+def _feature_values(shape: torch.Size, value: float) -> Union[np.ndarray, np.float64]:
+    # NIR 1.0.8 tries to compress zero-dimensional arrays, which HDF5 rejects.
+    return np.full(shape, value) if shape else np.float64(value)
+
+
 class _ExportTracer(NIRTorchTracer):
     """Diagnose called unmapped leaves and built-in atomic step layers.
 
@@ -47,6 +53,7 @@ class _ExportTracer(NIRTorchTracer):
         self.module_types = module_types
         self.fuse_bn = fuse_bn
         self.unsupported: dict[str, type[nn.Module]] = {}
+        self.multistep_passthrough = False
 
     def is_library_root(self, root: nn.Module) -> bool:
         # User-defined roots are networks, even when they subclass a mapped layer.
@@ -55,10 +62,9 @@ class _ExportTracer(NIRTorchTracer):
         )
 
     def trace(self, root: nn.Module, *args: Any, **kwargs: Any) -> fx.Graph:
-        # FX does not dispatch the root to call_module: diagnose it as a child.
-        if type(root) not in self.module_types and self.is_library_root(root):
-            wrapper = nn.Sequential(OrderedDict([(type(root).__name__, root)]))
-            _ExportTracer(self.module_types, self.fuse_bn).trace(wrapper)
+        # FX only dispatches children to call_module, even for a mapped root.
+        if self.is_library_root(root):
+            root = nn.Sequential(OrderedDict([(type(root).__name__, root)]))
         graph = super().trace(root, *args, **kwargs)
         if self.unsupported:
             self._raise_unsupported(None)
@@ -73,6 +79,13 @@ class _ExportTracer(NIRTorchTracer):
     ) -> Any:
         if type(m) in self.module_types:
             return super().call_module(m, forward, args, kwargs)
+        if isinstance(m, base.StepModule) and getattr(m, "step_mode", "s") == "m":
+            self.multistep_passthrough = True
+        if type(m) is nn.Identity or (
+            type(m) in (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d)
+            and not m.training
+        ):
+            return args[0] if args else kwargs["input"]
         name = self.path_of_module(m)
         if self.is_leaf_module(m, name):
             self.unsupported[name] = type(m)
@@ -120,29 +133,53 @@ class _ExportTracer(NIRTorchTracer):
 class _ModuleMapper:
     def __init__(self, dt: float):
         self.dt = dt
-        self.module_io_shape = {}
+        self.module_io_shapes = defaultdict(deque)
 
-    def set_module_io_shape(
+    def trace_with_shapes(
         self, net: nn.Module, example_input: torch.Tensor, tracer: _ExportTracer
-    ) -> None:
+    ) -> fx.GraphModule:
         with base._temporary_memories(net):
             gm = _trace_graph_module(net, tracer)
             with torch.no_grad():
                 ShapeProp(gm).propagate(example_input)
 
         for node in gm.graph.nodes:
-            if node.op != "call_module":
-                continue
-            if "tensor_meta" not in node.meta:
+            if (node.op == "call_function" and node.target is operator.add) or (
+                node.op == "call_method" and node.target == "add"
+            ):
+                # NIRTorch represents addition as distinct incoming edges of a layer.
+                if (
+                    len(node.all_input_nodes) != 2
+                    or any(n.op == "get_attr" for n in node.all_input_nodes)
+                    or node.kwargs.get("alpha", 1) != 1
+                ):
+                    raise NotImplementedError(
+                        "NIR addition requires two distinct, unscaled tensor inputs."
+                    )
+                if any(user.op == "output" for user in node.users):
+                    raise NotImplementedError(
+                        "NIRTorch cannot sum inputs directly at the graph output."
+                    )
+            if node.op != "call_module" or "tensor_meta" not in node.meta:
                 continue
 
             module = gm.get_submodule(node.target)
-            input_shapes = []
-            for in_node in node.all_input_nodes:
-                if "tensor_meta" in in_node.meta:
-                    input_shapes.append(in_node.meta["tensor_meta"].shape)
-            input_shape = input_shapes[0]  # most modules has only one input
-            self.module_io_shape[module] = input_shape
+            if (
+                isinstance(module, base.MemoryModule)
+                and module in self.module_io_shapes
+            ):
+                raise NotImplementedError(
+                    f"NIR cannot preserve shared state across calls to '{node.target}' "
+                    f"({type(module).__name__})."
+                )
+            # NIRTorch maps each call in FX order, even when a layer is reused.
+            self.module_io_shapes[module].append(
+                (
+                    node.all_input_nodes[0].meta["tensor_meta"].shape,
+                    node.meta["tensor_meta"].shape,
+                )
+            )
+        return gm
 
     @property
     def map_dict(self) -> dict:
@@ -155,11 +192,14 @@ class _ModuleMapper:
             layer.Conv2d: self.map_conv2d,
             nn.AvgPool2d: self.map_avgpool2d,
             layer.AvgPool2d: self.map_avgpool2d,
+            nn.AdaptiveAvgPool2d: self.map_avgpool2d,
+            layer.AdaptiveAvgPool2d: self.map_avgpool2d,
             nn.Flatten: self.map_flatten,
             layer.Flatten: self.map_flatten,
+            layer.Delay: self.map_delay,
             neuron.IFNode: self.map_if,
             neuron.LIFNode: self.map_lif,
-            neuron.ParametricLIFNode: self.map_plif,
+            neuron.ParametricLIFNode: self.map_lif,
             neuron.CUBALIFNode: self.map_cuba_lif,
         }
 
@@ -190,8 +230,9 @@ class _ModuleMapper:
         padding = (
             module.padding if isinstance(module.padding, str) else module.padding[0]
         )
+        input_shape, _ = self.module_io_shapes[module].popleft()
         return nir.Conv1d(
-            input_shape=self.module_io_shape[module][-1],
+            input_shape=input_shape[-1],
             weight=weight,
             stride=module.stride[0],
             padding=padding,
@@ -208,9 +249,9 @@ class _ModuleMapper:
             if module.bias is not None
             else np.zeros(weight.shape[0], dtype=weight.dtype)
         )
-        height, width = self.module_io_shape[module][-2:]
-        return nir.Conv2d(
-            input_shape=(height, width),
+        input_shape, output_shape = self.module_io_shapes[module].popleft()
+        node = nir.Conv2d(
+            input_shape=tuple(input_shape[-2:]),
             weight=weight,
             stride=module.stride,
             padding=module.padding,
@@ -218,41 +259,70 @@ class _ModuleMapper:
             groups=module.groups,
             bias=bias,
         )
+        inferred = node.output_type["output"]
+        if not np.array_equal(inferred, output_shape[-3:]):
+            raise ValueError(
+                f"nir.Conv2d inferred output shape {inferred.tolist()} instead of "
+                f"{list(output_shape[-3:])} for kernel {module.kernel_size}. "
+                "Use an NIR version with rectangular kernel support on both sides."
+            )
+        return node
 
-    def map_avgpool2d(self, module: nn.AvgPool2d) -> nir.NIRNode:
+    def map_avgpool2d(
+        self, module: Union[nn.AvgPool2d, nn.AdaptiveAvgPool2d]
+    ) -> nir.NIRNode:
+        input_shape, output_shape = self.module_io_shapes[module].popleft()
+        if isinstance(module, nn.AdaptiveAvgPool2d):
+            h, w = input_shape[-2:]
+            out_h, out_w = output_shape[-2:]
+            if not out_h or not out_w or h % out_h or w % out_w:
+                raise NotImplementedError(
+                    "AdaptiveAvgPool2d requires input dimensions divisible by "
+                    "the positive output dimensions for NIR export."
+                )
+            module = nn.AvgPool2d((h // out_h, w // out_w))
         if (
             module.ceil_mode
-            or (np.any(module.padding) and not module.count_include_pad)
-            or module.divisor_override is not None
+            or module.divisor_override not in (None, 1)
+            or (
+                module.divisor_override is None
+                and np.any(module.padding)
+                and not module.count_include_pad
+            )
         ):
             raise NotImplementedError(
                 "NIR does not represent this AvgPool2d configuration."
             )
-        return nir.AvgPool2d(
-            kernel_size=module.kernel_size,
-            stride=module.stride,
-            padding=module.padding,
+        pool = nir.SumPool2d if module.divisor_override == 1 else nir.AvgPool2d
+        node = pool(
+            kernel_size=_pair(module.kernel_size),
+            stride=_pair(module.stride),
+            padding=_pair(module.padding),
         )
+        # A leading pool has no preceding layer for NIRTorch to infer shapes from.
+        node.input_type = {"input": np.asarray(input_shape[-3:])}
+        node.output_type = {"output": np.asarray(output_shape[-3:])}
+        return node
 
     def map_flatten(self, module: nn.Flatten) -> nir.Flatten:
         start_dim, end_dim = module.start_dim, module.end_dim
         start_dim = start_dim - 1 if start_dim > 0 else start_dim
         end_dim = end_dim - 1 if end_dim > 0 else end_dim
 
-        input_shape = self.module_io_shape[module]
-        input_type_start = 1
-        if hasattr(module, "step_mode") and module.step_mode == "m":
-            input_type_start = 2
-
         return nir.Flatten(
-            input_type=input_shape[input_type_start:],  # remove the T and B dims
+            input_type=self._feature_shape(module),
             start_dim=start_dim,
             end_dim=end_dim,
         )
 
-    def _neuron_shape(self, module: nn.Module) -> torch.Size:
-        type_start = 1 if module.step_mode == "s" else 2
-        return self.module_io_shape[module][type_start:]
+    def _feature_shape(self, module: nn.Module) -> torch.Size:
+        type_start = 2 if getattr(module, "step_mode", "s") == "m" else 1
+        input_shape, _ = self.module_io_shapes[module].popleft()
+        return input_shape[type_start:]
+
+    def map_delay(self, module: layer.Delay) -> nir.Delay:
+        delay_ms = module.delay_steps * (self.dt * 1000.0)
+        return nir.Delay(delay=_feature_values(self._feature_shape(module), delay_ms))
 
     @staticmethod
     def _hard_reset(module: neuron.BaseNode) -> float:
@@ -261,39 +331,32 @@ class _ModuleMapper:
         return module.v_reset
 
     def map_if(self, module: neuron.IFNode) -> nir.IF:
-        shape = self._neuron_shape(module)
+        shape = self._feature_shape(module)
         v_reset = self._hard_reset(module)
 
         return nir.IF(
-            r=np.full(shape, 1.0 / self.dt),
-            v_threshold=np.full(shape, module.v_threshold),
-            v_reset=np.full(shape, v_reset),
+            r=_feature_values(shape, 1.0 / self.dt),
+            v_threshold=_feature_values(shape, module.v_threshold),
+            v_reset=_feature_values(shape, v_reset),
         )
 
-    def map_lif(self, module: neuron.LIFNode) -> nir.LIF:
-        tau = module.tau
-        v_reset = self._hard_reset(module)
-        shape = self._neuron_shape(module)
-
-        return nir.LIF(
-            tau=np.full(shape, tau * self.dt),
-            r=np.full(shape, 1.0 if module.decay_input else tau),
-            v_leak=np.full(shape, v_reset),
-            v_threshold=np.full(shape, module.v_threshold),
-            v_reset=np.full(shape, v_reset),
+    def map_lif(
+        self, module: Union[neuron.LIFNode, neuron.ParametricLIFNode]
+    ) -> nir.LIF:
+        tau = (
+            1.0 / module.w.sigmoid().item()
+            if isinstance(module, neuron.ParametricLIFNode)
+            else module.tau
         )
-
-    def map_plif(self, module: neuron.ParametricLIFNode) -> nir.LIF:
-        tau = 1.0 / module.w.sigmoid().item()
         v_reset = self._hard_reset(module)
-        shape = self._neuron_shape(module)
+        shape = self._feature_shape(module)
 
         return nir.LIF(
-            tau=np.full(shape, tau * self.dt),
-            r=np.full(shape, 1.0 if module.decay_input else tau),
-            v_leak=np.full(shape, v_reset),
-            v_threshold=np.full(shape, module.v_threshold),
-            v_reset=np.full(shape, v_reset),
+            tau=_feature_values(shape, tau * self.dt),
+            r=_feature_values(shape, 1.0 if module.decay_input else tau),
+            v_leak=_feature_values(shape, v_reset),
+            v_threshold=_feature_values(shape, module.v_threshold),
+            v_reset=_feature_values(shape, v_reset),
         )
 
     def map_cuba_lif(self, module: neuron.CUBALIFNode) -> nir.CubaLIF:
@@ -302,18 +365,18 @@ class _ModuleMapper:
         if not 0.0 <= module.v_decay < 1.0:
             raise ValueError("CUBALIFNode.v_decay must be in [0, 1).")
 
-        shape = self._neuron_shape(module)
+        shape = self._feature_shape(module)
         v_reset = self._hard_reset(module)
         tau_syn = self.dt / (1.0 - module.c_decay)
         tau_mem = self.dt / (1.0 - module.v_decay)
         return nir.CubaLIF(
-            tau_syn=np.full(shape, tau_syn),
-            tau_mem=np.full(shape, tau_mem),
-            r=np.full(shape, tau_mem / self.dt),
-            v_leak=np.zeros(shape),
-            v_threshold=np.full(shape, module.v_threshold),
-            v_reset=np.full(shape, v_reset),
-            w_in=np.full(shape, tau_syn / self.dt),
+            tau_syn=_feature_values(shape, tau_syn),
+            tau_mem=_feature_values(shape, tau_mem),
+            r=_feature_values(shape, tau_mem / self.dt),
+            v_leak=_feature_values(shape, 0.0),
+            v_threshold=_feature_values(shape, module.v_threshold),
+            v_reset=_feature_values(shape, v_reset),
+            w_in=_feature_values(shape, tau_syn / self.dt),
         )
 
 
@@ -323,7 +386,7 @@ def export_to_nir(
     save_path: Optional[Union[str, Path]] = None,
     dt: float = 1e-4,
     fuse_bn: bool = False,
-) -> nir.NIRGraph:
+) -> nir.NIRNode:
     r"""
     **API Language** - :ref:`中文 <export_to_nir-cn>` | :ref:`English <export_to_nir-en>`
 
@@ -342,7 +405,11 @@ def export_to_nir(
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
     导出成功或失败后均恢复原有记忆对象，并清理形状推导时 FX 新增的张量常量。
-    默认导出时，NIRTorch 再次追踪原模型所产生的常量可能累积。
+    导出结果只记录参数和连接，不包含运行中的膜电位或延迟队列。
+    ``Identity`` 和评估模式的 ``Dropout`` 层不产生计算节点。
+    ``AvgPool2d(divisor_override=1)`` 映射到 ``nir.SumPool2d``。
+    ``AdaptiveAvgPool2d`` 要求示例输入的高、宽分别能被输出高、宽整除，
+    并按该输入形状导出为固定窗口的 ``nir.AvgPool2d``。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -355,8 +422,8 @@ def export_to_nir(
         HDF5 文件。默认为 ``None`` ，即不保存 NIR 图
     :type save_path: Optional[Union[str, Path]]
 
-    :param dt: 网络时间步长，单位为秒，用于计算 NIR 神经元节点的时间常量等超参数。默认值为 ``1e-4``，
-        与大多数兼容 NIR 的框架一致
+    :param dt: 有限正时间步长，单位为秒，默认 ``1e-4``。神经元时间常量仍以秒保存。
+        ``layer.Delay`` 的延迟以毫秒保存，即 ``delay_steps * dt * 1000``。
     :type dt: float
 
     :param fuse_bn: 默认 ``False`` ，不支持 ``BatchNorm`` 。设为 ``True`` 时，
@@ -365,13 +432,15 @@ def export_to_nir(
         其他限制仍适用，例如不支持 ``Linear`` 后的 ``BatchNorm`` 。
     :type fuse_bn: bool
 
-    :return: 转换得到的 NIRGraph 对象
-    :rtype: nir.NIRGraph
+    :return: 通常为 ``nir.NIRGraph``。直接传入单个映射层时返回对应的 NIR 节点。
+        写入文件时单个节点也会包装为带输入和输出的图。
+    :rtype: nir.NIRNode
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
-    :raises ValueError: ``dt`` 非正，CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
+    :raises ValueError: ``dt`` 非有限或非正、NIR 推导的卷积输出形状与实际不符、
+        CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
         ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
-    :raises NotImplementedError: 模型使用 soft reset、grouped convolution 或 NIR 无法表示的层配置，
-        或在上述诊断范围内调用了不支持的层，此时错误信息包含层的名称和类型
+    :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
+        或多次调用同一有状态层而无法保留其共享状态。
 
     ----
 
@@ -393,8 +462,12 @@ def export_to_nir(
     do not validate support for arbitrary FX operations.
 
     On success or failure, export restores the original memory objects and removes
-    FX tensor constants from shape inference. With the default settings, constants
-    from NIRTorch's second trace of the original model can accumulate.
+    FX tensor constants from shape inference. Only parameters and connections are
+    exported. Live voltages and delay queues stay with the original model.
+    ``Identity`` and evaluation-mode ``Dropout`` add no computational nodes.
+    ``AvgPool2d(divisor_override=1)`` maps to ``nir.SumPool2d``.
+    ``AdaptiveAvgPool2d`` requires each example spatial dimension to be divisible
+    by its output dimension and exports as fixed-window ``nir.AvgPool2d`` for that shape.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
@@ -406,12 +479,12 @@ def export_to_nir(
 
     :param save_path: the path to save the converted NIR graph. If not ``None``,
         the NIR graph will be written to the specified HDF5 file. Defaults to
-        `None`, which means the NIR graph will not be saved
+        ``None``, which means the NIR graph will not be saved
     :type save_path: Optional[Union[str, Path]]
 
-    :param dt: simulation time step in seconds, used to compute time constants
-        and other hyperparameters for NIR neuron nodes. The default value is ``1e-4``,
-        consistent with other frameworks that support NIR
+    :param dt: finite positive step duration in seconds, default ``1e-4``. Neuron
+        time constants remain in seconds. ``layer.Delay`` durations are stored in
+        milliseconds as ``delay_steps * dt * 1000``.
     :type dt: float
 
     :param fuse_bn: By default (``False``), ``BatchNorm`` is unsupported. With
@@ -421,25 +494,26 @@ def export_to_nir(
         including no support for ``BatchNorm`` after ``Linear``.
     :type fuse_bn: bool
 
-    :return: the converted NIRGraph object
-    :rtype: nir.NIRGraph
+    :return: a ``nir.NIRGraph``, or the corresponding NIR node when given a single
+        mapped layer directly. Files always contain a graph with input and output nodes.
+    :rtype: nir.NIRNode
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
-    :raises ValueError: If ``dt`` is not positive, CUBALIF decay parameters cannot
+    :raises ValueError: If ``dt`` is non-finite or non-positive, NIR infers an
+        incorrect convolution output shape, CUBALIF decay parameters cannot
         be represented, or ``fuse_bn=True`` while ``net`` is still in training
         mode or a matched ``BatchNorm`` does not track running statistics
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
-        or another layer configuration that NIR cannot represent, or calls
-        unsupported layers within the diagnostic scope above; the message
-        includes their names and types
+        an unsupported layer, pooling or addition, or calls the same stateful layer
+        more than once and its shared state cannot be preserved.
     """
     if nir is None or nirtorch is None:
         raise ImportError(
             "NIR exchange requires nir and nirtorch; "
             "install them with uv pip install 'spikingjelly[nir]'."
         )
-    if dt <= 0:
-        raise ValueError("dt must be positive.")
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be finite and positive.")
     if fuse_bn and net.training:
         raise ValueError("fuse_bn=True requires an eval() model.")
 
@@ -453,12 +527,26 @@ def export_to_nir(
     ):
         net = fuse_conv_bn_eval_modules(net)
 
-    mapper.set_module_io_shape(net, example_input, tracer)
-    with base._temporary_memories(net):
-        graph = nirtorch.torch_to_nir(net, module_map, type_check=True)
+    gm = mapper.trace_with_shapes(net, example_input, tracer)
+    if type(net) in module_map:
+        graph = module_map[type(net)](net)
+    elif len(gm.graph.nodes) == 2:
+        source, output = gm.graph.nodes
+        if output.args != (source,):
+            raise NotImplementedError("NIR exchange requires a tensor output.")
+        shape = example_input.shape[2 if tracer.multistep_passthrough else 1 :]
+        graph = nir.NIRGraph.from_list(nir.Input(np.asarray(shape)))
+    else:
+        graph = nirtorch.torch_to_nir(
+            gm, module_map, default_dict=None, type_check=True
+        )
 
     if save_path is not None:
-        nir.write(save_path, graph)
+        # nir.read expects a graph even for a single layer.
+        nir.write(
+            save_path,
+            graph if isinstance(graph, nir.NIRGraph) else nir.NIRGraph.from_list(graph),
+        )
     logger.info(
         "Export completed: model={} device={} dtype={} dt={} save_path={}",
         type(net).__name__,

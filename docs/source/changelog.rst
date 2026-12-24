@@ -58,7 +58,9 @@ spikingjelly.activation_based.nir_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``export_to_nir(..., fuse_bn=True)`` folds BatchNorm directly after Conv1d or Conv2d in evaluation mode.
-- NIR export restores registered memories and clears FX shape-inference constants, but NIRTorch’s conversion trace can still leave constants on the model.
+- NIR exchange supports uniform whole-step delays and sum pooling in both directions.
+- NIR export converts evenly divisible adaptive average pooling to fixed windows and skips Identity and evaluation-mode dropout.
+- Single-layer NIR exports now save a complete graph, and importing a standalone node returns a graph module with explicit state.
 
 Fixes
 ~~~~~
@@ -104,6 +106,12 @@ spikingjelly.activation_based.lynxi_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - Lynxi IF and LIF neurons now start at the configured ``v_reset``, LIF neurons leak toward it, and converted ``BatchNorm2d`` layers preserve ``track_running_stats``.
+
+spikingjelly.activation_based.nir_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- NIR export restores registered memories and keeps FX tensor constants off the original model.
+- NIR export rejects incorrect Conv2d output shapes, shared stateful layers and additions that would change results.
 
 spikingjelly.activation_based.profiler
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

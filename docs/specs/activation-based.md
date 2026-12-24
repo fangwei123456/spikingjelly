@@ -65,8 +65,8 @@ optimization through model builders.
   one copy; distinct views need not share storage. Nested scopes restore original
   bindings and queue identities even on setup or execution failure. External
   aliases and other attributes are not isolated. Evaluation fusion and NIR shape
-  inference use detached copies and remove their FX tensor constants. NIRTorch's
-  separate trace can leave constants on the original model with `fuse_bn=False`.
+  inference use detached copies and remove their FX tensor constants. NIRTorch
+  retraces the resulting FX graph module, so its constants stay off the original model.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple
@@ -116,8 +116,13 @@ optimization through model builders.
 
 ## Exchange
 
-- **`nir_exchange`** imports and exports. Imported graphs carry explicit state, so
-  `reset_net` does not affect state a caller already holds.
+- **`nir_exchange`** imports and exports. A single mapped layer returns a node in
+  memory. Files always store a graph. Import accepts both and returns a graph module
+  with explicit state, including delay history, so `reset_net` does not affect
+  state a caller already holds. Pass `None` to restart. Neuron time constants
+  and `dt` use seconds. NIR delays use milliseconds and must represent a uniform
+  non-negative whole number of steps. Pooling windows are fixed at export time.
+  Repeated calls to one stateful layer cannot be split into independent nodes.
 - **`lava_exchange`** exports to Lava-DL slayer blocks.
 - **`lynxi_exchange`** builds through Lyngor and runs through lynpy.
 
