@@ -139,6 +139,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `Bullying10kClassification` sorts categories and files before its every-fifth-file test split, so the split no longer depends on the file system. Delete `events_np/` and frame directories to rebuild it.
 - NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Check that `navgesture-walk.zip` or `navgesture-sit.zip`, which SpikingJelly cannot download, is in `download/`, then delete `events_np/` and frame directories to rebuild them.
 - `create_sub_dataset(use_soft_link=True)` copies files when Windows denies the symlink privilege, like the dataset builders, and its debug summary counts copies separately from links.
+- `integrate_events_by_fixed_duration` and SHD/SSC fixed-duration frames return one frame when all events share a timestamp, instead of raising `IndexError`.
 
 #### spikingjelly.activation_based.model
 

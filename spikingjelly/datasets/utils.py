@@ -795,7 +795,8 @@ def integrate_events_by_fixed_duration(
 
     t = t - t.min()
 
-    frames_num = math.ceil(t[-1] / duration)
+    # equal timestamps span no time, but the events still need one frame
+    frames_num = max(1, math.ceil(t[-1] / duration))
     frames = np.zeros([frames_num, 2, H, W])
     frame_index = t // duration
     left = 0
