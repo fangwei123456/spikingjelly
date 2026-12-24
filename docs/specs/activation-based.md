@@ -123,6 +123,8 @@ optimization through model builders.
   and `dt` use seconds. NIR delays use milliseconds and must represent a uniform
   non-negative whole number of steps. Pooling windows are fixed at export time.
   Repeated calls to one stateful layer cannot be split into independent nodes.
+  Each graph has one output node with one incoming edge. NIRTorch already delays
+  feedback, so explicit delays can appear only outside cycles.
 - **`lava_exchange`** exports to Lava-DL slayer blocks.
 - **`lynxi_exchange`** builds through Lyngor and runs through lynpy.
 

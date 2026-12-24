@@ -137,7 +137,8 @@ An NIR graph contains nodes (``nodes``) and edges (``edges``). Nodes correspond 
     export stops before writing the file. For rectangular kernels, use a version with
     `the upstream shape fix <https://github.com/neuromorphs/NIR/pull/201>`_ on both ends and re-export the model.
 
-    Each stateful layer must have its own instance. An addition needs two distinct, unscaled
+    Use a separate instance for each stateful layer. Flatten only feature axes.
+    Each graph must have one output node with one incoming edge. An addition needs two distinct, unscaled
     tensor sources and a downstream layer to sum the incoming edges. Export skips
     ``nn.Identity`` and evaluation-mode ``nn.Dropout``, ``nn.Dropout1d``, ``nn.Dropout2d`` and ``nn.Dropout3d``.
 
@@ -156,6 +157,8 @@ SpikingJelly keeps ``dt`` and neuron time constants in seconds. Following the
 in milliseconds. At ``dt=0.00025``, two steps correspond to ``0.5`` ms.
 Import requires a uniform, non-negative, finite delay of a whole number of steps.
 The graph stores the duration. The queue starts empty and missing inputs produce zeros.
+NIRTorch already reads the previous step's output on feedback edges. Import rejects
+delay nodes on a feedback loop to avoid introducing an extra step.
 
 .. code-block:: python
 

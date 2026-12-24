@@ -41,6 +41,37 @@ def _feature_values(shape: torch.Size, value: float) -> Union[np.ndarray, np.flo
     return np.full(shape, value) if shape else np.float64(value)
 
 
+def _is_passthrough(module: nn.Module) -> bool:
+    return type(module) is nn.Identity or (
+        type(module) in (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d)
+        and not module.training
+    )
+
+
+def _is_add(node: fx.Node) -> bool:
+    return (
+        node.op == "call_function" and node.target in (operator.add, torch.add)
+    ) or (node.op == "call_method" and node.target == "add")
+
+
+def _sum_sources(node: fx.Node, sums: dict[fx.Node, set[fx.Node]]) -> set[fx.Node]:
+    inputs = node.all_input_nodes
+    if (
+        len(inputs) != 2
+        or any(source.op == "get_attr" for source in inputs)
+        or node.kwargs.get("alpha", 1) != 1
+        or node.kwargs.get("out") is not None
+    ):
+        raise NotImplementedError(
+            "NIR addition requires two distinct, unscaled tensor inputs."
+        )
+    # NIRTorch flattens sums to a set of incoming edges, losing multiplicity.
+    left, right = (sums.get(source, {source}) for source in inputs)
+    if not left.isdisjoint(right):
+        raise NotImplementedError("NIR addition requires distinct tensor sources.")
+    return left | right
+
+
 class _ExportTracer(NIRTorchTracer):
     """Diagnose called unmapped leaves and built-in atomic step layers.
 
@@ -62,6 +93,7 @@ class _ExportTracer(NIRTorchTracer):
         )
 
     def trace(self, root: nn.Module, *args: Any, **kwargs: Any) -> fx.Graph:
+        self.multistep_passthrough = getattr(root, "step_mode", "s") == "m"
         # FX only dispatches children to call_module, even for a mapped root.
         if self.is_library_root(root):
             root = nn.Sequential(OrderedDict([(type(root).__name__, root)]))
@@ -77,15 +109,10 @@ class _ExportTracer(NIRTorchTracer):
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> Any:
-        if type(m) in self.module_types:
+        if type(m) in self.module_types or _is_passthrough(m):
             return super().call_module(m, forward, args, kwargs)
         if isinstance(m, base.StepModule) and getattr(m, "step_mode", "s") == "m":
             self.multistep_passthrough = True
-        if type(m) is nn.Identity or (
-            type(m) in (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d)
-            and not m.training
-        ):
-            return args[0] if args else kwargs["input"]
         name = self.path_of_module(m)
         if self.is_leaf_module(m, name):
             self.unsupported[name] = type(m)
@@ -106,8 +133,7 @@ class _ExportTracer(NIRTorchTracer):
             self.unsupported[name] = type(m)
             self._raise_unsupported(error)
         if any(
-            (node.op == "call_function" and node.target is not operator.add)
-            or (node.op == "call_method" and node.target != "add")
+            node.op in ("call_function", "call_method") and not _is_add(node)
             for node in list(self.graph.nodes)[num_nodes:]
         ):
             self.unsupported[name] = type(m)
@@ -141,29 +167,34 @@ class _ModuleMapper:
         with base._temporary_memories(net):
             gm = _trace_graph_module(net, tracer)
             with torch.no_grad():
-                ShapeProp(gm).propagate(example_input)
+                output = ShapeProp(gm).propagate(example_input)
+        if not isinstance(output, torch.Tensor):
+            raise NotImplementedError("NIR exchange requires a single tensor output.")
 
+        changed = False
+        sums = {}
         for node in gm.graph.nodes:
-            if (node.op == "call_function" and node.target is operator.add) or (
-                node.op == "call_method" and node.target == "add"
-            ):
-                # NIRTorch represents addition as distinct incoming edges of a layer.
-                if (
-                    len(node.all_input_nodes) != 2
-                    or any(n.op == "get_attr" for n in node.all_input_nodes)
-                    or node.kwargs.get("alpha", 1) != 1
-                ):
-                    raise NotImplementedError(
-                        "NIR addition requires two distinct, unscaled tensor inputs."
-                    )
-                if any(user.op == "output" for user in node.users):
-                    raise NotImplementedError(
-                        "NIRTorch cannot sum inputs directly at the graph output."
-                    )
+            if node.op == "output" and node.args[0] in sums:
+                raise NotImplementedError(
+                    "NIRTorch cannot sum inputs directly at the graph output."
+                )
+            if _is_add(node):
+                sums[node] = _sum_sources(node, sums)
+                if node.target is torch.add:
+                    node.target = operator.add
+                    node.args = tuple(node.all_input_nodes)
+                    node.kwargs = {}
+                    changed = True
             if node.op != "call_module" or "tensor_meta" not in node.meta:
                 continue
 
             module = gm.get_submodule(node.target)
+            if _is_passthrough(module):
+                # Run ShapeProp before removing dropout so PyTorch still checks the rank.
+                node.replace_all_uses_with(node.all_input_nodes[0])
+                gm.graph.erase_node(node)
+                changed = True
+                continue
             if (
                 isinstance(module, base.MemoryModule)
                 and module in self.module_io_shapes
@@ -179,6 +210,8 @@ class _ModuleMapper:
                     node.meta["tensor_meta"].shape,
                 )
             )
+        if changed:
+            gm.recompile()
         return gm
 
     @property
@@ -305,12 +338,15 @@ class _ModuleMapper:
         return node
 
     def map_flatten(self, module: nn.Flatten) -> nir.Flatten:
+        shape = self._feature_shape(module)
         start_dim, end_dim = module.start_dim, module.end_dim
+        if start_dim == 0 or start_dim < -len(shape):
+            raise NotImplementedError("NIR Flatten cannot include the batch dimension.")
         start_dim = start_dim - 1 if start_dim > 0 else start_dim
         end_dim = end_dim - 1 if end_dim > 0 else end_dim
 
         return nir.Flatten(
-            input_type=self._feature_shape(module),
+            input_type=shape,
             start_dim=start_dim,
             end_dim=end_dim,
         )
@@ -440,7 +476,7 @@ def export_to_nir(
         CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
         ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
     :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
-        或多次调用同一有状态层而无法保留其共享状态。
+        展平批量维、产生多个输出或重复调用同一有状态层。
 
     ----
 
@@ -504,8 +540,8 @@ def export_to_nir(
         be represented, or ``fuse_bn=True`` while ``net`` is still in training
         mode or a matched ``BatchNorm`` does not track running statistics
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
-        an unsupported layer, pooling or addition, or calls the same stateful layer
-        more than once and its shared state cannot be preserved.
+        unsupported layers, pooling or addition, flattens the batch axis, produces
+        multiple outputs or calls the same stateful layer more than once.
     """
     if nir is None or nirtorch is None:
         raise ImportError(
@@ -531,15 +567,14 @@ def export_to_nir(
     if type(net) in module_map:
         graph = module_map[type(net)](net)
     elif len(gm.graph.nodes) == 2:
-        source, output = gm.graph.nodes
-        if output.args != (source,):
-            raise NotImplementedError("NIR exchange requires a tensor output.")
         shape = example_input.shape[2 if tracer.multistep_passthrough else 1 :]
         graph = nir.NIRGraph.from_list(nir.Input(np.asarray(shape)))
     else:
         graph = nirtorch.torch_to_nir(
             gm, module_map, default_dict=None, type_check=True
         )
+        if len(graph.outputs) != 1:
+            raise NotImplementedError("Unused branches create multiple NIR outputs.")
 
     if save_path is not None:
         # nir.read expects a graph even for a single layer.

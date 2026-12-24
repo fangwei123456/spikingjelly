@@ -126,7 +126,7 @@ def test_import_nir_delay(delay_ms: float, steps: int):
 
 @pytest.mark.parametrize(
     "values",
-    [[0.1, 0.2], [-0.1], [0.15], [np.float16(100.25)], [np.nan], [np.inf]],
+    [[0.1, 0.2], [-0.1], [0.15], [np.float16(256.25)], [np.nan], [np.inf]],
 )
 def test_rejects_unrepresentable_delay(values):
     graph = nir.NIRGraph.from_list(nir.Delay(np.array(values)))
@@ -184,6 +184,18 @@ def test_scalar_features_round_trip(tmp_path: Path):
     torch.testing.assert_close(y, torch.tensor([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]))
 
 
+@pytest.mark.parametrize("start_dim", [0, -3])
+def test_flatten_cannot_merge_the_batch(start_dim: int):
+    with pytest.raises(NotImplementedError, match="batch"):
+        nir_exchange.export_to_nir(nn.Flatten(start_dim), torch.randn(2, 3, 4))
+
+
+def test_import_flatten_cannot_include_the_batch():
+    node = nir.Flatten(input_type=np.array([3, 4]), start_dim=-3)
+    with pytest.raises(ValueError, match="Flatten"):
+        nir_exchange.import_from_nir(node)
+
+
 def test_reused_pool_tracks_each_input_shape(tmp_path: Path):
     pool = nn.AvgPool2d(2)
     net = nn.Sequential(pool, pool)
@@ -213,6 +225,71 @@ def test_adaptive_pool_exports_fixed_windows(tmp_path: Path, step_mode: str):
 def test_rejects_shared_stateful_layer(shared: nn.Module):
     with pytest.raises(NotImplementedError, match="shared state"):
         nir_exchange.export_to_nir(nn.Sequential(shared, shared), torch.ones(1, 2))
+
+
+def test_delay_cannot_be_on_a_feedback_path():
+    graph = nir.NIRGraph(
+        nodes={
+            "input": nir.Input(np.array([1])),
+            "linear": nir.Linear(np.ones((1, 1))),
+            "delay": nir.Delay(np.ones(1)),
+            "output": nir.Output(np.array([1])),
+        },
+        edges=[
+            ("input", "linear"),
+            ("linear", "delay"),
+            ("delay", "linear"),
+            ("linear", "output"),
+        ],
+    )
+    with pytest.raises(NotImplementedError, match="Delay.*feedback"):
+        nir_exchange.import_from_nir(graph, dt=0.001)
+
+    graph.edges = [
+        ("input", "delay"),
+        ("delay", "linear"),
+        ("linear", "linear"),
+        ("linear", "output"),
+    ]
+    model = nir_exchange.import_from_nir(graph, dt=0.001)
+    y, state = model(torch.ones(1, 1))
+    assert y.item() == 0.0
+    for _ in range(2):
+        y, state = model(torch.zeros(1, 1), state)
+        assert y.item() == 1.0
+
+
+@pytest.mark.parametrize("result", ["unused", "tuple", "wrapped"])
+def test_rejects_multiple_output_branches(result: str):
+    class Fork(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = layer.Delay(1)
+            self.second = layer.Delay(0)
+            self.identity = nn.Identity()
+
+        def forward(self, x):
+            if result == "wrapped":
+                return self.identity((x, x))
+            a = self.first(x)
+            b = self.second(x)
+            return (a, b) if result == "tuple" else b
+
+    with pytest.raises(NotImplementedError, match="output"):
+        nir_exchange.export_to_nir(Fork(), torch.ones(1, 2))
+
+
+def test_rejects_external_graph_with_multiple_outputs():
+    graph = nir.NIRGraph(
+        nodes={
+            "input": nir.Input(np.array([1])),
+            "first": nir.Output(np.array([1])),
+            "second": nir.Output(np.array([1])),
+        },
+        edges=[("input", "first"), ("input", "second")],
+    )
+    with pytest.raises(NotImplementedError, match="output"):
+        nir_exchange.import_from_nir(graph)
 
 
 def test_rectangular_conv_never_writes_incorrect_shape(tmp_path: Path):
@@ -602,6 +679,26 @@ def test_export_identity_graph(net: nn.Module, shape):
     torch.testing.assert_close(nir_exchange.import_from_nir(graph)(x)[0], x)
 
 
+def test_multistep_identity_root_excludes_time_and_batch():
+    class MultiStepIdentity(nn.Module, base.StepModule):
+        def __init__(self):
+            super().__init__()
+            self.step_mode = "m"
+            self.identity = nn.Identity()
+
+        def forward(self, x):
+            return self.identity(x)
+
+    graph = nir_exchange.export_to_nir(MultiStepIdentity(), torch.ones(4, 3, 2))
+    np.testing.assert_array_equal(graph.output_type["output"], [2])
+
+
+def test_eval_dropout_still_validates_input_rank():
+    net = nn.Sequential(nn.Dropout1d()).eval()
+    with pytest.raises(RuntimeError, match="Dropout1d|dropout1d|ShapeProp"):
+        nir_exchange.export_to_nir(net, torch.ones(1, 2, 3, 4))
+
+
 def test_unused_multistep_layer_does_not_change_identity_shape():
     class Passthrough(nn.Module):
         def __init__(self):
@@ -645,6 +742,40 @@ def test_identity_skip_preserves_distinct_inputs():
     net.readout = layer.Delay(0)
     net.project = nn.Identity()
     with pytest.raises(NotImplementedError, match="distinct"):
+        nir_exchange.export_to_nir(net, x)
+
+
+def test_rejects_duplicate_contributions_through_shared_addition():
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a, self.b, self.c, self.readout = (layer.Delay(0) for _ in range(4))
+
+        def forward(self, x):
+            shared = self.a(x) + self.b(x)
+            return self.readout((shared + x) + (shared + self.c(x)))
+
+    with pytest.raises(NotImplementedError, match="distinct"):
+        nir_exchange.export_to_nir(Net(), torch.ones(1, 2))
+
+
+def test_torch_add_preserves_only_unscaled_inputs():
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = layer.Delay(0)
+            self.readout = layer.Delay(0)
+            self.alpha = 1
+
+        def forward(self, x):
+            return self.readout(torch.add(x, self.proj(x), alpha=self.alpha))
+
+    net = Net()
+    x = torch.ones(1, 2)
+    graph = nir_exchange.export_to_nir(net, x)
+    torch.testing.assert_close(nir_exchange.import_from_nir(graph)(x)[0], 2 * x)
+    net.alpha = 2
+    with pytest.raises(NotImplementedError, match="unscaled"):
         nir_exchange.export_to_nir(net, x)
 
 

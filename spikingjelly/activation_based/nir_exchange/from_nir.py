@@ -52,15 +52,45 @@ def _require_ungrouped(groups) -> int:
     return 1
 
 
-def _has_cycle(graph: nir.NIRGraph) -> bool:
+def _validate_graph(graph: nir.NIRGraph, step_mode: str) -> bool:
+    """Check NIRTorch's execution constraints and report delays to the parent graph."""
+    delayed = set()
+    for name, node in graph.nodes.items():
+        if isinstance(node, nir.Delay):
+            delayed.add(name)
+        elif isinstance(node, nir.NIRGraph) and _validate_graph(node, step_mode):
+            delayed.add(name)
+
     predecessors = {name: set() for name in graph.nodes}
     for source, target in graph.edges:
         predecessors[target].add(source)
     try:
         TopologicalSorter(predecessors).prepare()
     except CycleError:
-        return True
-    return False
+        if step_mode == "m":
+            raise NotImplementedError(
+                "Recurrent NIR graphs require step_mode='s'."
+            ) from None
+        # On feedback edges NIRTorch already reads the previous step's output.
+        for name in delayed:
+            pending = list(predecessors[name])
+            visited = set()
+            while pending:
+                parent = pending.pop()
+                if parent == name:
+                    raise NotImplementedError(
+                        f"NIR Delay on a feedback path through '{name}' is unsupported."
+                    ) from None
+                if parent not in visited:
+                    visited.add(parent)
+                    pending.extend(predecessors[parent])
+
+    outputs = graph.outputs
+    if len(outputs) != 1 or sum(dst in outputs for _, dst in graph.edges) != 1:
+        raise NotImplementedError(
+            "NIR exchange requires one output with one input edge."
+        )
+    return bool(delayed)
 
 
 class _NIRStatefulModule(nn.Module):
@@ -163,6 +193,9 @@ class _NodeMapper:
 
     def map_flatten(self, node: nir.Flatten) -> layer.Flatten:
         start_dim, end_dim = node.start_dim, node.end_dim
+        rank = len(node.input_type["input"])
+        if not (-rank <= start_dim < rank and -rank <= end_dim < rank):
+            raise ValueError("nir.Flatten dimensions must refer to the feature axes.")
         start_dim = start_dim + 1 if start_dim >= 0 else start_dim
         end_dim = end_dim + 1 if end_dim >= 0 else end_dim
         return layer.Flatten(start_dim, end_dim)
@@ -171,9 +204,9 @@ class _NodeMapper:
         delay_ms = _uniform_scalar(node.delay, "nir.Delay.delay")
         dt_ms = self.dt * 1000.0
         steps = np.rint(delay_ms / dt_ms)
-        # Re-encode at the original precision so that a long delay cannot hide half a step.
+        # Allow storage rounding only when adjacent steps can be distinguished.
         encoded_ms = steps * dt_ms
-        if node.delay.dtype.kind == "f":
+        if node.delay.dtype.kind == "f" and np.spacing(node.delay.flat[0]) < dt_ms:
             encoded_ms = node.delay.dtype.type(encoded_ms)
         if (
             not np.isfinite(steps)
@@ -278,6 +311,7 @@ def import_from_nir(
 
     ``nir.Delay`` 映射为初始队列为空、缺失输入补零的 ``layer.Delay``。
     单步或分段多步执行时，返回的 ``state`` 包含延迟历史。
+    反馈边已读取上一步输出，因此不支持在反馈路径上再放置 ``nir.Delay``。
     ``nir.SumPool2d`` 映射为 ``layer.AvgPool2d(divisor_override=1)``。
 
     :param graph: NIR 图、输入形状已知的单个受支持节点或存储 NIR 图的 HDF5 文件路径。
@@ -300,9 +334,10 @@ def import_from_nir(
     :return: 转换得到的 ``fx.GraphModule`` 对象
     :rtype: torch.fx.GraphModule
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
-    :raises ValueError: ``dt`` 非有限或非正、``step_mode`` 非法，或延迟、神经元参数
+    :raises ValueError: ``dt`` 非有限或非正、``step_mode`` 非法、展平维度越界，或延迟、神经元参数
         不均匀或不符合 SpikingJelly 离散化约束。
-    :raises NotImplementedError: NIR 图包含 grouped convolution，或循环图使用多步模式
+    :raises NotImplementedError: 使用分组卷积、多步循环图、反馈路径上的延迟，
+        或图没有唯一且只有一条入边的输出节点。
 
     ----
 
@@ -323,8 +358,9 @@ def import_from_nir(
 
     ``nir.Delay`` maps to ``layer.Delay`` with an initially empty queue and zero
     padding for missing inputs. The returned ``state`` carries delay history
-    between individual steps or multi-step chunks. ``nir.SumPool2d`` maps to
-    ``layer.AvgPool2d(divisor_override=1)``.
+    between individual steps or multi-step chunks. Feedback edges already read
+    the previous output, so ``nir.Delay`` on a feedback path is unsupported.
+    ``nir.SumPool2d`` maps to ``layer.AvgPool2d(divisor_override=1)``.
 
     :param graph: an NIR graph, a single supported node with a known input shape,
         or the path to an HDF5 file containing an NIR graph.
@@ -351,10 +387,11 @@ def import_from_nir(
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
     :raises ValueError: If ``dt`` is non-finite or non-positive, ``step_mode`` is
-        invalid, or delays or neuron parameters are non-uniform or incompatible
-        with SpikingJelly discretization.
-    :raises NotImplementedError: If the NIR graph contains grouped convolution,
-        or a recurrent graph uses multi-step mode
+        invalid, flatten dimensions are out of range, or delays or neuron parameters
+        are non-uniform or incompatible with SpikingJelly discretization.
+    :raises NotImplementedError: For grouped convolution, multi-step recurrent
+        graphs, delays on feedback paths, or graphs without a single output node
+        with exactly one incoming edge.
     """
     if nir is None or nirtorch is None:
         raise ImportError(
@@ -371,8 +408,7 @@ def import_from_nir(
         graph = nir.read(graph)
     if not isinstance(graph, nir.NIRGraph):
         graph = nir.NIRGraph.from_list(graph)
-    if step_mode == "m" and _has_cycle(graph):
-        raise NotImplementedError("Recurrent NIR graphs require step_mode='s'.")
+    _validate_graph(graph, step_mode)
     mapper = _NodeMapper(dt=dt)
 
     gm = nirtorch.nir_to_torch(graph, mapper.map_dict, device=device, dtype=dtype)

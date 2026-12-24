@@ -111,7 +111,8 @@ spikingjelly.activation_based.nir_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - NIR export restores registered memories and keeps FX tensor constants off the original model.
-- NIR export rejects incorrect Conv2d output shapes, shared stateful layers and additions that would change results.
+- NIR export rejects incorrect Conv2d output shapes, shared stateful layers, flattening across the batch and additions that would change results.
+- NIR exchange rejects ambiguous outputs, and import rejects explicit delays on feedback paths to avoid an extra time step.
 
 spikingjelly.activation_based.profiler
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
