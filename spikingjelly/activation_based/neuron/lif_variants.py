@@ -336,10 +336,10 @@ class KLIFNode(BaseNode):
         :param decay_input: 输入项是否参与膜电位衰减
         :type decay_input: bool
 
-        :param v_threshold: 神经元的放电阈值
+        :param v_threshold: 神经元的放电阈值，默认为 1.0。
         :type v_threshold: float
 
-        :param v_reset: 神经元的重置电压。若不为 ``None``，放电后膜电位将被重置为 ``v_reset``；
+        :param v_reset: 神经元的重置电压，默认为 0.0。若不为 ``None``，放电后膜电位将被重置为 ``v_reset``；
             若为 ``None``，则放电后膜电位减去 ``v_threshold``
         :type v_reset: Optional[float]
 
@@ -424,7 +424,7 @@ class KLIFNode(BaseNode):
         :param decay_input: whether the input term participates in decay
         :type decay_input: bool
 
-        :param v_threshold: Firing threshold, default 0.5.
+        :param v_threshold: Firing threshold, default 1.0.
         :type v_threshold: float
 
         :param v_reset: Reset voltage, default 0.0. If not ``None``, the membrane potential
