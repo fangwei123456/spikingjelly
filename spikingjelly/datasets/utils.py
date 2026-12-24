@@ -761,7 +761,8 @@ def integrate_events_by_fixed_duration(
     :param W: 帧的宽度
     :type W: int
 
-    :return: 帧
+    :return: 帧，形状为 ``[T, 2, H, W]``。``T`` 至少为 1：若所有事件的时间戳相同，
+        则全部事件积分到同一帧中。
     :rtype: np.ndarray
 
     ----
@@ -784,7 +785,8 @@ def integrate_events_by_fixed_duration(
     :param W: the width of frame
     :type W: int
 
-    :return: frames
+    :return: frames with shape ``[T, 2, H, W]``. ``T`` is at least 1: if all
+        events share one timestamp, they are integrated into a single frame.
     :rtype: np.ndarray
     """
     x = events["x"]
