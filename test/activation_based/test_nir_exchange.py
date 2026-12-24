@@ -14,6 +14,249 @@ import torch.nn as nn
 from spikingjelly.activation_based import base, functional, layer, neuron, nir_exchange
 
 
+@pytest.mark.parametrize("delay_steps", [0, 2], ids=["direct", "delayed"])
+@torch.no_grad()
+def test_linear_lif_100_steps(tmp_path: Path, delay_steps: int):
+    # Binary fractions keep threshold decisions independent of reduction order.
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(20261224)
+        fc = layer.Linear(784, 10, bias=False)
+        fc.weight.copy_(torch.randint(-3, 6, (10, 784)) / 16)
+        x = (torch.rand(100, 1, 784) < 0.035).float()
+    fc.weight[:, 0] = torch.tensor([1, 1.125, 0.75, -0.5, 0, 0, 0, 0, 0, 0])
+    x[:2].zero_()
+    x[0, 0, 0] = 1
+    lif = neuron.LIFNode(tau=2.0, v_threshold=0.5, store_v_seq=True)
+    net = nn.Sequential(fc, lif)
+    if delay_steps:
+        net.append(layer.Delay(delay_steps))
+        x = torch.cat([x, torch.zeros_like(x[:delay_steps])])  # Drain the queue.
+    net.eval()
+    functional.set_step_mode(net, "m")
+    path = tmp_path / "readout.nir"
+    dt = 0.001
+    nir_exchange.export_to_nir(net, x, path, dt=dt)
+
+    graph = nir.read(path)
+    (linear,) = [n for n in graph.nodes.values() if isinstance(n, nir.Linear)]
+    (name,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.LIF)]
+    np.testing.assert_array_equal(linear.weight, fc.weight.numpy())
+    np.testing.assert_array_equal(graph.nodes[name].tau, np.full(10, 0.002))
+    if delay_steps:
+        (delay,) = [n for n in graph.nodes.values() if isinstance(n, nir.Delay)]
+        np.testing.assert_array_equal(delay.delay, np.full(10, 2.0))
+
+    # Replay the file one step at a time, independently of SJ's multi-step kernel.
+    model = nir_exchange.import_from_nir(graph, dt=dt).eval()
+    state = None
+    spikes, voltages = [], []
+    for step in x:
+        y, state = model(step, state)
+        spikes.append(y)
+        voltages.append(state[name][0])
+
+    currents = x.numpy() @ linear.weight.T
+    v = np.zeros_like(currents[0])
+    trace = np.empty_like(currents)
+    expected = np.zeros_like(currents)
+    for t, current in enumerate(currents):
+        v = v + (current - v) / 2
+        fired = v >= 0.5
+        v[fired] = 0
+        trace[t] = v
+        if t < 100:
+            expected[t + delay_steps] = fired
+    assert expected[delay_steps, 0, :4].tolist() == [1, 1, 0, 0]
+    assert expected[-2:].any()
+    np.testing.assert_array_equal(net(x).numpy(), expected)
+    np.testing.assert_array_equal(torch.stack(spikes).numpy(), expected)
+    np.testing.assert_array_equal(lif.v_seq.numpy(), trace)
+    np.testing.assert_array_equal(torch.stack(voltages).numpy(), trace)
+
+
+# Fixed-weight connectivity from CRAFT-THU/ActiveN, doc/workloads.md at 0a5d9b1d.
+# These tests exercise SJ LIF dynamics, without hardware-specific learning rules.
+@torch.no_grad()
+def _check_recurrent_population(
+    tmp_path: Path,
+    inputs: torch.Tensor,
+    projection: torch.Tensor,
+    feedback: torch.Tensor,
+    dt: float,
+) -> torch.Tensor:
+    size = feedback.shape[0]
+    # FX exports one step with [external input, previous spikes] as its input.
+    linear = layer.Linear(inputs.shape[-1] + size, size, bias=False)
+    linear.weight.copy_(torch.cat([projection, feedback], dim=1))
+    lif = neuron.LIFNode(tau=2.0, decay_input=False)
+    step = nn.Sequential(linear, lif).eval()
+    previous = torch.zeros(1, size)
+    example = torch.cat([inputs[0], previous], dim=1)
+    graph = nir_exchange.export_to_nir(step, example, tmp_path / "step.nir", dt=dt)
+    (key,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.LIF)]
+    restored = nir_exchange.import_from_nir(tmp_path / "step.nir", dt=dt).eval()
+
+    # Independently import the same topology with the feedback edge inside NIR.
+    recurrent = nir.NIRGraph(
+        nodes={
+            "input": nir.Input(np.array([inputs.shape[-1]])),
+            "project": nir.Linear(projection.numpy()),
+            "population": nir.LIF(
+                tau=np.full(size, 2 * dt),
+                r=np.full(size, 2.0),
+                v_leak=np.zeros(size),
+                v_threshold=np.ones(size),
+            ),
+            "feedback": nir.Linear(feedback.numpy()),
+            "output": nir.Output(np.array([size])),
+        },
+        edges=[
+            ("input", "project"),
+            ("project", "population"),
+            ("population", "feedback"),
+            ("feedback", "population"),
+            ("population", "output"),
+        ],
+    )
+    nir.write(tmp_path / "recurrent.nir", recurrent)
+    cyclic = nir_exchange.import_from_nir(tmp_path / "recurrent.nir", dt=dt).eval()
+    replay = previous
+    state = cyclic_state = None
+    spikes = []
+    for x in inputs:
+        previous = step(torch.cat([x, previous], dim=1))
+        replay, state = restored(torch.cat([x, replay], dim=1), state)
+        output, cyclic_state = cyclic(x, cyclic_state)
+        for y, v in ((replay, state[key][0]), (output, cyclic_state["population"][0])):
+            torch.testing.assert_close(y, previous, rtol=0, atol=0)
+            torch.testing.assert_close(v, lif.v, rtol=0, atol=0)
+        spikes.append(previous)
+    return torch.stack(spikes).squeeze(1)
+
+
+def test_activen_mnist_paired_populations(tmp_path: Path):
+    # Pixels drive E, each E drives its paired I, and I inhibits all other E.
+    projection = torch.zeros(800, 784)
+    projection[:400] = 1 / 32
+    projection[:400, :400].fill_diagonal_(1.125)
+    projection[399, 783] = 1.25
+    feedback = torch.zeros(800, 800)
+    feedback[400:, :400].fill_diagonal_(1.0)
+    feedback[:400, 400:].fill_(-0.5).fill_diagonal_(0.0)
+    x = torch.zeros(8, 1, 784)
+    x[0, 0, 0] = 1
+    x[2, 0, :2] = 1  # I0 suppresses E1 but spares E0.
+    x[6, 0, 783] = 1
+
+    spikes = _check_recurrent_population(tmp_path, x, projection, feedback, dt=0.0005)
+    assert spikes.nonzero().tolist() == [
+        [0, 0],
+        [1, 400],
+        [2, 0],
+        [3, 400],
+        [6, 399],
+        [7, 799],
+    ]
+
+
+@torch.no_grad()
+def test_activen_brunel_subthreshold_transition(tmp_path: Path):
+    # Brunel's 0.1 ms free step in datagen/brunel.py. Columns are voltage,
+    # E current and drive, I current and drive, then two incoming impulses.
+    p11, p21, p33 = 0.73571599, 0.0735716, 0.99004984
+    p31, p32 = 1.62854485e-5, 3.42639716e-4
+    transition = layer.Linear(7, 5, bias=False)
+    transition.weight.copy_(
+        torch.tensor(
+            [
+                [p33, p32, p31, p32, p31, 0, 0],
+                [0, p11, p21, 0, 0, 0, 0],
+                [0, 0, p11, 0, 0, 1, 0],
+                [0, 0, 0, p11, p21, 0, 0],
+                [0, 0, 0, 0, p11, 0, 1],
+            ]
+        )
+    )
+    path = tmp_path / "alpha.nir"
+    nir_exchange.export_to_nir(transition, torch.zeros(2, 7), path, dt=1e-4)
+    restored = nir_exchange.import_from_nir(path, dt=1e-4)
+
+    # Opposite impulses isolate the two alpha currents without reaching threshold.
+    state = torch.zeros(2, 5)
+    state[:, 0] = torch.tensor([-2.0, 2.0])
+    replay = state
+    for amplitude in [380.50766, 3403.364] + [0.0] * 10:
+        incoming = torch.diag(torch.tensor([amplitude, -amplitude]))
+        state = transition(torch.cat([state, incoming], dim=1))
+        replay, _ = restored(torch.cat([replay, incoming], dim=1))
+        torch.testing.assert_close(replay, state, rtol=0, atol=0)
+    torch.testing.assert_close(replay[:, 0], torch.tensor([-0.5318434, 0.5318434]))
+
+
+@pytest.mark.parametrize(
+    "inh_degree,exc_weight", [(1, 0.375), (2, 0.25)], ids=["brunel", "morrison"]
+)
+def test_activen_fixed_indegree_feedback(
+    tmp_path: Path, inh_degree: int, exc_weight: float
+):
+    # Scale to 80 E and 20 I cells at 5% or 10% fan-in. Repeat one excitatory
+    # source per target while excluding self-connections.
+    targets = torch.arange(100)[:, None]
+    offsets = torch.tensor([1, 2, 3, 1, 4, 5, 6, 7])
+    exc = (targets + offsets[: 4 * inh_degree]) % 80
+    inh = 80 + (targets + torch.arange(1, inh_degree + 1)) % 20
+    sources = torch.cat([exc, inh], dim=1)
+    weights = torch.where(sources < 80, exc_weight, -0.5)
+    feedback = torch.zeros(100, 100).scatter_add_(1, sources, weights)
+    x = torch.zeros(12, 1, 100)
+    x[0, 0, :4] = 1
+    x[3, 0, 99] = 1
+    x[7, 0, 4:7] = 1
+    spikes = _check_recurrent_population(
+        tmp_path, x, torch.eye(100), feedback, dt=0.0001
+    )
+    assert spikes[1, 0] == spikes[1, 80] == 1
+
+    # Compute the reference from the edge list without aggregating duplicate edges.
+    v = torch.zeros(100)
+    previous = torch.zeros(100)
+    for t, drive in enumerate(x[:, 0]):
+        v = 0.5 * v + drive + (previous[sources] * weights).sum(1)
+        previous = (v >= 1).float()
+        v[previous.bool()] = 0
+        torch.testing.assert_close(spikes[t], previous, rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_activen_morrison_parallel_synapses(tmp_path: Path):
+    # Keep a separate output per synapse, including two different weights on 0 -> 1.
+    send = layer.Linear(4, 5, bias=False, step_mode="m")
+    receive = layer.Linear(5, 4, bias=False, step_mode="m")
+    source = torch.tensor([0, 0, 1, 2, 3])
+    target = torch.tensor([1, 1, 2, 3, 0])
+    weights = torch.tensor([0.25, 0.75, 0.5, 1.0, -1.5])
+    send.weight.zero_()[torch.arange(5), source] = weights
+    receive.weight.zero_()[target, torch.arange(5)] = 1
+    net = nn.Sequential(send, receive, layer.Delay(1, step_mode="m"))
+    x = torch.eye(4).reshape(4, 1, 4)
+    x = torch.cat([x, torch.zeros_like(x[:1])])
+    path = tmp_path / "parallel.nir"
+    nir_exchange.export_to_nir(net, x, path, dt=1e-4)
+    graph = nir.read(path)
+    (synapses,) = [
+        n
+        for n in graph.nodes.values()
+        if isinstance(n, nir.Linear) and n.weight.shape == (5, 4)
+    ]
+    np.testing.assert_array_equal(synapses.weight[:, 0], [0.25, 0.75, 0, 0, 0])
+    model = nir_exchange.import_from_nir(graph, dt=1e-4, step_mode="m")
+    expected = torch.zeros_like(x)
+    expected[torch.arange(1, 5), 0, [1, 2, 3, 0]] = torch.tensor([1.0, 0.5, 1.0, -1.5])
+    actual, _ = model(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(net(x), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("step_mode", ["s", "m"])
 def test_existing_nodes_round_trip(tmp_path: Path, step_mode: str):
     torch.manual_seed(0)
@@ -162,6 +405,42 @@ def test_sum_pool_round_trip(tmp_path: Path, step_mode: str):
     torch.testing.assert_close(model(x)[0], expected)
 
 
+def test_external_pool_delay_readout_gradients_across_chunks(tmp_path: Path):
+    weights = torch.arange(-12, 12, dtype=torch.float64).reshape(2, 12)
+    graph = nir.NIRGraph.from_list(
+        nir.Input(np.array([2, 4, 5])),
+        nir.SumPool2d(
+            kernel_size=np.array([2, 3]),
+            stride=np.array([2, 2]),
+            padding=np.array([0, 1]),
+        ),
+        nir.Delay(np.full((2, 2, 3), 0.5)),
+        nir.Flatten(input_type=np.array([2, 2, 3]), start_dim=0),
+        nir.Linear(weights.numpy()),
+    )
+    path = tmp_path / "external.nir"
+    nir.write(path, graph)
+    model = nir_exchange.import_from_nir(
+        path, dt=0.00025, step_mode="m", dtype=weights.dtype
+    )
+    x = (
+        torch.arange(560, dtype=weights.dtype).reshape(7, 2, 2, 4, 5) % 7 - 3
+    ).requires_grad_()
+    first, state = model(x[:1])
+    rest, _ = model(x[1:], state)
+    actual = torch.cat([first, rest])
+
+    padded = nn.functional.pad(x, (1, 1, 0, 0))
+    sums = padded.unfold(-2, 2, 2).unfold(-2, 3, 2).sum((-2, -1))
+    expected = torch.cat([torch.zeros_like(sums[:2]), sums[:-2]]).flatten(2) @ weights.T
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    grad = torch.arange(1, actual.numel() + 1, dtype=x.dtype).reshape_as(actual)
+    (dx,) = torch.autograd.grad(actual, x, grad)
+    (reference_dx,) = torch.autograd.grad(expected, x, grad)
+    torch.testing.assert_close(dx, reference_dx, rtol=0, atol=0)
+    assert dx[0].any() and not dx[-2:].any()
+
+
 def test_standalone_layer_writes_readable_graph(tmp_path: Path):
     x = torch.tensor([[[1.0]], [[2.0]], [[3.0]]])
     path = tmp_path / "single.nir"
@@ -292,10 +571,11 @@ def test_rejects_external_graph_with_multiple_outputs():
         nir_exchange.import_from_nir(graph)
 
 
-def test_rectangular_conv_never_writes_incorrect_shape(tmp_path: Path):
-    conv = layer.Conv2d(2, 4, (3, 1))
+@pytest.mark.parametrize("kernel", [(3, 3), (3, 1), (1, 3), (2, 5)])
+def test_conv_never_writes_incorrect_shape(tmp_path: Path, kernel: tuple[int, int]):
+    conv = layer.Conv2d(2, 4, kernel)
     x = torch.randn(1, 2, 8, 8)
-    path = tmp_path / "rectangular.nir"
+    path = tmp_path / "conv.nir"
     node = nir.Conv2d(
         input_shape=(8, 8),
         weight=conv.weight.detach().numpy(),
@@ -305,14 +585,17 @@ def test_rectangular_conv_never_writes_incorrect_shape(tmp_path: Path):
         groups=1,
         bias=conv.bias.detach().numpy(),
     )
-    expected = conv(x).shape[1:]
-    if not np.array_equal(node.output_type["output"], expected):
+    expected = conv(x)
+    if not np.array_equal(node.output_type["output"], expected.shape[1:]):
+        path.write_bytes(b"previous export")
         with pytest.raises(ValueError, match="nir.Conv2d.*shape"):
             nir_exchange.export_to_nir(nn.Sequential(conv), x, path)
-        assert not path.exists()
+        assert path.read_bytes() == b"previous export"
     else:
         nir_exchange.export_to_nir(nn.Sequential(conv), x, path)
-        np.testing.assert_array_equal(nir.read(path).output_type["output"], expected)
+        graph = nir.read(path)
+        np.testing.assert_array_equal(graph.output_type["output"], expected.shape[1:])
+        torch.testing.assert_close(nir_exchange.import_from_nir(graph)(x)[0], expected)
 
 
 def test_integer_if_parameters_import_as_floats():
