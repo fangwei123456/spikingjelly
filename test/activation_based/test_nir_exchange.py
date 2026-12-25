@@ -799,24 +799,32 @@ def test_export_preserves_memories(step_mode: str):
     torch.testing.assert_close(history[-1], voltage)
 
 
-@pytest.mark.parametrize("nested", [False, True])
-def test_export_restores_memories_when_tracing_fails(nested: bool):
+@pytest.mark.parametrize(
+    "nested,fuse_bn", [(False, False), (True, False), (True, True)]
+)
+def test_export_restores_memories_when_tracing_fails(nested: bool, fuse_bn: bool):
     class FailingNet(base.MemoryModule):
         def __init__(self):
             super().__init__()
             self.register_memory("trace_count", torch.tensor(0))
+            self.node = neuron.IFNode(store_v_seq=True)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             self.trace_count.add_(1)
+            self.node.reset()
             _ = x + self.trace_count  # Capture a tensor constant before failing.
             raise RuntimeError("trace failed")
 
     net = FailingNet()
+    net.node(torch.full((1, 2), 0.5))
+    history = net.node.v_seq
     held = net.trace_count
     model = nn.Sequential(nn.ReLU(), net) if nested else net
+    model.eval()
     before = set(vars(model))
     with pytest.raises(RuntimeError, match="trace failed"):
-        nir_exchange.export_to_nir(model, torch.rand(1, 2))
+        nir_exchange.export_to_nir(model, torch.rand(1, 2), fuse_bn=fuse_bn)
+    assert net.node.v_seq is history
     assert set(vars(model)) == before
     assert net.trace_count is held
     assert torch.equal(held, torch.tensor(0))
@@ -1245,6 +1253,22 @@ def test_rejects_invalid_lif_time_constants(tau: float, r: float, match: str):
     )
     with pytest.raises(ValueError, match=match):
         nir_exchange.import_from_nir(graph)
+
+
+@pytest.mark.parametrize(
+    "module,dt",
+    [
+        (neuron.CUBALIFNode(), 1e308),
+        (neuron.LIFNode(tau=2.0), 1e308),
+        (neuron.IFNode(), 1e-310),
+        (layer.Delay(1), 1e308),
+    ],
+)
+def test_export_rejects_timing_overflow(tmp_path: Path, module: nn.Module, dt: float):
+    path = tmp_path / "invalid.nir"
+    with pytest.raises(ValueError, match="finite"):
+        nir_exchange.export_to_nir(module, torch.ones(1, 2), path, dt=dt)
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("w", [-1000.0, 1000.0, float("nan")])

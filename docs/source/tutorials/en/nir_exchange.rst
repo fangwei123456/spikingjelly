@@ -134,6 +134,10 @@ An NIR graph contains nodes (``nodes``) and edges (``edges``). Nodes correspond 
 
 .. warning::
 
+    Tracing and shape inference temporarily replace the source model's state, including
+    delay queues. Pause inference and training on that instance or export a separate
+    instance. Restoring the original state can discard concurrent updates.
+
     NIR cannot distinguish SpikingJelly's soft reset from hard reset, so neurons with ``v_reset=None`` are rejected.
     Grouped convolutions are unsupported. When NIR infers a different Conv2d output shape from PyTorch,
     export stops before writing the file. For rectangular kernels, use a version with

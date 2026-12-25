@@ -42,6 +42,12 @@ def _feature_values(shape: torch.Size, value: float) -> Union[np.ndarray, np.flo
     return np.full(shape, value) if shape else np.float64(value)
 
 
+def _timing_values(shape: torch.Size, value: float) -> Union[np.ndarray, np.float64]:
+    if not np.isfinite(value):
+        raise ValueError("NIR timing parameters derived from dt must be finite.")
+    return _feature_values(shape, value)
+
+
 def _is_passthrough(module: nn.Module) -> bool:
     return type(module) is nn.Identity or (
         type(module) in (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d)
@@ -172,18 +178,8 @@ class _ModuleMapper:
                 raise NotImplementedError(
                     "NIR exchange requires a single tensor input."
                 )
-            # Voltage traces are monitoring data outside the registered memories.
-            traces = [
-                (m, m.v_seq)
-                for m in gm.modules()
-                if isinstance(m, neuron.BaseNode) and m.store_v_seq
-            ]
-            try:
-                with torch.no_grad():
-                    output = ShapeProp(gm).propagate(example_input)
-            finally:
-                for module, trace in traces:
-                    module.v_seq = trace
+            with torch.no_grad():
+                output = ShapeProp(gm).propagate(example_input)
         if not isinstance(output, torch.Tensor):
             raise NotImplementedError("NIR exchange requires a single tensor output.")
 
@@ -388,7 +384,7 @@ class _ModuleMapper:
 
     def map_delay(self, module: layer.Delay) -> nir.Delay:
         delay_ms = module.delay_steps * (self.dt * 1000.0)
-        return nir.Delay(delay=_feature_values(self._feature_shape(module), delay_ms))
+        return nir.Delay(delay=_timing_values(self._feature_shape(module), delay_ms))
 
     @staticmethod
     def _hard_reset(module: neuron.BaseNode) -> float:
@@ -401,7 +397,7 @@ class _ModuleMapper:
         v_reset = self._hard_reset(module)
 
         return nir.IF(
-            r=_feature_values(shape, 1.0 / self.dt),
+            r=_timing_values(shape, 1.0 / self.dt),
             v_threshold=_feature_values(shape, module.v_threshold),
             v_reset=_feature_values(shape, v_reset),
         )
@@ -422,8 +418,8 @@ class _ModuleMapper:
         shape = self._feature_shape(module)
 
         return nir.LIF(
-            tau=_feature_values(shape, tau * self.dt),
-            r=_feature_values(shape, 1.0 if module.decay_input else tau),
+            tau=_timing_values(shape, tau * self.dt),
+            r=_timing_values(shape, 1.0 if module.decay_input else tau),
             v_leak=_feature_values(shape, v_reset),
             v_threshold=_feature_values(shape, module.v_threshold),
             v_reset=_feature_values(shape, v_reset),
@@ -440,13 +436,13 @@ class _ModuleMapper:
         tau_syn = self.dt / (1.0 - module.c_decay)
         tau_mem = self.dt / (1.0 - module.v_decay)
         return nir.CubaLIF(
-            tau_syn=_feature_values(shape, tau_syn),
-            tau_mem=_feature_values(shape, tau_mem),
-            r=_feature_values(shape, tau_mem / self.dt),
+            tau_syn=_timing_values(shape, tau_syn),
+            tau_mem=_timing_values(shape, tau_mem),
+            r=_timing_values(shape, tau_mem / self.dt),
             v_leak=_feature_values(shape, 0.0),
             v_threshold=_feature_values(shape, module.v_threshold),
             v_reset=_feature_values(shape, v_reset),
-            w_in=_feature_values(shape, tau_syn / self.dt),
+            w_in=_timing_values(shape, tau_syn / self.dt),
         )
 
 
@@ -475,6 +471,7 @@ def export_to_nir(
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
     导出成功或失败后均恢复原有记忆对象和神经元的 ``v_seq``，并清理形状推导时 FX 新增的张量常量。
+    追踪和形状推导会临时替换模型的记忆。导出期间请暂停对同一实例的推理与训练，或使用独立实例。
     导出结果保存权重副本和连接，不包含运行中的膜电位或延迟队列。
     ``VoltageScaler`` 和 ``ChannelVoltageScaler`` 按示例特征形状导出为
     ``nir.Scale``，通道缩放不能依赖批量轴。
@@ -508,7 +505,7 @@ def export_to_nir(
         写入文件时单个节点也会包装为带输入和输出的图。
     :rtype: nir.NIRNode
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
-    :raises ValueError: ``dt`` 非有限或非正、NIR 推导的卷积输出形状与实际不符、
+    :raises ValueError: ``dt`` 非有限或非正、换算后的时间参数非有限、NIR 推导的卷积输出形状与实际不符、
         PLIF 的 ``sigmoid(w)`` 不在开区间 (0, 1) 内、CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
         ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
     :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
@@ -536,6 +533,8 @@ def export_to_nir(
     On success or failure, export restores the original memory objects and neuron
     ``v_seq`` traces and removes FX tensor constants from shape inference. The graph
     stores copies of weights and connections, excluding live voltages and delay queues.
+    Tracing and shape inference temporarily replace the model's memories. Pause
+    inference and training on the same instance during export or use a separate instance.
     ``VoltageScaler`` and ``ChannelVoltageScaler`` export as ``nir.Scale`` for the
     example feature shape. Channel scaling cannot depend on the batch axis.
     ``Identity`` and evaluation-mode ``Dropout`` add no computational nodes.
@@ -574,7 +573,8 @@ def export_to_nir(
     :rtype: nir.NIRNode
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
-    :raises ValueError: If ``dt`` is non-finite or non-positive, NIR infers an
+    :raises ValueError: If ``dt`` is non-finite or non-positive, a derived timing
+        parameter is non-finite, NIR infers an
         incorrect convolution output shape, PLIF ``sigmoid(w)`` is outside the
         open interval (0, 1), CUBALIF decay parameters cannot
         be represented, or ``fuse_bn=True`` while ``net`` is still in training
@@ -597,14 +597,19 @@ def export_to_nir(
     mapper = _ModuleMapper(dt)
     module_map = mapper.map_dict
     tracer = _ExportTracer(tuple(module_map), fuse_bn)
-    # Tracing a leaf as the FX root would inline its implementation.
-    if fuse_bn and (
-        not tracer.is_library_root(net)
-        or (type(net) is layer.StepModeContainer and net.step_mode == "s")
-    ):
-        net = fuse_conv_bn_eval_modules(net)
+    # Voltage traces are outside registered memories and either FX pass can change them.
+    traces = [(m, m.v_seq) for m in net.modules() if isinstance(m, neuron.BaseNode)]
+    try:
+        if fuse_bn and (
+            not tracer.is_library_root(net)
+            or (type(net) is layer.StepModeContainer and net.step_mode == "s")
+        ):
+            net = fuse_conv_bn_eval_modules(net)
+        gm = mapper.trace_with_shapes(net, example_input, tracer)
+    finally:
+        for module, trace in traces:
+            module.v_seq = trace
 
-    gm = mapper.trace_with_shapes(net, example_input, tracer)
     if type(net) in module_map:
         graph = module_map[type(net)](net)
     elif len(gm.graph.nodes) == 2:

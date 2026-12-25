@@ -135,8 +135,10 @@ optimization through model builders.
   state a caller already holds. Pass `None` to restart. Neuron time constants
   and `dt` use seconds. NIR delays use milliseconds and must represent a uniform
   non-negative whole number of steps. Pooling windows and elementwise scale
-  factors use the example feature shape. Shape inference restores neuron voltage
-  traces. The source, NIR graph and imported module own independent weights.
+  factors use the example feature shape. Export validates derived timing values
+  and restores neuron voltage traces across FX tracing and shape inference.
+  Temporary memory bindings require exclusive use of the model during export.
+  The source, NIR graph and imported module own independent weights.
   Repeated calls to one stateful layer cannot be split into independent nodes.
   Each graph has one input and one output with a single incoming edge.
   NIRTorch already delays feedback, so explicit delays can appear only outside cycles.
