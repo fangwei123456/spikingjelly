@@ -1,5 +1,6 @@
 import copy
 import importlib.util
+import math
 
 import pytest
 import torch
@@ -238,6 +239,46 @@ def test_online_training_matches_manual_updates(online, node_type):
                 assert actual.v.grad_fn is None
         reset_net(net)
         reset_net(reference)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
+@pytest.mark.parametrize("online", [False, True])
+@pytest.mark.parametrize("node_type", [SLTTLIFNode, OTTTLIFNode])
+def test_online_linear_updates_match_two_step_derivation(dtype, online, node_type):
+    projection = nn.Linear(2, 1, dtype=dtype)
+    with torch.no_grad():
+        projection.weight.copy_(torch.tensor([[1.0, 0.0]]))
+        projection.bias.zero_()
+    # Matching time constants make the hidden projection a migration baseline.
+    net = OTTTSequential(
+        node_type(tau=2.0, decay_input=False, v_reset=None),
+        projection,
+        node_type(tau=2.0, decay_input=False, v_reset=None),
+    )
+    optimizer = torch.optim.SGD(net.parameters(), lr=1.0)
+    x = torch.zeros(2, 2, 2, dtype=dtype)
+    x[:, 0] = torch.eye(2)
+    x.requires_grad_()
+    errors = torch.tensor([[[-1.0], [2.0]], [[0.0], [-1.0]]], dtype=dtype)
+    loss, spikes = ottt_online_training(
+        net, optimizer, x, errors, lambda y, error: (y * error).sum(), online
+    )
+
+    # Step one contributes (-1, 0) to dW and -1 to db. An immediate update
+    # puts both samples exactly at threshold on step two, despite zero input.
+    slope_at_zero = 4 * math.exp(4) / (1 + math.exp(4)) ** 2
+    delta = errors[:, 1] * (1.0 if online else slope_at_zero)
+    expected_weight = x.new_tensor([[2.0, 0.0]])
+    if node_type is OTTTLIFNode:
+        expected_weight -= 0.5 * delta.T
+    torch.testing.assert_close(projection.weight, expected_weight)
+    torch.testing.assert_close(projection.bias, 1.0 - delta.sum(dim=0))
+    torch.testing.assert_close(spikes[:, 0], x.new_tensor([[1.0], [0.0]]))
+    torch.testing.assert_close(spikes[:, 1], torch.full_like(delta, float(online)))
+    assert loss.item() == (-1.0 + float(online))
+    torch.testing.assert_close(x.grad[:, 0], x.new_tensor([[-1.0, 0.0], [0.0, 0.0]]))
+    step_two_weight = x.new_tensor([[2.0 if online else 1.0, 0.0]])
+    torch.testing.assert_close(x.grad[:, 1], slope_at_zero * (delta @ step_two_weight))
 
 
 @pytest.mark.parametrize("use_subclass", [False, True])
