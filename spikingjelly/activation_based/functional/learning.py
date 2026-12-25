@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from contextlib import nullcontext
+from itertools import product
 
 import torch
 
@@ -376,6 +378,80 @@ def mstdpet_linear_step(
     return eligibility, (trace_pre, trace_post)
 
 
+def _conv_correlation(x, y, weight_shape, stride):
+    kernel_size = weight_shape[2:]
+    dtype = torch.promote_types(x.dtype, y.dtype)
+    if not y.numel():
+        # Keep both operands in the graph even when there are no output sites.
+        return (x[:0].sum() + y.sum()).expand(weight_shape)
+    # Long CPU reductions and TF32 rounding can erase small differences.
+    use_double = x.device.type == "cpu" or (
+        x.is_cuda and torch.backends.cuda.matmul.allow_tf32
+    )
+    acc_dtype = torch.promote_types(
+        dtype, torch.float64 if use_double else torch.float32
+    )
+    y = y.movedim(1, 0).to(acc_dtype).flatten(1)
+    if kernel_size.numel() == 1:
+        sites = tuple(slice(None, None, s) for s in stride)
+        x = x[..., *sites].movedim(1, 0).to(acc_dtype).flatten(1)
+        return (y @ x.T).view(weight_shape)
+    x = x.movedim(1, -1).to(acc_dtype, memory_format=torch.contiguous_format)
+    for dim, (kernel, step) in enumerate(zip(kernel_size, stride), 1):
+        x = x.unfold(dim, kernel, step)
+
+    def contract(row):
+        # [C_out, N * sites] @ [N * sites, C_in * kernel_width]
+        columns = row.reshape(y.shape[1], -1)
+        return (y @ columns).reshape(*weight_shape[:2], kernel_size[-1])
+
+    if len(stride) == 1:
+        return contract(x)
+    # Avoid materializing the full 2D window matrix.
+    return torch.stack([contract(row) for row in x.unbind(-2)], 2)
+
+
+def _stdp_conv_step(
+    in_spike, out_spike, trace, weight, stride, tau_pre, tau_post, f_pre, f_post, ndim
+):
+    _check_time_constants(tau_pre=tau_pre, tau_post=tau_post)
+    _check_inputs(in_spike, out_spike, trace, weight, ndim)
+    if len(stride) != ndim - 2:
+        raise ValueError("Stride must have one value per spatial dimension.")
+    if any(value <= 0 for value in stride):
+        raise ValueError("Stride must be positive.")
+    expected = tuple(
+        (size - kernel) // step + 1
+        for size, kernel, step in zip(in_spike.shape[2:], weight.shape[2:], stride)
+    )
+    if out_spike.shape[2:] != expected:
+        raise ValueError("Output spatial shape does not match the kernel and stride.")
+    trace_pre, trace_post = trace
+    trace_pre = trace_pre - trace_pre / tau_pre + in_spike
+    trace_post = trace_post - trace_post / tau_post + out_spike
+    if not weight.shape[2:].numel():
+        return torch.zeros_like(weight), (trace_pre, trace_post)
+    device_type = in_spike.device.type
+    with (
+        torch.autocast(device_type, enabled=False)
+        if device_type != "meta" and torch.is_autocast_enabled(device_type)
+        else nullcontext()
+    ):
+        ltd = _conv_correlation(in_spike, trace_post, weight.shape, stride)
+        ltp = _conv_correlation(trace_pre, out_spike, weight.shape, stride)
+
+    # Modulators may depend on statistics of each [C_out, C_in] slice.
+    updates = []
+    for position in product(*(range(size) for size in weight.shape[2:])):
+        w = weight[..., *position]
+        updates.append(
+            -(f_pre(w) * ltd[..., *position]) + f_post(w) * ltp[..., *position]
+        )
+    dw = updates[0] if len(updates) == 1 else torch.stack(updates, 2)
+    # Rounding the correlations separately can erase or overflow a finite update.
+    return dw.view_as(weight).to(weight.dtype), (trace_pre, trace_post)
+
+
 def stdp_conv2d_step(
     in_spike: torch.Tensor,
     out_spike: torch.Tensor,
@@ -420,15 +496,17 @@ def stdp_conv2d_step(
     :type tau_pre: float
     :param tau_post: post-synaptic trace 时间常数
     :type tau_post: float
-    :param f_pre: 作用于 pre 分支权重的调制函数
+    :param f_pre: pre 分支调制函数，逐核位置接收形状为
+        ``[C_out, C_in]`` 的权重切片，默认返回该切片。
     :type f_pre: Callable[[torch.Tensor], torch.Tensor]
-    :param f_post: 作用于 post 分支权重的调制函数
+    :param f_post: post 分支调制函数，逐核位置接收形状为
+        ``[C_out, C_in]`` 的权重切片，默认返回该切片。
     :type f_post: Callable[[torch.Tensor], torch.Tensor]
     :return: ``(delta_w, (trace_pre_next, trace_post_next))``；``delta_w`` 与
-        ``weight`` 同形状
+        ``weight`` 的形状、dtype 和 device 相同。
     :rtype: Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]
 
-    :raises ValueError: 时间常数或张量形状/device 不合法。
+    :raises ValueError: 时间常数、步长或张量形状/device 不合法。
 
     ----
 
@@ -462,53 +540,25 @@ def stdp_conv2d_step(
     :type tau_pre: float
     :param tau_post: Time constant of the post-synaptic trace
     :type tau_post: float
-    :param f_pre: Weight modulation function for the pre branch
+    :param f_pre: Modulate each ``[C_out, C_in]`` weight slice at one kernel
+        position for the pre branch. Defaults to the identity function.
     :type f_pre: Callable[[torch.Tensor], torch.Tensor]
-    :param f_post: Weight modulation function for the post branch
+    :param f_post: Modulate each ``[C_out, C_in]`` weight slice at one kernel
+        position for the post branch. Defaults to the identity function.
     :type f_post: Callable[[torch.Tensor], torch.Tensor]
     :return: ``(delta_w, (trace_pre_next, trace_post_next))``; ``delta_w`` has
-        the same shape as ``weight``
+        the same shape, dtype and device as ``weight``
     :rtype: Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]
-    :raises ValueError: Invalid time constants or tensor shapes/devices.
+    :raises ValueError: Invalid time constants, stride or tensor shapes/devices.
 
     .. note::
 
        本函数没有独立多步形式；多步执行由调用者逐步循环。
        This function has no independent multi-step form; callers iterate it.
     """
-    _check_time_constants(tau_pre=tau_pre, tau_post=tau_post, exponential=False)
-    _check_inputs(in_spike, out_spike, trace, weight, 4)
-    if any(value <= 0 for value in stride):
-        raise ValueError("Stride must be positive.")
-    expected = tuple(
-        (size - kernel) // step + 1
-        for size, kernel, step in zip(in_spike.shape[2:], weight.shape[2:], stride)
+    return _stdp_conv_step(
+        in_spike, out_spike, trace, weight, stride, tau_pre, tau_post, f_pre, f_post, 4
     )
-    if out_spike.shape[2:] != expected:
-        raise ValueError("Output spatial shape does not match the kernel and stride.")
-    trace_pre, trace_post = trace
-    trace_pre = trace_pre - trace_pre / tau_pre + in_spike
-    trace_post = trace_post - trace_post / tau_post + out_spike
-    delta_w = torch.zeros_like(weight)
-    stride_h, stride_w = stride
-    for h in range(weight.shape[2]):
-        for w in range(weight.shape[3]):
-            h_end = in_spike.shape[2] - weight.shape[2] + 1 + h
-            w_end = in_spike.shape[3] - weight.shape[3] + 1 + w
-            pre_spike = in_spike[:, :, h:h_end:stride_h, w:w_end:stride_w]
-            tr_pre = trace_pre[:, :, h:h_end:stride_h, w:w_end:stride_w]
-            weight_hw = weight[:, :, h, w]
-            delta_w_pre = -(
-                f_pre(weight_hw)
-                * (trace_post.unsqueeze(2) * pre_spike.unsqueeze(1))
-                .permute([1, 2, 0, 3, 4])
-                .sum(dim=[2, 3, 4])
-            )
-            delta_w_post = f_post(weight_hw) * (
-                tr_pre.unsqueeze(1) * out_spike.unsqueeze(2)
-            ).permute([1, 2, 0, 3, 4]).sum(dim=[2, 3, 4])
-            delta_w[:, :, h, w] += delta_w_pre + delta_w_post
-    return delta_w, (trace_pre, trace_post)
 
 
 def stdp_conv1d_step(
@@ -555,15 +605,17 @@ def stdp_conv1d_step(
     :type tau_pre: float
     :param tau_post: post-synaptic trace 时间常数
     :type tau_post: float
-    :param f_pre: 作用于 pre 分支权重的调制函数
+    :param f_pre: pre 分支调制函数，逐核位置接收形状为
+        ``[C_out, C_in]`` 的权重切片，默认返回该切片。
     :type f_pre: Callable[[torch.Tensor], torch.Tensor]
-    :param f_post: 作用于 post 分支权重的调制函数
+    :param f_post: post 分支调制函数，逐核位置接收形状为
+        ``[C_out, C_in]`` 的权重切片，默认返回该切片。
     :type f_post: Callable[[torch.Tensor], torch.Tensor]
     :return: ``(delta_w, (trace_pre_next, trace_post_next))``；``delta_w`` 与
-        ``weight`` 同形状
+        ``weight`` 的形状、dtype 和 device 相同。
     :rtype: Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]
 
-    :raises ValueError: 时间常数或张量形状/device 不合法。
+    :raises ValueError: 时间常数、步长或张量形状/device 不合法。
 
     ----
 
@@ -597,51 +649,25 @@ def stdp_conv1d_step(
     :type tau_pre: float
     :param tau_post: Time constant of the post-synaptic trace
     :type tau_post: float
-    :param f_pre: Weight modulation function for the pre branch
+    :param f_pre: Modulate each ``[C_out, C_in]`` weight slice at one kernel
+        position for the pre branch. Defaults to the identity function.
     :type f_pre: Callable[[torch.Tensor], torch.Tensor]
-    :param f_post: Weight modulation function for the post branch
+    :param f_post: Modulate each ``[C_out, C_in]`` weight slice at one kernel
+        position for the post branch. Defaults to the identity function.
     :type f_post: Callable[[torch.Tensor], torch.Tensor]
     :return: ``(delta_w, (trace_pre_next, trace_post_next))``; ``delta_w`` has
-        the same shape as ``weight``
+        the same shape, dtype and device as ``weight``
     :rtype: Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]
-    :raises ValueError: Invalid time constants or tensor shapes/devices.
+    :raises ValueError: Invalid time constants, stride or tensor shapes/devices.
 
     .. note::
 
        本函数没有独立多步形式；多步执行由调用者逐步循环。
        This function has no independent multi-step form; callers iterate it.
     """
-    _check_time_constants(tau_pre=tau_pre, tau_post=tau_post, exponential=False)
-    _check_inputs(in_spike, out_spike, trace, weight, 3)
-    if any(value <= 0 for value in stride):
-        raise ValueError("Stride must be positive.")
-    expected = tuple(
-        (size - kernel) // step + 1
-        for size, kernel, step in zip(in_spike.shape[2:], weight.shape[2:], stride)
+    return _stdp_conv_step(
+        in_spike, out_spike, trace, weight, stride, tau_pre, tau_post, f_pre, f_post, 3
     )
-    if out_spike.shape[2:] != expected:
-        raise ValueError("Output spatial shape does not match the kernel and stride.")
-    trace_pre, trace_post = trace
-    trace_pre = trace_pre - trace_pre / tau_pre + in_spike
-    trace_post = trace_post - trace_post / tau_post + out_spike
-    delta_w = torch.zeros_like(weight)
-    stride_l = stride[0]
-    for l in range(weight.shape[2]):
-        l_end = in_spike.shape[2] - weight.shape[2] + 1 + l
-        pre_spike = in_spike[:, :, l:l_end:stride_l]
-        tr_pre = trace_pre[:, :, l:l_end:stride_l]
-        weight_l = weight[:, :, l]
-        delta_w_pre = -(
-            f_pre(weight_l)
-            * (trace_post.unsqueeze(2) * pre_spike.unsqueeze(1))
-            .permute([1, 2, 0, 3])
-            .sum(dim=[2, 3])
-        )
-        delta_w_post = f_post(weight_l) * (
-            tr_pre.unsqueeze(1) * out_spike.unsqueeze(2)
-        ).permute([1, 2, 0, 3]).sum(dim=[2, 3])
-        delta_w[:, :, l] += delta_w_pre + delta_w_post
-    return delta_w, (trace_pre, trace_post)
 
 
 def mstdpet_reward_step(

@@ -57,7 +57,7 @@ class NeuromorphicDatasetConfig:
 
     神经形态数据集的配置容器。
 
-    该数据类封装了所有用户指定的选项，用于控制神经形态数据集的准备、处理和加载方式。它是**不可变的**，并且在**初始化时进行验证**。
+    该数据类封装了所有用户指定的选项，用于控制神经形态数据集的准备、处理和加载方式。这些选项在初始化时验证，之后不可更改。
 
     ----
 
@@ -194,6 +194,9 @@ class NeuromorphicDatasetBuilder(abc.ABC):
 
         该目录存储由构建器定义的预处理步骤的输出。
 
+        :return: 处理后的数据集的根目录。
+        :rtype: Path
+
         ----
 
         .. _NeuromorphicDatasetBuilder.processed_root-en:
@@ -204,7 +207,8 @@ class NeuromorphicDatasetBuilder(abc.ABC):
 
         This directory stores the output of the preprocessing step defined by
         the builder.
-        :return: 处理后的数据集的根目录
+
+        :return: Root directory of the processed dataset.
         :rtype: Path
         """
 
@@ -1064,7 +1068,7 @@ class NeuromorphicDatasetFolder(DatasetFolder):
 
         根据配置创建数据集构建器。
 
-        构建器定义了**如何将原始数据集转换为最终处理后的数据集**。根据 ``data_type`` 和相关参数选择特定的构建器。
+        构建器定义了从原始数据集到处理后数据集的转换步骤。根据 ``data_type`` 和相关参数选择特定的构建器。
 
         :return: 数据集构建器实例。
         :rtype: :class:`NeuromorphicDatasetBuilder`

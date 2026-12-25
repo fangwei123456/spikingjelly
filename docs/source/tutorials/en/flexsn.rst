@@ -201,9 +201,10 @@ registered. The lower-level ``single_step_functional_forward`` and
 Automatic execution and ``torch.compile``
 -----------------------------------------
 
-FlexSN selects its execution automatically. CPU uses the Torch implementation.
-On CUDA, supported cores use the generated Triton kernels; known unsupported
-compositions use the Torch/HOP path. The constructor has no backend argument.
+FlexSN uses Torch on CPU. Multi-step CUDA calls use generated Triton kernels
+only when Triton supports both the core and the input dtype. Unsupported input
+dtypes such as ``torch.float64`` and cores that cannot be fused use Torch/HOP.
+The constructor has no backend argument.
 
 .. code-block:: python
 

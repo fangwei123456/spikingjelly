@@ -1,8 +1,8 @@
-from spikingjelly.logger import logger
 import math
 import os
 import shutil
 import struct
+import warnings
 from pathlib import Path
 from typing import Callable, Optional, Union
 
@@ -14,6 +14,7 @@ from matplotlib import pyplot as plt
 from torchvision import transforms
 
 from .. import configure
+from ..logger import logger
 
 
 __all__ = [
@@ -40,13 +41,16 @@ __all__ = [
 np_savez = np.savez_compressed if configure.save_datasets_compressed else np.savez
 
 
-def _link_or_copy(source: Path, target: Path) -> None:
+def _link_or_copy(source: Path, target: Path) -> bool:
+    """Return ``True`` if ``target`` is a link, ``False`` if it is a copy."""
     try:
         target.symlink_to(source)
     except OSError as error:
         if getattr(error, "winerror", None) != 1314:
             raise
         shutil.copyfile(source, target)
+        return False
+    return True
 
 
 def save_as_pic(
@@ -65,6 +69,7 @@ def save_as_pic(
 
     将事件帧 ``x`` 保存为一组图片。函数会将 ``x[:, 0]`` 写入绿色通道、``x[:, 1]`` 写入蓝色通道，
     并按 ``{pic_first_name}_{t}.png`` 的格式逐帧保存。
+    保存前像素值被裁剪到 ``[0, 1]``，因此大于 1 的事件计数按最大亮度显示。
 
     :param x: 形状为 ``[T, 2, H, W]`` 的帧序列
     :type x: Union[torch.Tensor, np.ndarray]
@@ -84,7 +89,8 @@ def save_as_pic(
 
     Save event frames in ``x`` as images. The function writes ``x[:, 0]`` to the
     green channel, ``x[:, 1]`` to the blue channel, and stores each frame as
-    ``{pic_first_name}_{t}.png``.
+    ``{pic_first_name}_{t}.png``. Pixel values are clipped to ``[0, 1]`` before
+    saving, so event counts above 1 are shown at full intensity.
 
     :param x: frames with ``shape=[T, 2, H, W]``
     :type x: Union[torch.Tensor, np.ndarray]
@@ -112,6 +118,7 @@ def save_as_pic(
     img_tensor = torch.zeros([x.shape[0], 3, x.shape[2], x.shape[3]])
     img_tensor[:, 1] = x[:, 0]
     img_tensor[:, 2] = x[:, 1]
+    img_tensor.clamp_(0, 1)
 
     for t in range(img_tensor.shape[0]):
         plt.imshow(to_img(img_tensor[t]))
@@ -131,6 +138,9 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
 
     * **中文**
 
+    播放事件帧或将其保存为 gif。显示前像素值被裁剪到 ``[0, 1]``，
+    因此大于 1 的事件计数按最大亮度显示。
+
     :param x: 形状为 ``shape=[T, 2, H, W]`` 的帧
     :type x: Union[torch.Tensor, np.ndarray]
 
@@ -143,6 +153,9 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
     .. _play_frame-en:
 
     * **English**
+
+    Play event frames or save them as a gif. Pixel values are clipped to
+    ``[0, 1]``, so event counts above 1 are shown at full intensity.
 
     :param x: frames with ``shape=[T, 2, H, W]``
     :type x: Union[torch.Tensor, np.ndarray]
@@ -158,6 +171,7 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
     img_tensor = torch.zeros([x.shape[0], 3, x.shape[2], x.shape[3]])
     img_tensor[:, 1] = x[:, 0]
     img_tensor[:, 2] = x[:, 1]
+    img_tensor.clamp_(0, 1)
     if save_gif_to is None:
         while True:
             for t in range(img_tensor.shape[0]):
@@ -455,6 +469,11 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} \mathop{\arg\max}\limits_{k} \{t_{k} | t_{k} < t_{0} + \Delta T \cdot (j + 1)\} + 1, & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
+    帧宽 :math:`\Delta T` 按输入时间戳的单位向下取整，余下的事件归入最后一帧。
+    若请求多帧且帧宽为零（包括时间戳全部相同的情况），则发出
+    :class:`RuntimeWarning`，所有事件仍归入最后一帧。请检查时间单位或减少帧数。
+    只有允许将同时发生的事件分到不同帧时，才考虑按事件数分帧。
+
     如果 ``split_by`` 为 ``'number'``，则
 
     .. math::
@@ -465,17 +484,18 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} [\frac{N}{M}] \cdot (j + 1), & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
-    :param events_t: 事件时间戳；``split_by='time'`` 时必须非降序排列，允许重复
+    :param events_t: 一维事件时间戳。``split_by='time'`` 时须非空且非降序，允许重复。
     :type events_t: numpy.ndarray
 
     :param split_by: 'time' 或 'number'
     :type split_by: str
 
-    :param frames_num: 帧的数量
+    :param frames_num: 帧的数量，须为正整数。
     :type frames_num: int
 
     :return: 一个元组 ``(j_l, j_r)``
     :rtype: tuple
+    :raises IndexError: ``split_by='time'`` 且 ``events_t`` 为空。
 
     ----
 
@@ -494,6 +514,13 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} \mathop{\arg\max}\limits_{k} \{t_{k} | t_{k} < t_{0} + \Delta T \cdot (j + 1)\} + 1, & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
+    The frame width :math:`\Delta T` is rounded down in the input timestamp units.
+    The last frame receives the remaining events. If multiple frames are requested
+    and the width is zero, including when all timestamps are equal, a
+    :class:`RuntimeWarning` is issued and all events still go to the last frame.
+    Check the timestamp units or use fewer frames. Split by event count only if
+    simultaneous events may be assigned to different frames.
+
     If ``split_by`` is ``'number'``, then
 
     .. math::
@@ -504,18 +531,19 @@ def cal_fixed_frames_number_segment_index(
         j_{r} & = \begin{cases} [\frac{N}{M}] \cdot (j + 1), & j < M - 1 \\ N, & j = M - 1 \end{cases}
         \end{align*}
 
-    :param events_t: Event timestamps; when ``split_by='time'``, they must be
-        nondecreasing. Duplicate timestamps are allowed.
+    :param events_t: One-dimensional event timestamps. For ``split_by='time'``,
+        the array must be nonempty and nondecreasing. Duplicates are allowed.
     :type events_t: numpy.ndarray
 
     :param split_by: 'time' or 'number'
     :type split_by: str
 
-    :param frames_num: the number of frames
+    :param frames_num: Number of frames, a positive integer.
     :type frames_num: int
 
     :return: a tuple ``(j_l, j_r)``
     :rtype: tuple
+    :raises IndexError: If ``split_by='time'`` and ``events_t`` is empty.
     """
     j_l = np.zeros(shape=[frames_num], dtype=int)
     j_r = np.zeros(shape=[frames_num], dtype=int)
@@ -530,6 +558,14 @@ def cal_fixed_frames_number_segment_index(
 
     elif split_by == "time":
         dt = (events_t[-1] - events_t[0]) // frames_num
+        if frames_num > 1 and dt == 0:
+            warnings.warn(
+                'With split_by="time", a zero frame width (dt=0) puts all events '
+                "in the last frame. Check timestamp units or use fewer frames. "
+                'Use split_by="number" only if simultaneous events may be split.',
+                RuntimeWarning,
+                stacklevel=2,
+            )
         for i in range(frames_num):
             t_l = dt * i + events_t[0]
             j_l[i] = np.searchsorted(events_t, t_l, side="left")
@@ -726,7 +762,7 @@ def integrate_events_by_fixed_duration(
     :param events: 一个字典，其键为 ``['t', 'x', 'y', 'p']``，值为 ``numpy.ndarray``
     :type events: dict
 
-    :param duration: 每帧的时间时长
+    :param duration: 每帧的时长，必须为正，单位与事件时间戳相同
     :type duration: int
 
     :param H: 帧的高度
@@ -735,8 +771,10 @@ def integrate_events_by_fixed_duration(
     :param W: 帧的宽度
     :type W: int
 
-    :return: 帧
+    :return: 帧，形状为 ``[T, 2, H, W]``。``T`` 至少为 1：若所有事件的时间戳相同，
+        则全部事件积分到同一帧中。
     :rtype: np.ndarray
+    :raises ValueError: 若 ``duration <= 0``。
 
     ----
 
@@ -749,7 +787,7 @@ def integrate_events_by_fixed_duration(
     :param events: a dict whose keys are ``['t', 'x', 'y', 'p']`` and values are ``numpy.ndarray``
     :type events: dict
 
-    :param duration: the time duration of each frame
+    :param duration: Positive frame duration in the same units as event timestamps.
     :type duration: int
 
     :param H: the height of frame
@@ -758,9 +796,14 @@ def integrate_events_by_fixed_duration(
     :param W: the width of frame
     :type W: int
 
-    :return: frames
+    :return: frames with shape ``[T, 2, H, W]``. ``T`` is at least 1: if all
+        events share one timestamp, they are integrated into a single frame.
     :rtype: np.ndarray
+    :raises ValueError: If ``duration <= 0``.
     """
+    if duration <= 0:
+        raise ValueError("duration must be positive")
+
     x = events["x"]
     y = events["y"]
     t = events["t"]
@@ -769,7 +812,8 @@ def integrate_events_by_fixed_duration(
 
     t = t - t.min()
 
-    frames_num = math.ceil(t[-1] / duration)
+    # equal timestamps span no time, but the events still need one frame
+    frames_num = max(1, math.ceil(t[-1] / duration))
     frames = np.zeros([frames_num, 2, H, W])
     frame_index = t // duration
     left = 0
@@ -812,7 +856,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
     :param output_dir: 保存帧的输出目录
     :type output_dir: str
 
-    :param duration: 每帧的时间时长
+    :param duration: 每帧的时长，必须为正，单位与事件时间戳相同
     :type duration: int
 
     :param H: 帧的高度
@@ -827,6 +871,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
 
     :return: 帧的数量
     :rtype: int
+    :raises ValueError: 若 ``duration <= 0``。
 
     ----
 
@@ -845,7 +890,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
     :param output_dir: output directory for saving the frames
     :type output_dir: str
 
-    :param duration: the time duration of each frame
+    :param duration: Positive frame duration in the same units as event timestamps.
     :type duration: int
 
     :param H: the height of frame
@@ -860,6 +905,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
 
     :return: number of frames saved
     :rtype: int
+    :raises ValueError: If ``duration <= 0``.
     """
     frames = integrate_events_by_fixed_duration(loader(events_np_file), duration, H, W)
     fname, _ = os.path.splitext(os.path.basename(events_np_file))
@@ -1189,7 +1235,8 @@ def create_sub_dataset(
     :param ratio: 子数据集从原始数据集中复制的样本比例
     :type ratio: float
 
-    :param use_soft_link: 若为 ``True``，则使用软链接；否则直接复制文件
+    :param use_soft_link: 若为 ``True``，则使用软链接；否则直接复制文件。在没有符号链接权限的
+        Windows 上，``True`` 会退化为复制文件：副本占用额外磁盘空间，且不会随源文件更新
     :type use_soft_link: bool
 
     :param randomly: 若为 ``True``，则随机选择复制的文件。随机性由 ``numpy.random.seed`` 控制
@@ -1215,7 +1262,9 @@ def create_sub_dataset(
     :type ratio: float
 
     :param use_soft_link: if ``True``, the sub dataset will use soft links;
-        otherwise, it will copy files
+        otherwise, it will copy files. On Windows without the symlink privilege,
+        ``True`` falls back to copies, which use extra disk space and do not
+        follow later changes to the source files
     :type use_soft_link: bool
 
     :param randomly: if ``True``, the files copied from the origin dataset will
@@ -1240,20 +1289,20 @@ def create_sub_dataset(
                 )
             if randomly:
                 np.random.shuffle(e_files)
+            linked = 0
             for i, e_file in enumerate(e_files):
                 if i >= samples_number:
                     break
                 source_file = os.path.join(e_root, e_file)
                 target_file = os.path.join(output_dir, os.path.basename(source_file))
                 if use_soft_link:
-                    os.symlink(source_file, target_file)
+                    linked += _link_or_copy(Path(source_file), Path(target_file))
                 else:
                     shutil.copyfile(source_file, target_file)
-            operation = "linked" if use_soft_link else "copied"
             logger.debug(
-                "[{}] files in [{}] were {} to [{}].",
-                samples_number,
+                "[{}] files in [{}] were linked and [{}] copied to [{}].",
+                linked,
                 e_root,
-                operation,
+                samples_number - linked,
                 output_dir,
             )

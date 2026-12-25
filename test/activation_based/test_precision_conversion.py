@@ -625,7 +625,7 @@ def test_convert_model_for_precision_replaces_spikformer_projections_fp8_te(
         converted.patch_embed.stages[0].conv_bn.block[1], torch.nn.BatchNorm2d
     )
     assert isinstance(converted.patch_embed.stages[0].neuron, neuron.LIFNode)
-    assert converted(x).shape == (2, 2, 7)
+    assert converted(x).shape == (2, 7)
     assert report.converted_modules == [
         "blocks.0.attn.qkv_conv_bn.0",
         "blocks.0.attn.proj_conv_bn.0",

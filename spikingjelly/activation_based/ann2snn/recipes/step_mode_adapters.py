@@ -10,6 +10,7 @@ import torch.nn as nn
 from torch import fx
 
 from spikingjelly.activation_based import base, functional, layer
+from spikingjelly.activation_based.ann2snn.operators import TDMultiheadAttention
 
 
 _STEP_MODULE_TYPES: Tuple[Tuple[Type[nn.Module], Type[nn.Module]], ...] = (
@@ -322,9 +323,21 @@ def _contains_fx_node(value: Any) -> bool:
     return False
 
 
+def _returns_attention_tuple(node: fx.Node) -> bool:
+    # Attention modules return ``(output, weights)``. Indexing that tuple with
+    # ``[0]`` leaves no unused ``[1]`` getitem in the graph, so the module type
+    # is the only reliable signal.
+    owner = node.graph.owning_module
+    if node.op != "call_module" or owner is None or not isinstance(node.target, str):
+        return False
+    module = owner.get_submodule(node.target)
+    return isinstance(module, (nn.MultiheadAttention, TDMultiheadAttention))
+
+
 def _is_non_tensor_getitem_input(node: Any) -> bool:
     return isinstance(node, fx.Node) and (
-        (
+        _returns_attention_tuple(node)
+        or (
             node.op == "call_function"
             and node.target is builtins.getattr
             and len(node.args) == 2

@@ -1002,7 +1002,7 @@ class Qwen2SNNModel(nn.Module):
         :param position_ids: 可选 ``[B,S]`` RoPE 位置；省略时从 attention mask
             计算，以正确处理左 padding 和 cache continuation。
         :type position_ids: Optional[torch.Tensor]
-        :param encoding_mode: ``"signed_if"``（默认）、``"qcfs_sg"`` 或
+        :param encoding_mode: ``"signed_if"`` （默认）、``"qcfs_sg"`` 或
             ``"exact_td"``。
         :type encoding_mode: Optional[str]
         :param past_key_values: 此模型上次返回的私有 cache 对象。

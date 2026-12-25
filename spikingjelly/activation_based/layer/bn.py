@@ -722,6 +722,11 @@ class _BatchNormThroughTimeBase(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[Tensor, ...], tuple[object, ...]]:
         t = states[0] + 1
+        if t >= self.T:
+            raise ValueError(
+                f"{type(self).__name__} has T={self.T} time-steps; call reset() "
+                "before processing another sequence."
+            )
         bn = self.bn_list[t]
         return (bn(inputs[0]),), (t,)
 
@@ -759,7 +764,8 @@ class BatchNormThroughTime1d(_BatchNormThroughTimeBase):
             每次调用 ``single_step_forward()`` (包括通过 ``multi_step_forward()``
             间接调用的情况)， ``t`` 将加1。 ``t`` 将被用来索引对应时间步的BN。
 
-            因此，记得在完成 ``T`` 个时间步的计算后，调用 ``reset()`` 来重制 ``t`` 。
+            因此，记得在完成 ``T`` 个时间步的计算后，调用 ``reset()`` 来重制 ``t`` ，
+            否则下一个时间步会引发 ``ValueError`` 。
 
         :param T: 总时间步数
         :type T: int
@@ -790,7 +796,8 @@ class BatchNormThroughTime1d(_BatchNormThroughTimeBase):
             corresponding to the current time step.
 
             Therefore, remember to call ``reset()`` method after completing ``T`` time
-            steps so as to reset ``t`` .
+            steps so as to reset ``t``; otherwise the next time step raises
+            ``ValueError``.
 
         :param T: the number of time-steps
         :type T: int
@@ -838,7 +845,8 @@ class BatchNormThroughTime2d(_BatchNormThroughTimeBase):
             每次调用 ``single_step_forward()`` (包括通过 ``multi_step_forward()``
             间接调用的情况)， ``t`` 将加1。 ``t`` 将被用来索引对应时间步的BN。
 
-            因此，记得在完成 ``T`` 个时间步的计算后，调用 ``reset()`` 来重制 ``t`` 。
+            因此，记得在完成 ``T`` 个时间步的计算后，调用 ``reset()`` 来重制 ``t`` ，
+            否则下一个时间步会引发 ``ValueError`` 。
 
         :param T: 总时间步数
         :type T: int
@@ -869,7 +877,8 @@ class BatchNormThroughTime2d(_BatchNormThroughTimeBase):
             corresponding to the current time step.
 
             Therefore, remember to call ``reset()`` method after completing ``T`` time
-            steps so as to reset ``t`` .
+            steps so as to reset ``t``; otherwise the next time step raises
+            ``ValueError``.
 
         :param T: the number of time-steps
         :type T: int
@@ -917,7 +926,8 @@ class BatchNormThroughTime3d(_BatchNormThroughTimeBase):
             每次调用 ``single_step_forward()`` (包括通过 ``multi_step_forward()``
             间接调用的情况)， ``t`` 将加1。 ``t`` 将被用来索引对应时间步的BN。
 
-            因此，记得在完成 ``T`` 个时间步的计算后，调用 ``reset()`` 来重制 ``t`` 。
+            因此，记得在完成 ``T`` 个时间步的计算后，调用 ``reset()`` 来重制 ``t`` ，
+            否则下一个时间步会引发 ``ValueError`` 。
 
         :param T: 总时间步数
         :type T: int
@@ -948,7 +958,8 @@ class BatchNormThroughTime3d(_BatchNormThroughTimeBase):
             corresponding to the current time step.
 
             Therefore, remember to call ``reset()`` method after completing ``T`` time
-            steps so as to reset ``t`` .
+            steps so as to reset ``t``; otherwise the next time step raises
+            ``ValueError``.
 
         :param T: the number of time-steps
         :type T: int

@@ -11,19 +11,19 @@ spikingjelly.activation_based.neuron package
 
    .. code:: python
 
-      from spikingjelly.activation_based.neuron import LIFNode # 推荐 ✅
-      from spikingjelly.activation_based.neuron.lif import LIFNode # 不推荐 ❌
+      from spikingjelly.activation_based.neuron import LIFNode  # 推荐
+      from spikingjelly.activation_based.neuron.lif import LIFNode  # 不推荐
 
    **API Stability Notice**
 
    We have refactored the internal implementation of the ``neuron`` module. The original ``neuron.py`` file has been reorganized into a package ( ``neuron/`` ) for better modularity and maintainability.
 
-   **This change does not affect the public API.** Users are strongly encouraged to continue accessing layers directly from the ``neuron`` namespace, rather than importing from specific internal submodules. Import paths under ``neuron`` are considered part of the stable public API, while deeper submodule paths are treated as implementation details and may change in future releases.
+   **This change does not affect the public API.** Users are strongly encouraged to continue accessing neurons directly from the ``neuron`` namespace, rather than importing from specific internal submodules. Import paths under ``neuron`` are considered part of the stable public API, while deeper submodule paths are treated as implementation details and may change in future releases.
 
    .. code:: python
 
-      from spikingjelly.activation_based.neuron import LIFNode # recommended ✅
-      from spikingjelly.activation_based.neuron.lif import LIFNode # not recommended ❌
+      from spikingjelly.activation_based.neuron import LIFNode  # recommended
+      from spikingjelly.activation_based.neuron.lif import LIFNode  # not recommended
 
 Core Neuron Modules
 ++++++++++++++++++++++++++++++++++
@@ -34,7 +34,7 @@ SpikingJelly 的 **核心神经元模块** 提供了规范神经元抽象。
 ----
 
 SpikingJelly's **core neuron modules** provide canonical and stable neuron abstractions.
-These neurons represent widely accepted models in SNN (SNN) literature and are designed to serve as
+These neurons represent widely accepted models in the SNN literature and are designed to serve as
 fundamental building blocks for both research and practical applications.
 
 .. toctree::
@@ -256,6 +256,7 @@ Neurons with Input or Output Noise
 ---------------------------------------------
 
 .. list-table::
+   :widths: 35 65
 
    * - :func:`powerlaw_psd_gaussian <spikingjelly.activation_based.neuron.noisy.powerlaw_psd_gaussian>`
      - Generate Gaussian noise with a power spectrum.

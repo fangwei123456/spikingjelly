@@ -236,6 +236,23 @@ def test_batch_norm_through_time_uses_independent_step_modules_and_resets(
     torch.testing.assert_close(module(x_seq), expected)
 
 
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_batch_norm_through_time_rejects_more_than_t_steps_without_reset(step_mode):
+    module = layer.BatchNormThroughTime1d(2, 4, step_mode=step_mode)
+    x_seq = torch.randn(2, 3, 4)
+    if step_mode == "s":
+        for x in x_seq:
+            module(x)
+    else:
+        module(x_seq)
+
+    next_step = x_seq[0] if step_mode == "s" else x_seq
+    with pytest.raises(ValueError, match="T=2"):
+        module(next_step)
+    module.reset()
+    module(next_step)
+
+
 def test_multistep_and_seq_to_ann_containers_match_their_execution_models():
     linear = nn.Linear(4, 3)
     x_seq = torch.randn(5, 2, 4)

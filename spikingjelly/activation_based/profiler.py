@@ -416,13 +416,15 @@ class HookProfiler(BaseProfiler):
         :param log_path: path to the log text file
         :type log_path: str
         """
+        # Set first: `__del__` calls `close()` even if the checks below raise.
+        self.hooks = []
         super().__init__(models)
 
         if model_names is None:
-            model_names = tuple([f"net{i}" for i in range(len(models))])
+            model_names = tuple([f"net{i}" for i in range(len(self.models))])
         if not isinstance(model_names, (tuple, list)):
             raise ValueError("model_names should be a tuple of strings")
-        if len(model_names) != len(models):
+        if len(model_names) != len(self.models):
             raise ValueError("model_names should have the same length as models")
         self.model_names = model_names
 
@@ -434,7 +436,7 @@ class HookProfiler(BaseProfiler):
             raise ValueError("search_mode should have the same length as models")
         self.search_mode = search_mode
 
-        if isinstance(instances, nn.Module):
+        if isinstance(instances, type):
             instances = (instances,)
         elif not isinstance(instances, tuple):
             instances = tuple(instances)
@@ -444,7 +446,6 @@ class HookProfiler(BaseProfiler):
         if self.log_path.exists():
             os.remove(self.log_path)
 
-        self.hooks = []
         self.module_obj = {}  # mapping from module name to the module itself
 
     def __enter__(self):
@@ -922,7 +923,7 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
             with LayerWiseFPCUDATimeProfiler((net,)) as prof:
                 net.eval()
                 with torch.no_grad():
-                    for _ in range(10):
+                    for _ in range(20):
                         x = torch.randn(32, 10)
                         _ = net(x)
             results = prof.export()
@@ -981,7 +982,7 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
         :param output: 是否写入分析结果文件并记录摘要日志
         :type output: bool
 
-        :return: 时间统计结果
+        :return: 时间统计结果。预热后没有剩余计时的模块不会被导出
         :rtype: list
 
         ----
@@ -995,12 +996,16 @@ class LayerWiseFPCUDATimeProfiler(HookProfiler):
         :param output: whether to write the report file and emit a summary log
         :type output: bool
 
-        :return: time statistics
+        :return: time statistics. Modules without a timed call left after warmup
+            are not exported
         :rtype: list
         """
         table = []
         for name in self.result.keys():
             forward_time = self.result[name][self.warmup :]
+            # No timed call left after warmup: do not export the module.
+            if not forward_time:
+                continue
             avg_t = sum(forward_time) / len(forward_time)
             table.append((name, avg_t))
 
@@ -1121,7 +1126,7 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
         .. code-block:: python
 
             with LayerWiseBPCUDATimeProfiler((net,)) as prof:
-                for _ in range(10):
+                for _ in range(20):
                     x = torch.randn(32, 10, requires_grad=True)
                     y = net(x)
                     loss = y.sum()
@@ -1181,7 +1186,7 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
         :param output: 是否写入分析结果文件并记录摘要日志
         :type output: bool
 
-        :return: 时间统计结果
+        :return: 时间统计结果。预热后没有剩余计时的模块不会被导出
         :rtype: list
 
         ----
@@ -1195,12 +1200,16 @@ class LayerWiseBPCUDATimeProfiler(HookProfiler):
         :param output: whether to write the report file and emit a summary log
         :type output: bool
 
-        :return: time statistics
+        :return: time statistics. Modules without a timed call left after warmup
+            are not exported
         :rtype: list
         """
         table = []
         for name in self.result.keys():
             bp_times = self.result[name][self.warmup :]
+            # No timed call left after warmup: do not export the module.
+            if not bp_times:
+                continue
             avg_t = sum(bp_times) / len(bp_times)
             table.append((name, avg_t))
 

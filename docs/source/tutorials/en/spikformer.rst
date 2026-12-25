@@ -111,11 +111,15 @@ For a complete model with patch splitting, token-last Transformer blocks, and a 
     functional.set_step_mode(net, 'm')
     x_seq = torch.rand([4, 2, 3, 32, 32])
     with torch.no_grad():
-        y_seq = net(x_seq)
-    print(f'y_seq.shape={y_seq.shape}')
+        logits = net(x_seq)
+    print(logits.shape)
     functional.reset_net(net)
 
-The output is ``y_seq.shape=torch.Size([4, 2, 10])``: one class-score vector per time step and image. Average over time with ``y_seq.mean(0)`` for classification. Reset the neuron state before processing another independent batch.
+The example prints ``torch.Size([2, 10])``. Spikformer averages the classifier's
+logits over the four time steps, leaving one vector per image. Pass these logits
+directly to cross-entropy. Remove any trailing ``.mean(0)`` from older code,
+as it would now average across images. Reset the neuron state between independent
+batches.
 
 ``spikformer_ti`` is the tiny configuration. ``spikformer_s`` and
 ``spikformer_cifar10`` provide the small ImageNet and CIFAR-10 configurations

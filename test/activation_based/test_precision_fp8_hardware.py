@@ -398,23 +398,33 @@ def test_tiny_spikformer_fp8_trains_and_runs_inference(fp8_fallback_dtype):
     reference_x = x.detach().clone().requires_grad_()
     target = torch.randint(0, 16, (16,), device=device)
 
+    per_step = []
+
+    def capture_logits(module, inputs, output):
+        per_step.append(output.detach())
+
     _reset_model(reference_model)
-    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+    with (
+        reference_model.head.register_forward_hook(capture_logits),
+        torch.autocast(device_type="cuda", dtype=torch.bfloat16),
+    ):
         reference_output = reference_model(reference_x)
         reference_loss = torch.nn.functional.cross_entropy(
-            reference_output.mean(0).float(), target
+            reference_output.float(), target
         )
     reference_loss.backward()
 
     model.train()
     _reset_model(model)
     optimizer.zero_grad(set_to_none=True)
-    with artifacts.autocast_context():
+    with model.head.register_forward_hook(capture_logits), artifacts.autocast_context():
         output = model(x)
-        loss = torch.nn.functional.cross_entropy(output.mean(0).float(), target)
+        loss = torch.nn.functional.cross_entropy(output.float(), target)
     artifacts.backward(loss, optimizer, parameters=model.parameters())
-    assert output.shape == (2, 16, 16)
+    assert output.shape == (16, 16)
     assert torch.isfinite(loss)
+    reference_steps, fp8_steps = per_step
+    assert _relative_l2(fp8_steps, reference_steps) <= 0.35
     assert _relative_l2(output, reference_output) <= 0.35
     assert _relative_l2(loss, reference_loss) <= 0.10
     assert x.grad is not None and reference_x.grad is not None

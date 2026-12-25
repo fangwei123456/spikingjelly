@@ -325,28 +325,38 @@ def test_online_lif_cuts_temporal_gradients(node_type, v_reset):
 
 
 def test_fptt_updates_parameters_and_running_average():
-    model = nn.Linear(1, 1, bias=False).double()
+    # With a scalar parameter, averaging the squared differences also passes.
+    model = nn.Linear(2, 1, bias=False).double()
     with torch.no_grad():
         model.weight.fill_(0.5)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    # zero_grad(set_to_none=False) clears .grad in place, which must not reach the
+    # gradient snapshot FPTT keeps for the next step.
+    optimizer.zero_grad = lambda set_to_none=True: torch.optim.SGD.zero_grad(
+        optimizer, set_to_none=False
+    )
     w_ra = fptt_online_training_init_w_ra(optimizer)
-    x_seq = torch.tensor([1.0, 2.0, 0.5], dtype=torch.double).reshape(3, 1, 1)
+    x_seq = torch.tensor(
+        [[[1.0, -0.5]], [[2.0, 1.0]], [[0.5, 1.0]]], dtype=torch.double
+    )
     targets = torch.tensor([0.2, 0.8, -0.1], dtype=torch.double).reshape(3, 1, 1)
-    weight, average, previous_gradient = 0.5, 0.5, 0.0
+    weight = model.weight.detach().clone()
+    average = weight.clone()
+    previous_gradient = 0.0
     alpha = 0.3
-    for t, (x, target) in enumerate(zip(x_seq.flatten(), targets.flatten())):
-        gradient = 2 * (weight * x - target) * x
+    for t, (x, target) in enumerate(zip(x_seq, targets)):
+        gradient = 2 * (x @ weight.T - target) * x
         gradient += alpha * (weight - average) - previous_gradient / 2
         weight -= 0.1 * gradient
         if t < 2:
-            previous_gradient = 2 * (weight * x - target) * x
+            previous_gradient = 2 * (x @ weight.T - target) * x
             average = (average + weight) / 2 - previous_gradient / (2 * alpha)
 
     fptt_online_training(
         model, optimizer, x_seq, targets, nn.functional.mse_loss, alpha, w_ra
     )
-    torch.testing.assert_close(model.weight.squeeze(), weight)
-    torch.testing.assert_close(w_ra[0].squeeze(), average)
+    torch.testing.assert_close(model.weight, weight)
+    torch.testing.assert_close(w_ra[0], average)
 
 
 def test_fptt_preserves_frozen_parameter_and_running_average():
@@ -439,3 +449,91 @@ def test_online_dropconnect_reuses_mask_with_current_parameters(monkeypatch, bia
     reset_net(model)
     model(x[:, 0])
     assert len(draws) == (4 if bias else 2)
+
+
+def test_fptt_auxiliary_forward_starts_from_incoming_state():
+    model = nn.Sequential(
+        layer.Delay(delay_steps=1, step_mode="s"),
+        nn.Linear(1, 1, bias=False),
+    )
+    with torch.no_grad():
+        model[1].weight.fill_(1.0)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.25)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.tensor([1.0, 0.0, 0.0]).reshape(3, 1, 1)
+    outputs = []
+
+    def loss_fn(y, target):
+        outputs.append(y.item())
+        return nn.functional.mse_loss(y, target)
+
+    fptt_online_training(
+        model, optimizer, x, torch.zeros_like(x), loss_fn, alpha=1.0, w_ra=w_ra
+    )
+    assert outputs == [0.0, 0.0, 1.0, 0.5, 0.0]
+    assert model[1].weight.item() == pytest.approx(0.5625)
+
+    # The same Delay replayed alone returns a value that depends on no parameter,
+    # so backward is skipped and the parameter the model never uses contributes a
+    # zero gradient: only the regularization term updates it, 2.0 - 0.1 * (0.1 *
+    # (2.0 - 1.0)) and then 1.99 - 0.1 * (0.1 * (1.99 - 1.495)), while the running
+    # average becomes (1.0 + 1.99) / 2.
+    reset_net(model[0])
+    unused = nn.Parameter(torch.ones(1))
+    optimizer = torch.optim.SGD([unused], lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    with torch.no_grad():
+        unused.fill_(2.0)
+    fptt_online_training(
+        model[0],
+        optimizer,
+        x[:2],
+        torch.zeros_like(x[:2]),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+    assert unused.item() == pytest.approx(1.98505)
+    assert w_ra[0].item() == pytest.approx(1.495)
+
+
+def test_fptt_accepts_a_state_still_in_the_callers_graph():
+    model = nn.Sequential(nn.Linear(2, 2), neuron.IFNode(step_mode="s"))
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    model(torch.rand(1, 2))  # leaves a non-leaf membrane potential behind
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.rand(2, 1, 2)
+    fptt_online_training(
+        model,
+        optimizer,
+        x,
+        torch.zeros(2, 1, 2),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+
+
+def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
+    model = nn.Sequential(nn.Linear(4, 4), layer.Dropout(0.5, step_mode="s"))
+    masks = []
+    create = layer.Dropout.create_mask
+
+    def counting_create(self, x):
+        masks.append(create(self, x))
+        return masks[-1]
+
+    monkeypatch.setattr(layer.Dropout, "create_mask", counting_create)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.rand(3, 1, 4)
+    fptt_online_training(
+        model,
+        optimizer,
+        x,
+        torch.zeros(3, 1, 4),
+        nn.functional.mse_loss,
+        alpha=0.1,
+        w_ra=w_ra,
+    )
+    assert len(masks) == 1

@@ -147,7 +147,7 @@ class MASNN(nn.Module):
         最后对仿真时间维取平均得到分类结果。脉冲神经元为
         :class:`LIFNode <spikingjelly.activation_based.neuron.LIFNode>`
         （``tau=10/7``、``v_threshold=0.3``、``decay_input=False``、硬重置到 ``0``、
-        :class:`Rect <spikingjelly.activation_based.surrogate.Rect>```(alpha=2.0)``），
+        :class:`Rect <spikingjelly.activation_based.surrogate.Rect>` ``(alpha=2.0)``），
         对应作者实现每步保留 30% 膜电位的设置；作者将发放位置重置到阈值而非
         ``0``，此处采用 ``LIFNode`` 的零重置近似，未与作者实现逐数值对齐。
 

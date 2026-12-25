@@ -149,7 +149,8 @@ def test_explicit_if_plif_precision_uses_triton_profiles(monkeypatch):
 
     def fake_forward(*args, **kwargs):
         seen.update(kwargs)
-        return torch.ones_like(args[0]), args[0], None
+        voltage = args[0] if kwargs["store_v_seq"] else args[1]
+        return torch.ones_like(args[0]), voltage, None
 
     monkeypatch.setattr(if_precision, "_multistep_if_mp", fake_forward)
     spikes, final, trace = functional.if_multi_step(

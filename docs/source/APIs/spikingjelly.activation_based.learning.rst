@@ -16,9 +16,11 @@ live in ``learning.online_learning``; their neurons and layers remain in
 ``learning.online_learning``，对应神经元和层仍位于 ``neuron.online_learning``、
 ``layer.online_learning``。两类方法分别管理自己的更新流程。
 
-Migration / 迁移： replace ``functional.ottt_online_training(...)`` and
-``functional.fptt_online_training(...)`` with calls from
-``from spikingjelly.activation_based.learning import online_learning``.
+**Migration / 迁移**
+
+Import ``online_learning`` with ``from spikingjelly.activation_based.learning import online_learning``.
+Call ``online_learning.ottt_online_training(...)`` and
+``online_learning.fptt_online_training(...)`` in place of the former ``functional`` calls.
 Move direct imports from ``functional.online_learning`` to
 ``learning.online_learning``. The old module and functional exports are removed;
 there are no forwarding modules. ``fptt_online_training_init_w_ra`` moves likewise.
@@ -112,6 +114,20 @@ positions and time; it does not average these dimensions.
 要求有限 ``tau>=1``；奖励规则使用指数衰减 ``exp(-1/tau)``，要求有限 ``tau>0``。
 时间常数单位均为模拟时间步。计算更新前先加入当前脉冲；同时发放是否抵消取决于
 调制函数。STDP 对 batch、空间位置和时间求和，不取平均。
+
+For Conv1d and Conv2d, each modulation function receives one
+``[C_out, C_in]`` weight slice per kernel position. Correlations use matrix
+multiplication outside autocast, with at least FP32 precision. To preserve weak
+trace updates, STDP uses FP64 on CPU and on CUDA when matrix multiplication
+allows TF32.
+Only the final difference of the modulated correlations is cast to the weight
+dtype. Reduction order can affect rounding.
+
+对于 Conv1d 和 Conv2d，每个调制函数按卷积核位置接收形状为
+``[C_out, C_in]`` 的权重切片。相关性通过矩阵乘法计算，计算时关闭 autocast，
+使用至少 FP32 精度。CPU 上以及允许矩阵乘法使用 TF32 的 CUDA 上使用
+FP64，以保留微弱的 trace 更新。两个相关项经调制后相减，仅将最终差值转换为
+权重的 dtype。归约顺序可能影响舍入。
 
 Reward timing / 奖励时间对齐
 --------------------------------------------------------------------------------

@@ -1,14 +1,17 @@
+import pickle
+from pathlib import Path
+
+import gymnasium as gym
 import numpy as np
 import torch
-import gym
-import pickle
 
-from spikingjelly.activation_based import functional
-
-from replay_buffer_norm import ReplayBuffer
 from noisy_san import NoisyPopSpikeActor
+from replay_buffer_norm import ReplayBuffer
+from spikingjelly.activation_based import functional
+from spikingjelly.activation_based.examples._rl_checkpoint import _load_san_checkpoint
 
 
+@torch.no_grad()
 def test_mujoco_render(
     san_model_file,
     mean_var_file,
@@ -23,8 +26,7 @@ def test_mujoco_render(
     hidden_sizes=(256, 256),
     norm_clip_limit=3,
 ):
-    # Set device
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     # Set environment
     test_env = env_fn()
     obs_dim = test_env.observation_space.shape[0]
@@ -32,7 +34,6 @@ def test_mujoco_render(
     act_limit = test_env.action_space.high[0]
 
     # Replay buffer for running z-score norm
-    b_mean_var = pickle.load(open(mean_var_file, "rb"))
     replay_buffer = ReplayBuffer(
         obs_dim=obs_dim,
         act_dim=act_dim,
@@ -40,8 +41,9 @@ def test_mujoco_render(
         clip_limit=norm_clip_limit,
         norm_update_every=1,
     )
-    replay_buffer.mean = b_mean_var[0]
-    replay_buffer.var = b_mean_var[1]
+    state, replay_buffer.mean, replay_buffer.var = _load_san_checkpoint(
+        san_model_file, mean_var_file
+    )
 
     # SAN
     san = NoisyPopSpikeActor(
@@ -58,39 +60,36 @@ def test_mujoco_render(
         sigma_init,
     )
 
-    san.load_state_dict(torch.load(san_model_file))
+    san.load_state_dict(state)
     san.to(device)
 
-    def get_action(o):
-        a = (
-            san.act(torch.as_tensor(o, dtype=torch.float32, device=device))
-            .cpu()
-            .numpy()
+    o, _ = test_env.reset()
+    ep_ret = 0
+    for _ in range(1000):
+        obs = torch.as_tensor(
+            replay_buffer.normalize_obs(o), dtype=torch.float32, device=device
         )
+        a = san.act(obs).cpu().numpy()
         functional.reset_net(san)
-        return a
-
-    # Start testing
-    o, d, ep_ret, ep_len = test_env.reset(), False, 0, 0
-    while not (d or (ep_len == 1000)):
-        with torch.no_grad():
-            a = get_action(replay_buffer.normalize_obs(o))
-        o, r, d, _ = test_env.step(a[0]) if len(a.shape) > 1 else test_env.step(a)
+        o, r, terminated, truncated, _ = test_env.step(a.reshape(act_dim))
         ep_ret += r
-        ep_len += 1
+        if terminated or truncated:
+            break
 
+    test_env.close()
     return ep_ret
 
 
 if __name__ == "__main__":
-    import math
     import argparse
+    import math
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--env", type=str, default="HalfCheetah-v3")
+    parser.add_argument("--env", type=str, default="HalfCheetah-v5")
     parser.add_argument("--encoder_pop_dim", type=int, default=10)
     parser.add_argument("--decoder_pop_dim", type=int, default=10)
     parser.add_argument("--encoder_var", type=float, default=0.15)
+    parser.add_argument("--start_model_idx", type=int, default=0)
     parser.add_argument("--num_model", type=int, default=10)
     parser.add_argument("--root_dir", type=str, default=".")
     parser.add_argument(
@@ -105,74 +104,39 @@ if __name__ == "__main__":
         default=0.5,
         help="the sigma for the generated noise",
     )
-    parser.set_defaults(noisy_nsn=True, noise_reduction=False)
     args = parser.parse_args()
 
     mean_range = (-3, 3)
     std = math.sqrt(args.encoder_var)
     spike_ts = 5
 
-    file_dir = (
-        args.root_dir
-        + "/params/hybrid-td3_"
-        + args.env
-        + "_NoisySAN_B"
-        + str(args.beta)
-        + "_S"
-        + str(args.sigma_init)
+    model_dir = (
+        Path(args.root_dir)
+        / "params"
+        / f"hybrid-td3_{args.env}_NoisySAN_B{args.beta}_S{args.sigma_init}"
     )
-
     reward_list = []
 
-    for model_idx in range(args.num_model):
-        # Best epoch reward during training
-        test_reward, _ = pickle.load(
-            open(file_dir + "/model" + str(model_idx) + "_test_rewards.p", "rb")
-        )
-        best_epoch_reward = 0
-        for idx in range(20):
-            if test_reward[(idx + 1) * 5 - 1] > best_epoch_reward:
-                best_epoch_reward = test_reward[(idx + 1) * 5 - 1]
-
+    for model_idx in range(args.start_model_idx, args.start_model_idx + args.num_model):
+        prefix = model_dir / f"model{model_idx}"
+        with open(f"{prefix}_test_rewards.p", "rb") as f:
+            test_reward, _ = pickle.load(f)
         best_rewards = [max(test_reward)]
 
-        # Test Reward (last epoch idx)
-        model_file_dir = file_dir + "/model" + str(model_idx) + "_last.pt"
-        buffer_file_dir = file_dir + "/model" + str(model_idx) + "_last_mean_var.p"
-
-        reward = test_mujoco_render(
-            model_file_dir,
-            buffer_file_dir,
-            lambda: gym.make(args.env),
-            args.encoder_pop_dim,
-            args.decoder_pop_dim,
-            mean_range,
-            std,
-            spike_ts,
-            args.beta,
-            args.sigma_init,
-        )
-
-        best_rewards.append(reward)
-
-        # Test Reward (best epoch idx)
-        model_file_dir = file_dir + "/model" + str(model_idx) + "_best.pt"
-        buffer_file_dir = file_dir + "/model" + str(model_idx) + "_best_mean_var.p"
-
-        reward = test_mujoco_render(
-            model_file_dir,
-            buffer_file_dir,
-            lambda: gym.make(args.env),
-            args.encoder_pop_dim,
-            args.decoder_pop_dim,
-            mean_range,
-            std,
-            spike_ts,
-            args.beta,
-            args.sigma_init,
-        )
-
-        best_rewards.append(reward)
+        for tag in ("last", "best"):
+            reward = test_mujoco_render(
+                f"{prefix}_{tag}.pt",
+                f"{prefix}_{tag}_mean_var.p",
+                lambda: gym.make(args.env),
+                args.encoder_pop_dim,
+                args.decoder_pop_dim,
+                mean_range,
+                std,
+                spike_ts,
+                args.beta,
+                args.sigma_init,
+            )
+            best_rewards.append(reward)
 
         print("Model", model_idx, ", Reward:", best_rewards)
 
@@ -180,4 +144,5 @@ if __name__ == "__main__":
 
     print("------------------------------------------------")
     print("mean: ", np.mean(reward_list))
-    print("std: ", np.std(reward_list, ddof=1))
+    if len(reward_list) > 1:
+        print("std: ", np.std(reward_list, ddof=1))

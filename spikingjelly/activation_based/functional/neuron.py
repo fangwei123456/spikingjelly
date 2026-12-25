@@ -171,7 +171,7 @@ def neuron_implementation(
     :type neuron_type: str
     :param device: CPU 或 NVIDIA CUDA 设备；省略 CUDA 索引时使用当前设备。
     :type device: torch.device
-    :param execution: ``eager``（默认）查询普通调用或由其捕获的 CUDA Graph；
+    :param execution: ``eager`` （默认）查询普通调用或由其捕获的 CUDA Graph；
         ``compile`` 查询 Inductor 编译展开路径。低精度等参考执行特例不由此查询判断。
     :type execution: str
     :return: 包含实际 ``implementation`` 名称和各不可用候选 ``unavailable`` 原因的字典副本。
@@ -319,9 +319,9 @@ def lava_cuba_lif_step(
 
     :param x: Current input tensor
     :type x: torch.Tensor
-    :param current_state: Current current-state tensor
+    :param current_state: Synaptic current before this step
     :type current_state: torch.Tensor
-    :param voltage_state: Current voltage-state tensor
+    :param voltage_state: Membrane voltage before this step
     :type voltage_state: torch.Tensor
     :param current_decay: Current-decay tensor
     :type current_decay: torch.Tensor
@@ -430,14 +430,13 @@ def voltage_reset(
 
 
 def _normalize_multi_step_output(
-    out: tuple[torch.Tensor, ...],
+    spikes: torch.Tensor,
+    voltage: torch.Tensor,
     store_v_seq: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     if store_v_seq:
-        spike_seq, v_next, v_seq = out
-        return spike_seq, v_next, v_seq
-    spike_seq, v_next = out
-    return spike_seq, v_next, None
+        return spikes, voltage[-1].clone(), voltage
+    return spikes, voltage, None
 
 
 def if_step(
@@ -1541,7 +1540,7 @@ def raf_step(
         v[t] &= \alpha (u[t-1]\sin\theta + v[t-1]\cos\theta)
 
     其中 :math:`\alpha = \exp(b\,dt)`，:math:`\theta = \omega\,dt`。放电后只重置
-    :math:`v`（放电分量），:math:`u` 不受影响，这正是产生放电后反弹
+    :math:`v` （放电分量），:math:`u` 不受影响，这正是产生放电后反弹
     （post-inhibitory rebound）的原因。
 
     :param x: 当前输入张量，shape 为 ``[N, *]``
@@ -1841,7 +1840,7 @@ def clif_step(
     Sigmoid、ATan、PiecewiseQuadratic、PiecewiseExp、SoftSign、SuperSpike、Erf、
     Rect 替代梯度和 heaviside 推理。融合实现每步使用一个完整前向 kernel 和一个
     完整反向 kernel，保留逐算子 dtype 舍入；高阶梯度用 Torch 参考图重算。
-    ``SJ_CLIF_CUDA_IMPLEMENTATION`` 可设为 ``auto``（默认）、``triton`` 或
+    ``SJ_CLIF_CUDA_IMPLEMENTATION`` 可设为 ``auto`` （默认）、``triton`` 或
     ``torch``；auto 在训练和推理中均选择可用实现，也支持 ``torch.compile``。
     CPU 始终使用 Torch 公式。CUDA 上的自定义函数、连续 surrogate 和其他不支持融合的
     profile 在 auto 或 torch 模式下使用 Torch 公式；显式请求 Triton 时，这些不支持的
@@ -2483,11 +2482,7 @@ def lif_multi_step(
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return (
-            spikes,
-            voltage[-1].clone() if store_v_seq else voltage,
-            voltage if store_v_seq else None,
-        )
+        return _normalize_multi_step_output(spikes, voltage, store_v_seq)
 
     from ..._ops.lif import _forward, _selection
 
@@ -2528,12 +2523,7 @@ def lif_multi_step(
         store_v_seq,
         surrogate_id,
     )
-    voltage = voltage.to(v.dtype)
-    return (
-        (spikes, voltage[-1].clone(), voltage)
-        if store_v_seq
-        else (spikes, voltage, None)
-    )
+    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
 
 
 def if_multi_step(
@@ -2658,10 +2648,11 @@ def if_multi_step(
             storage_dtype=neuron_storage,
             compute_dtype=neuron_fwd,
             backward_compute_dtype=neuron_bwd,
+            store_v_seq=store_v_seq,
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return spikes, voltage[-1].clone(), voltage if store_v_seq else None
+        return _normalize_multi_step_output(spikes, voltage, store_v_seq)
     from ..._ops.if_ import _forward, _selection
 
     if spec is None or not _supports_kernel_inputs(x_seq, v, _selection):
@@ -2696,12 +2687,7 @@ def if_multi_step(
         store_v_seq,
         surrogate_id,
     )
-    voltage = voltage.to(v.dtype)
-    return (
-        (spikes, voltage[-1].clone(), voltage)
-        if store_v_seq
-        else (spikes, voltage, None)
-    )
+    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
 
 
 def plif_multi_step(
@@ -2837,10 +2823,11 @@ def plif_multi_step(
             storage_dtype=neuron_storage,
             compute_dtype=neuron_fwd,
             backward_compute_dtype=neuron_bwd,
+            store_v_seq=store_v_seq,
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return spikes, voltage[-1].clone(), voltage if store_v_seq else None
+        return _normalize_multi_step_output(spikes, voltage, store_v_seq)
     from ..._ops.plif import _forward, _selection
 
     if (
@@ -2885,12 +2872,7 @@ def plif_multi_step(
         store_v_seq,
         surrogate_id,
     )
-    voltage = voltage.to(v.dtype)
-    return (
-        (spikes, voltage[-1].clone(), voltage)
-        if store_v_seq
-        else (spikes, voltage, None)
-    )
+    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
 
 
 def qif_multi_step(

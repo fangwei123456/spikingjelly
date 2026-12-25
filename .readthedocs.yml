@@ -27,5 +27,9 @@ python:
 
 build:
   os: "ubuntu-22.04"
+  apt_packages:
+    - imagemagick
+    - libmagickcore-6.q16-6-extra
+    - fonts-noto-cjk
   tools:
     python: "3.11"

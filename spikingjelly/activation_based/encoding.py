@@ -30,8 +30,8 @@ class StatelessEncoder(nn.Module, base.StepModule):
 
         * **中文**
 
-        无状态编码器的基类。
-        无状态编码器 ``encoder = StatelessEncoder()``，直接调用 ``encoder(x)`` 即可将 ``x`` 编码为 ``spike`` 。
+        无状态编码器的基类。请使用具体子类，如 :class:`PoissonEncoder`。
+        每次调用 ``encoder(x)`` 都会对当前输入 ``x`` 进行编码。
 
         :param step_mode: 步进模式，可以为 ``'s'`` (单步) 或 ``'m'`` (多步)
         :type step_mode: str
@@ -42,9 +42,8 @@ class StatelessEncoder(nn.Module, base.StepModule):
 
         * **English**
 
-        The base class of stateless encoder.
-        The stateless encoder ``encoder = StatelessEncoder()`` can encode ``x`` to
-        ``spike`` by ``encoder(x)``.
+        Base class for stateless encoders. Use a concrete subclass such as
+        :class:`PoissonEncoder`. Each call to ``encoder(x)`` encodes the current input.
 
         :param step_mode: the step mode, which can be ``'s'`` (single-step) or ``'m'`` (multi-step)
         :type step_mode: str
@@ -76,7 +75,7 @@ class StatelessEncoder(nn.Module, base.StepModule):
 
         * **English**
 
-        Encode function that converts input ``x`` to spike ``spike`` .
+        Encode the input ``x`` as spikes.
 
         :param x: input data
         :type x: torch.Tensor
@@ -97,14 +96,14 @@ class StatefulEncoder(base.MemoryModule):
 
         * **中文**
 
-        有状态编码器的基类。
-        有状态编码器 ``encoder = StatefulEncoder(T)`` ，编码器会在首次调用 ``encoder(x)`` 时对 ``x`` 进行编码。
-        在第 ``t`` 次调用 ``encoder(x)`` 时会输出 ``spike[t % T]`` 。
+        有状态编码器的基类。在单步模式下，具体子类首次调用时将 ``x`` 编码为
+        脉冲序列 ``spike``。从 ``t = 0`` 开始，第 ``t`` 次调用返回 ``spike[t % T]``。
+        调用 ``reset()`` 清空序列和计数器，下次调用时重新编码。
 
-        :param T: 编码周期。通常情况下，与SNN的仿真周期（总步长一致）
+        :param T: 编码周期，单位为时间步，须为正整数
         :type T: int
 
-        :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
+        :param step_mode: 步进模式，``'s'`` 表示单步（默认），``'m'`` 表示多步
         :type step_mode: str
 
         ----
@@ -113,15 +112,15 @@ class StatefulEncoder(base.MemoryModule):
 
         * **English**
 
-        The base class of stateful encoder.
-        The stateful encoder ``encoder = StatefulEncoder(T)`` will encode ``x`` to
-        ``spike`` at the first time of calling ``encoder(x)``.
-        It will output ``spike[t % T]``  at the ``t`` -th calling
+        Base class for stateful encoders. In single-step mode, a concrete subclass
+        encodes ``x`` as a spike sequence ``spike`` on the first call. Call ``t`` returns
+        ``spike[t % T]``, starting at ``t = 0``. Calling ``reset()`` clears the sequence
+        and counter so the next call encodes a new input.
 
-        :param T: the encoding period. It is usually same with the total simulation time-steps of SNN
+        :param T: Encoding period in time steps. Must be a positive integer.
         :type T: int
 
-        :param step_mode: the step mode, which can be `'s'` (single-step) or `'m'` (multi-step)
+        :param step_mode: ``'s'`` for single-step (default) or ``'m'`` for multi-step.
         :type step_mode: str
 
         ----
@@ -130,10 +129,15 @@ class StatefulEncoder(base.MemoryModule):
 
         .. code-block:: python
 
-            encoder = StatefulEncoder(T)
-            s_list = []
-            for t in range(T):
-                s_list.append(encoder(x))  # s_list[t] == spike[t]
+            import torch
+            from spikingjelly.activation_based.encoding import PeriodicEncoder
+
+            spike = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+            encoder = PeriodicEncoder(spike)
+            for t in range(3):
+                torch.testing.assert_close(encoder(spike), spike[t % 2])
+            encoder.reset()
+            torch.testing.assert_close(encoder(spike), spike[0])
         """
         super().__init__()
         self.step_mode = step_mode
@@ -429,10 +433,13 @@ class LatencyEncoder(StatefulEncoder):
 
         * **中文**
 
-        单步编码函数。根据输入的 ``x`` 计算脉冲发放时刻 :math:`t_f`，并生成对应的 one-hot 脉冲张量。
+        根据输入 ``x`` 计算脉冲发放时刻 :math:`t_f`，并舍入到最近的整数，恰好居中时取偶数。
+        对 FP16 和 BF16 输入，使用 FP32 计算发放时刻。
 
-        :param x: 输入数据，取值范围应为 ``[0, 1]``
+        :param x: 取值范围为 ``[0, 1]`` 的输入张量
         :type x: torch.Tensor
+        :return: 形状为 ``[T, *x.shape]`` 的 one-hot 脉冲张量，数据类型和设备与 ``x`` 相同
+        :rtype: torch.Tensor
 
         ----
 
@@ -440,11 +447,15 @@ class LatencyEncoder(StatefulEncoder):
 
         * **English**
 
-        Single-step encoding function. Computes the firing time :math:`t_f` from input ``x`` and
-        generates the corresponding one-hot spike tensor.
+        Compute the firing time :math:`t_f` from ``x`` and round to the nearest
+        integer, breaking ties to even. For FP16 and BF16 inputs, compute
+        firing times in FP32.
 
-        :param x: input data, which should be in the range ``[0, 1]``
+        :param x: input tensor with values in ``[0, 1]``
         :type x: torch.Tensor
+        :return: one-hot spike tensor of shape ``[T, *x.shape]`` with the same
+            dtype and device as ``x``
+        :rtype: torch.Tensor
         """
         if self.enc_function == "log":
             # t_f = -log(x + (1 - x) * exp(-(T - 1))). Work in log
@@ -458,7 +469,9 @@ class LatencyEncoder(StatefulEncoder):
             t_f = -torch.logaddexp(values.log(), torch.log1p(-values) - (self.T - 1))
             t_f = t_f.round().long()
         else:
-            t_f = ((self.T - 1.0) * (1.0 - x)).round().long()
+            # In FP16 or BF16 even the last valid index T - 1 can round up to T.
+            values = x.float() if x.dtype in (torch.float16, torch.bfloat16) else x
+            t_f = ((self.T - 1.0) * (1.0 - values)).round().long()
 
         spike = F.one_hot(t_f, num_classes=self.T).to(x)
         # [*, T] -> [T, *]

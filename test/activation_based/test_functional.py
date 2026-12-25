@@ -255,7 +255,8 @@ def test_chunk_multi_step_forward_matches_unsplit_forward():
 )
 def test_kernel_dot_product_matches_direct_reference(kernel, args):
     x = torch.tensor([[1.0, 2.0], [-1.0, 0.5]])
-    y = torch.tensor([[0.5, -2.0], [3.0, 1.0]])
+    # y has more rows than x: every kernel returns an [N, K] matrix.
+    y = torch.tensor([[0.5, -2.0], [3.0, 1.0], [0.0, -1.5]])
     dot = x @ y.T
     if kernel == "linear":
         expected = dot
@@ -401,6 +402,30 @@ def test_t_last_seq_to_ann_forward_preserves_vmap_output_layout():
     for actual_item, expected_item in zip(actual, expected):
         assert torch.equal(actual_item, expected_item)
         assert actual_item.stride() == expected_item.stride()
+
+
+def test_t_last_seq_to_ann_forward_draws_independent_randomness_per_step():
+    torch.manual_seed(0)
+    dropout = nn.Dropout(0.5).train()
+    x_seq = torch.ones(4, 64, 3, requires_grad=True)
+
+    actual = t_last_seq_to_ann_forward(x_seq, dropout)
+    actual.sum().backward()
+
+    assert actual.shape == x_seq.shape
+    assert set(actual.unique().tolist()) == {0.0, 2.0}
+    assert not torch.equal(actual[..., 0], actual[..., 1])
+    assert torch.equal(x_seq.grad, actual.detach())
+
+
+def test_t_last_seq_to_ann_container_trains_with_dropout():
+    torch.manual_seed(0)
+    container = layer.TLastSeqToANNContainer(nn.Linear(3, 5), nn.Dropout(0.5))
+    container.train()
+
+    actual = container(torch.randn(2, 4, 3, 6))
+
+    assert actual.shape == (2, 4, 5, 6)
 
 
 def test_t_last_seq_to_ann_forward_calls_sequential_container():

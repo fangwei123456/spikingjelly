@@ -1,5 +1,6 @@
 import copy
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -15,6 +16,7 @@ from spikingjelly.activation_based.model.masnn import MASNN, AttMSResNet
 from spikingjelly.activation_based.model.maxformer import MaxFormer, maxformer_cifar
 from spikingjelly.activation_based.model.ms_resnet import MaxResNet, MSResNet
 from spikingjelly.activation_based.model.qkformer import QKFormer
+from spikingjelly.activation_based.model.spike_dhs import SpikeDHS
 from spikingjelly.activation_based.model.spike_driven_transformer import (
     SpikeDrivenTransformer,
 )
@@ -439,3 +441,22 @@ def test_weight_standardized_ottt_vgg_factory_shapes(depth):
         output = net(torch.randn(2, 3, 32, 32))
     assert output.shape == (2, 10)
     assert isinstance(net.classifier[2], layer.WSLinear)
+
+
+def test_spike_dhs_get_params_separates_batch_norm_parameters():
+    args = SimpleNamespace(
+        fea_step=3, fea_num_layers=8, fea_block_multiplier=3, fea_filter_multiplier=48
+    )
+    feature = SpikeDHS(init_channels=3, args=args).feature
+
+    bn_params, non_bn_params = feature.get_params()
+
+    names = {id(p): name for name, p in feature.named_parameters()}
+
+    def is_bn(p):
+        return "bn" in names[id(p)] or "downsample.1" in names[id(p)]
+
+    assert len(bn_params) + len(non_bn_params) == len(names)
+    assert bn_params and non_bn_params
+    assert all(is_bn(p) for p in bn_params)
+    assert not any(is_bn(p) for p in non_bn_params)

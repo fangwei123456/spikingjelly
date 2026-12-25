@@ -1,19 +1,18 @@
-import gym
 import math
+import os
 import random
-import numpy as np
 from collections import namedtuple
 from itertools import count
-import matplotlib.pyplot as plt
 
+import matplotlib.pyplot as plt
+import numpy as np
 import torch
 import torch.nn as nn
-import torch.optim as optim
 import torch.nn.functional as F
-from spikingjelly.activation_based import monitor, neuron, functional, layer
-import os
+import torch.optim as optim
+from torch.utils.tensorboard import SummaryWriter
 
-from tensorboardX import SummaryWriter
+from spikingjelly.activation_based import functional, layer, monitor, neuron
 
 Transition = namedtuple("Transition", ("state", "action", "next_state", "reward"))
 
@@ -70,6 +69,8 @@ class DQSN(nn.Module):
 
 
 def train(use_cuda, model_dir, log_dir, env_name, hidden_size, num_episodes, seed):
+    import gymnasium as gym
+
     BATCH_SIZE = 128
     GAMMA = 0.999
     EPS_START = 0.9
@@ -90,10 +91,9 @@ def train(use_cuda, model_dir, log_dir, env_name, hidden_size, num_episodes, see
 
     steps_done = 0
 
-    writer = SummaryWriter(logdir=log_dir)
+    writer = SummaryWriter(log_dir=log_dir)
 
     env = gym.make(env_name).unwrapped
-    env.seed(seed)
 
     n_states = env.observation_space.shape[0]
     n_actions = env.action_space.n
@@ -172,33 +172,33 @@ def train(use_cuda, model_dir, log_dir, env_name, hidden_size, num_episodes, see
 
     for i_episode in range(num_episodes):
         # Initialize the environment and state
-        env.reset()
-        state = torch.zeros([1, n_states], dtype=torch.float, device=device)
+        obs, _ = env.reset(seed=seed if i_episode == 0 else None)
+        state = torch.from_numpy(obs).float().to(device).unsqueeze(0)
 
         total_reward = 0
 
         for t in count():
             action = select_action(state, steps_done)
             steps_done += 1
-            next_state, reward, done, _ = env.step(action.item())
+            next_state, reward, terminated, truncated, _ = env.step(action.item())
             total_reward += reward
             next_state = torch.from_numpy(next_state).float().to(device).unsqueeze(0)
             reward = torch.tensor([reward], device=device)
 
-            if done:
+            if terminated:
                 next_state = None
 
             memory.push(state, action, next_state, reward)
 
             state = next_state
-            if done and total_reward > max_reward:
+            if (terminated or truncated) and total_reward > max_reward:
                 max_reward = total_reward
                 torch.save(policy_net.state_dict(), max_pt_path)
                 print(f"max_reward={max_reward}, save models")
 
             optimize_model()
 
-            if done:
+            if terminated or truncated:
                 print(f"Episode: {i_episode}, Reward: {total_reward}")
                 writer.add_scalar(
                     "Spiking-DQN-state-" + env_name + "/Reward", total_reward, i_episode
@@ -212,6 +212,7 @@ def train(use_cuda, model_dir, log_dir, env_name, hidden_size, num_episodes, see
     torch.save(policy_net.state_dict(), pt_path)
     print("state_dict path is", pt_path)
 
+    env.close()
     writer.close()
 
 
@@ -227,12 +228,14 @@ def play(
     firing_rates_plot_type="bar",
     heatmap_shape=None,
 ):
+    import gymnasium as gym
+
     T = 16
 
     plt.rcParams["figure.figsize"] = figsize
     plt.ion()
 
-    env = gym.make(env_name).unwrapped
+    env = gym.make(env_name, render_mode="rgb_array").unwrapped
 
     device = torch.device("cuda" if use_cuda else "cpu")
 
@@ -242,14 +245,13 @@ def play(
     policy_net = DQSN(n_states, hidden_size, n_actions, T).to(device)
     policy_net.load_state_dict(torch.load(pt_path, map_location=device))
 
-    env.reset()
-    state = torch.zeros([1, n_states], dtype=torch.float, device=device)
+    obs, _ = env.reset()
+    state = torch.from_numpy(obs).float().to(device).unsqueeze(0)
 
     with torch.no_grad():
         spike_seq_monitor = monitor.OutputMonitor(policy_net, neuron.IFNode)
 
-        delta_lim = 0
-        over_score = 1e9
+        score = 0
 
         for i in count():
             LIF_v = policy_net(state)  # shape=[1, 2]
@@ -307,17 +309,17 @@ def play(
                 cbar.ax.set_ylabel("Magnitude", rotation=90, va="top")
 
             functional.reset_net(policy_net)
-            subtitle = f"Position={state[0][0].item(): .2f}, Velocity={state[0][1].item(): .2f}, Pole Angle={state[0][2].item(): .2f}, Pole Velocity At Tip={state[0][3].item(): .2f}, Score={i}"
+            subtitle = f"Position={state[0][0].item(): .2f}, Velocity={state[0][1].item(): .2f}, Pole Angle={state[0][2].item(): .2f}, Pole Velocity At Tip={state[0][3].item(): .2f}, Score={score}"
 
-            state, reward, done, _ = env.step(action)
+            state, reward, terminated, truncated, _ = env.step(action)
+            score += reward
+            done = terminated or truncated
 
             if done:
-                over_score = min(over_score, i)
-                subtitle = f"Game over, Score={over_score}"
+                subtitle = f"Game over, Score={score}"
             plt.suptitle(subtitle)
 
-            state = torch.from_numpy(state).float().to(device).unsqueeze(0)
-            screen = env.render(mode="rgb_array").copy()
+            screen = env.render().copy()
             screen[300, :, :] = 0  # 画出黑线
 
             if firing_rates_plot_type == "bar":
@@ -334,17 +336,23 @@ def play(
             if i < save_fig_num:
                 plt.savefig(os.path.join(fig_dir, f"{i}.png"))
 
-            if done and i >= played_frames:
-                env.close()
-                plt.close()
-                break
+            if done:
+                if i + 1 >= played_frames:
+                    break
+                state, _ = env.reset()
+                spike_seq_monitor.clear_recorded_data()
+                score = 0
+            state = torch.from_numpy(state).float().to(device).unsqueeze(0)
+
+    env.close()
+    plt.close()
 
 
 """
-train(use_cuda=False, model_dir='./model/CartPole-v0', log_dir='./log', env_name='CartPole-v0', \
+train(use_cuda=False, model_dir='./model/CartPole-v1', log_dir='./log', env_name='CartPole-v1', \
         hidden_size=256, num_episodes=500, seed=1)
 """
 """
-play(use_cuda=False, pt_path='./model/CartPole-v0/policy_net_256_max.pt', env_name='CartPole-v0', \
+play(use_cuda=False, pt_path='./model/CartPole-v1/policy_net_256_max.pt', env_name='CartPole-v1', \
         hidden_size=256, played_frames=300)
 """

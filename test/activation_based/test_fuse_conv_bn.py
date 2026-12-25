@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from spikingjelly.activation_based import layer
+from spikingjelly.activation_based import base, layer
 from spikingjelly.activation_based.functional.conv_bn_fusion import (
     _TrainConvBnWrapper,
     fuse_conv_bn_eval_modules,
@@ -142,6 +142,22 @@ def test_fuse_conv_bn_eval_modules_treats_step_modules_as_leaves():
     assert not any(isinstance(m, layer.BatchNorm2d) for m in fused.modules())
 
 
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_fusion_only_opens_single_step_containers(step_mode):
+    block = layer.StepModeContainer(
+        False, step_mode, nn.Conv2d(2, 2, 1), nn.BatchNorm2d(2)
+    )
+    model = nn.Sequential(block).eval()
+    shape = (1, 2, 4, 4) if step_mode == "s" else (2, 1, 2, 4, 4)
+    x = torch.randn(shape)
+
+    fused = fuse_conv_bn_eval_modules(model)
+
+    has_bn = any(isinstance(m, nn.BatchNorm2d) for m in fused.modules())
+    assert has_bn == (step_mode == "m")
+    torch.testing.assert_close(fused(x), model(x))
+
+
 def test_fuse_conv_bn_eval_modules_matches_native_block():
     torch.manual_seed(0)
     model = _NativeStepBlock().eval()
@@ -203,6 +219,35 @@ def test_fuse_conv_bn_eval_modules_skips_partial_conv_bn_callsites():
 
     torch.testing.assert_close(y_fused, y_ref, atol=1e-5, rtol=1e-4)
     assert any(isinstance(m, nn.BatchNorm2d) for m in fused.modules())
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_fusion_isolates_memory_and_removes_fx_constants(fail):
+    class Offset(base.MemoryModule):
+        def forward(self, x):
+            self.offset.add_(1)
+            result = x + self.offset
+            if fail:
+                raise RuntimeError("after capture")
+            return result
+
+    net = Offset().eval()
+    original = torch.ones(2, requires_grad=True)
+    net.register_memory("offset", original)
+    net._tensor_constant0 = original
+    before = set(vars(net))
+    if fail:
+        with pytest.raises(RuntimeError, match="after capture"):
+            fuse_conv_bn_eval_modules(net)
+    else:
+        fused = fuse_conv_bn_eval_modules(net)
+        result = fused(torch.ones(2))
+        assert not result.requires_grad
+        torch.testing.assert_close(result, torch.full((2,), 3.0))
+
+    assert set(vars(net)) == before
+    assert net._tensor_constant0 is net.offset is original
+    torch.testing.assert_close(original, torch.ones(2))
 
 
 def test_pack_conv_bn_train_modules_matches_step_block():

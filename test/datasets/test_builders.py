@@ -1,21 +1,22 @@
+import struct
 from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
+import rars
 import torch
 from torch.utils.data import DataLoader
 
 from spikingjelly.datasets import base
-from spikingjelly.datasets.es_imagenet import (
-    ESImageNetFrameFixedNumberBuilder,
-)
+from spikingjelly.datasets.es_imagenet import ESImageNet
 from spikingjelly.datasets.shd import (
     SHDFrameCustomIntegrateBuilder,
     SHDFrameFixedNumberBuilder,
     SpikingHeidelbergDigits,
+    SpikingSpeechCommands,
 )
-from spikingjelly.datasets import cifar10_dvs
+from spikingjelly.datasets import bullying10k, cifar10_dvs, nav_gesture
 from spikingjelly.datasets.speechcommands import SpeechCommands
 
 
@@ -261,33 +262,57 @@ def test_interrupted_raw_preparation_is_not_reused(tmp_path):
         FailingDataset(tmp_path)
 
 
-def test_es_imagenet_builder_only_overrides_event_format(tmp_path, monkeypatch):
-    root = tmp_path / "dataset"
-    raw_root = root / "events"
-    sample_dir = raw_root / "class0"
+def test_es_imagenet_extracts_multipart_rar(tmp_path):
+    member = "ES-imagenet-0.18/train/class0/sample.npz"
+    payload = bytes(range(256)) * 384
+    archive = rars.RarBuilder(level=0, volume_size=4096)
+    archive.add_bytes(payload, member)
+    volumes = archive.write(tmp_path / "ES-imagenet-0.18.part01.rar")
+
+    ESImageNet.extract_downloaded_files(tmp_path, tmp_path / "extract")
+    assert (tmp_path / "extract" / member).read_bytes() == payload
+
+    volumes[1].unlink()
+    with pytest.raises(rars.MissingVolume):
+        ESImageNet.extract_downloaded_files(tmp_path, tmp_path / "incomplete")
+
+
+@pytest.mark.parametrize(("frames_number", "cached"), [(8, True), (9, False)])
+def test_es_imagenet_rejects_time_split_before_preparation_or_cache_reuse(
+    tmp_path, frames_number, cached
+):
+    if cached:
+        (tmp_path / "events_np").mkdir()
+        sample_dir = tmp_path / f"frames_number_{frames_number}_split_by_time/train/0"
+        sample_dir.mkdir(parents=True)
+        np.savez(sample_dir / "sample.npz", frames=np.zeros((frames_number, 2, 1, 1)))
+    else:
+        (tmp_path / "events_np.building").touch()
+
+    with pytest.raises(ValueError, match="ESImageNet.*1 to 8"):
+        ESImageNet(
+            tmp_path, data_type="frame", frames_number=frames_number, split_by="time"
+        )
+
+
+def test_es_imagenet_builder_only_overrides_event_format(tmp_path):
+    sample_dir = tmp_path / "events_np/train/class0"
     sample_dir.mkdir(parents=True)
-    sample_file = sample_dir / "sample.npz"
     np.savez(
-        sample_file,
-        pos=np.array([[0, 1, 0], [1, 0, 2]]),
-        neg=np.array([[1, 1, 1]]),
+        sample_dir / "sample.npz",
+        pos=[[0, 1, t] for t in range(1, 8)],
+        neg=[[1, 0, 8]],
     )
-    expected = np.ones((2, 2, 2, 2))
-
-    def integrate(event_loader, events_file, output_dir, **_):
-        assert set(event_loader(events_file)) == {"x", "y", "t", "p"}
-        np.savez(output_dir / events_file.name, frames=expected)
-
-    monkeypatch.setattr(
-        base.utils,
-        "integrate_events_file_to_frames_file_by_fixed_frames_number",
-        integrate,
-    )
-    processed_root, loader = ESImageNetFrameFixedNumberBuilder(
-        _fixed_number_config(root), raw_root, 2, 2
-    ).build()
-
-    assert np.array_equal(loader(processed_root / "class0" / "sample.npz"), expected)
+    events, _ = ESImageNet(tmp_path, frames_number=8, split_by="time")[0]
+    assert set(events) == {"x", "y", "t", "p"}
+    np.testing.assert_array_equal(events["t"], np.arange(1, 9))
+    for mode, counts in (("time", [1] * 6 + [2]), ("number", [1] * 8)):
+        frames, _ = ESImageNet(
+            tmp_path, data_type="frame", frames_number=len(counts), split_by=mode
+        )[0]
+        np.testing.assert_array_equal(frames.sum(axis=(1, 2, 3)), counts)
+        assert frames[:, 1, 0, 1].sum() == 7
+        assert frames[-1, 0, 1, 0] == 1
 
 
 def test_shd_builder_reuses_common_split_and_thread_lifecycle(tmp_path, monkeypatch):
@@ -357,6 +382,51 @@ def test_shd_event_dataset_works_with_spawn_workers(tmp_path):
     assert [sample[1].item() for sample in samples] == [1, 0]
 
 
+@pytest.mark.parametrize(
+    "dataset_cls, n_classes, splits, kwargs",
+    [
+        (SpikingHeidelbergDigits, 20, ("train", "test"), {"train": True}),
+        (SpikingSpeechCommands, 35, ("train", "valid", "test"), {"split": "train"}),
+    ],
+)
+def test_shd_and_ssc_frame_labels_match_event_labels(
+    tmp_path, dataset_cls, n_classes, splits, kwargs, recwarn
+):
+    raw_root = tmp_path / "events_h5"
+    raw_root.mkdir()
+    prefix = "shd" if dataset_cls is SpikingHeidelbergDigits else "ssc"
+    labels = np.arange(n_classes)
+    for split in splits:
+        with h5py.File(raw_root / f"{prefix}_{split}.h5", "w") as h5_file:
+            spikes = h5_file.create_group("spikes")
+            spikes.create_dataset("times", data=np.tile([0.1, 0.2], (n_classes, 1)))
+            # The active unit of each sample identifies its class.
+            spikes.create_dataset("units", data=np.stack([labels, labels], axis=1))
+            h5_file.create_dataset("labels", data=labels)
+
+    events = dataset_cls(tmp_path, data_type="event", **kwargs)
+    assert [label for _, label in events] == labels.tolist()
+    assert not recwarn
+
+    frame_args = dict(data_type="frame", frames_number=2, split_by="number", **kwargs)
+    dataset = dataset_cls(tmp_path, **frame_args)
+    assert "old frame labels" in str(recwarn.pop(UserWarning).message)
+    assert len(dataset) == n_classes
+    assert dataset.classes == [str(i) for i in range(n_classes)]
+    assert dataset.class_to_idx == {str(i): i for i in range(n_classes)}
+    for (frames, label), target in zip(dataset, dataset.targets, strict=True):
+        assert label == target == np.asarray(frames).sum(axis=0).argmax()
+
+    sample = Path(dataset.samples[0][0])
+    renamed = sample.rename(sample.with_name("cached.npz"))
+    cached = dataset_cls(tmp_path, **frame_args)
+    assert (str(renamed), dataset.targets[0]) in cached.samples
+    assert cached.targets == dataset.targets
+    (dataset.processed_root / "train" / "1").rename(tmp_path / "missing_class")
+    with pytest.raises(ValueError, match="Missing.*'1'"):
+        dataset_cls(tmp_path, **frame_args)
+
+
 def test_speechcommands_loads_waveform_and_label(tmp_path, monkeypatch):
     dataset = SpeechCommands.__new__(SpeechCommands)
     dataset._path = str(tmp_path)
@@ -403,3 +473,101 @@ def test_speechcommands_discovers_noise_after_download(tmp_path, monkeypatch):
             tmp_path / "SpeechCommands" / "archive" / "_background_noise_" / "noise.wav"
         )
     ]
+
+
+@pytest.mark.parametrize(
+    "silence_cnt, expected",
+    [(0, [2 / 3, 1 / 3, 1 / 3]), (1, [0.4, 0.2, 0.2, 0.4])],
+)
+def test_speechcommands_weights_accept_non_contiguous_labels(
+    tmp_path, silence_cnt, expected
+):
+    path = tmp_path / "SpeechCommands" / "speech_commands_v0.02"
+    for word, count in (("yes", 2), ("no", 1)):
+        (path / word).mkdir(parents=True)
+        for index in range(count):
+            (path / word / f"speaker_nohash_{index}.wav").touch()
+    (path / "validation_list.txt").write_text("")
+    (path / "testing_list.txt").write_text("")
+
+    # "_silence_" takes label 0, so the training files only use labels 1 and 2.
+    dataset = SpeechCommands(
+        {"_silence_": 0, "yes": 1, "no": 2},
+        str(tmp_path),
+        silence_cnt=silence_cnt,
+        split="train",
+    )
+
+    assert dataset.weights.tolist() == pytest.approx(expected)
+
+
+def test_bullying10k_split_does_not_depend_on_listing_order(tmp_path, monkeypatch):
+    listdir, walk = bullying10k.os.listdir, bullying10k.os.walk
+
+    def split(reverse: bool) -> list:
+        extract_root = tmp_path / f"extract_{reverse}"
+        raw_root = tmp_path / f"raw_{reverse}"
+        raw_root.mkdir()
+        for category in ("handshake", "kicking"):
+            for sample in range(3):
+                sample_dir = extract_root / category / f"s{sample}"
+                sample_dir.mkdir(parents=True)
+                for index in range(2):
+                    (sample_dir / f"f{index}.npy").touch()
+
+        def reordered_walk(top):
+            for dir_path, dir_names, file_names in walk(top):
+                dir_names.sort(reverse=reverse)
+                yield dir_path, dir_names, sorted(file_names, reverse=reverse)
+
+        converted = []
+        monkeypatch.setattr(
+            bullying10k.os,
+            "listdir",
+            lambda path: sorted(listdir(path), reverse=reverse),
+        )
+        monkeypatch.setattr(bullying10k.os, "walk", reordered_walk)
+        monkeypatch.setattr(
+            bullying10k,
+            "_convert_npy_to_npz",
+            lambda path, dst_dir, label: converted.append(
+                (dst_dir.name, Path(path).relative_to(extract_root).as_posix())
+            ),
+        )
+        bullying10k.Bullying10kClassification.create_raw_from_extracted(
+            extract_root, raw_root
+        )
+        return sorted(name for split_name, name in converted if split_name == "test")
+
+    expected = [
+        "handshake/s0/f0.npy",
+        "handshake/s2/f1.npy",
+        "kicking/s2/f0.npy",
+    ]
+    assert split(reverse=False) == expected
+    assert split(reverse=True) == expected
+
+
+def test_nav_gesture_reader_keeps_events_after_rejected_timestamps(tmp_path):
+    # (timestamp, x, y, polarity); the third event goes back in time.
+    events = [
+        (10, 1, 2, 0),
+        (20, 3, 4, 1),
+        (15, 5, 6, 0),
+        (30, 7, 8, 1),
+        (40, 9, 10, 0),
+    ]
+    dat_file = tmp_path / "sample_td.dat"
+    dat_file.write_bytes(
+        b"".join(
+            struct.pack("Q", t | x << 32 | y << 41 | p << 49) for t, x, y, p in events
+        )
+    )
+
+    timestamps, coords, polarities, _ = nav_gesture._readATIS_tddat(
+        str(dat_file), orig_at_zero=False
+    )
+
+    assert timestamps.tolist() == [10, 20, 30, 40]
+    assert coords.tolist() == [[1, 2], [3, 4], [7, 8], [9, 10]]
+    assert polarities.tolist() == [0, 1, 1, 0]

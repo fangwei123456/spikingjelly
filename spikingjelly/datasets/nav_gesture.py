@@ -95,18 +95,25 @@ def _readATIS_tddat(
     coords = np.zeros((Nevents, 2), dtype=int)
 
     ActualEvents = 0
+    # Accepted events are stored contiguously, so truncating to ActualEvents keeps
+    # all of them. previous_ts keeps the original acceptance rule: an event is
+    # compared with the previous raw event if that one was kept, and with 0 if not.
+    previous_ts = 0
     for i in np.arange(0, int(Nevents)):
         event = unpack("Q", file.read(8))
         ts = event[0] & 0x00000000FFFFFFFF
         pol = (event[0] & polmask) >> polpadding
         y = (event[0] & ymask) >> ypadding
         x = (event[0] & xmask) >> xpadding
-        if i >= events_restriction[0] and ts >= timestamps[max(0, i - 1)]:
+        if i >= events_restriction[0] and ts >= previous_ts:
+            timestamps[ActualEvents] = ts
+            polarities[ActualEvents] = pol
+            coords[ActualEvents, 0] = x
+            coords[ActualEvents, 1] = y
             ActualEvents += 1
-            timestamps[i] = ts
-            polarities[i] = pol
-            coords[i, 0] = x
-            coords[i, 1] = y
+            previous_ts = ts
+        else:
+            previous_ts = 0
 
         if i > events_restriction[1]:
             break

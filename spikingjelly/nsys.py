@@ -222,7 +222,7 @@ def step(
         must use matching phase, index and world_size to identify a logical step.
         ``None`` makes no completeness claim.
     :type world_size: Optional[int]
-    :return: An NVTX range usable with ``with``.
+    :return: An NVTX range for use in a ``with`` statement.
     :rtype: Iterator[None]
     :raises ValueError: If the index, phase, rank, or world_size is invalid.
     """

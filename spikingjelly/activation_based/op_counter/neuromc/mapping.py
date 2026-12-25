@@ -22,6 +22,7 @@ class _Fragment:
     weight_numel: int
     output_numel: int
     mac_count: int
+    groups: int = 1
     conv_type: str = "--"
     b_type: int = 0
     t_type: int = 0
@@ -121,7 +122,8 @@ def _map_base_memory(fragment: _Fragment, config: MemoryHierarchyConfig):
     output_elements = fragment.output_numel
 
     if fragment.core_type in {"wg", "ann_we"}:
-        input_spatial_factor = min(fragment.loop_dims["K"], 16)
+        # An input only feeds the output channels of its own group.
+        input_spatial_factor = min(fragment.loop_dims["K"] // fragment.groups, 16)
         weight_spatial_factor = min(fragment.loop_dims["C"], 16)
         input_sram_elements = (mac + input_spatial_factor - 1) // input_spatial_factor
         weight_sram_elements = (
@@ -163,7 +165,9 @@ def _map_base_memory(fragment: _Fragment, config: MemoryHierarchyConfig):
         return totals, energy
 
     reduction_dim = (
-        fragment.loop_dims["K"]
+        # grad_input reduces over its own group's output channels only; K stays
+        # the full out_channels everywhere else, so divide here and nowhere else.
+        fragment.loop_dims["K"] // fragment.groups
         if fragment.core_type in {"bp_grad", "ann_be"}
         else fragment.loop_dims["C"]
     )

@@ -2,7 +2,27 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import rnn
+from spikingjelly.activation_based import rnn, surrogate
+
+
+@pytest.mark.parametrize(
+    "model_type, name",
+    [
+        (rnn.SpikingVanillaRNN, "surrogate_function"),
+        (rnn.SpikingLSTM, "surrogate_function1"),
+        (rnn.SpikingGRU, "surrogate_function1"),
+    ],
+)
+def test_default_surrogate_is_per_cell(model_type, name):
+    model = model_type(2, 2, num_layers=2, bidirectional=True)
+    cells = [*model.cells, *model.cells_reverse]
+    functions = [getattr(cell, name) for cell in cells]
+    assert all(isinstance(fn, surrogate.Erf) for fn in functions)
+    assert len(set(functions)) == len(cells)
+
+    shared = surrogate.ATan()
+    model = model_type(2, 2, num_layers=2, **{name: shared})
+    assert all(getattr(cell, name) is shared for cell in model.cells)
 
 
 class _AccumulatingCell(nn.Module):

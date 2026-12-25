@@ -1,47 +1,30 @@
-from copy import deepcopy
-import itertools
-import numpy as np
-import random
-import gym
 import pickle
-import os
+import random
+from copy import deepcopy
+from pathlib import Path
 
+import gymnasium as gym
+import numpy as np
 import torch
 import torch.nn as nn
 from torch.optim import Adam
-
-from spikingjelly.activation_based import functional
-
-from replay_buffer_norm import ReplayBuffer
-from noisy_san import NoisyPopSpikeActor
-from core_cuda import MLPQFunction
 from torch.utils.tensorboard import SummaryWriter
 
-
-# Online noise reduction for noisy networks
-K_FINAL = 1.0
-CUR_R = 0
+from core_cuda import MLPQFunction
+from noisy_san import NoisyPopSpikeActor
+from replay_buffer_norm import ReplayBuffer
+from spikingjelly.activation_based import functional
+from spikingjelly.activation_based.examples._rl_checkpoint import _save_san_checkpoint
 
 SUP_R = {
-    "Ant-v3": 6000,
-    "HalfCheetah-v3": 12000,
-    "Hopper-v3": 4000,
-    "Walker2d-v3": 6000,
-    "Humanoid-v3": 6000,
-    "HumanoidStandup-v2": 180000,
-    "InvertedDoublePendulum-v2": 10000,
+    "Ant-v5": 6000,
+    "HalfCheetah-v5": 12000,
+    "Hopper-v5": 4000,
+    "Walker2d-v5": 6000,
+    "Humanoid-v5": 6000,
+    "HumanoidStandup-v5": 180000,
+    "InvertedDoublePendulum-v5": 10000,
     "BipedalWalker-v3": 320,
-}
-
-INF_R = {
-    "Ant-v3": 0,
-    "HalfCheetah-v3": 0,
-    "Hopper-v3": 0,
-    "Walker2d-v3": 0,
-    "Humanoid-v3": 0,
-    "HumanoidStandup-v2": 0,
-    "InvertedDoublePendulum-v2": 0,
-    "BipedalWalker-v3": 0,
 }
 
 
@@ -130,8 +113,6 @@ def hybrid_td3(
     model_idx=0,
     root_dir=".",
 ):
-    global CUR_R
-
     # Set device
     device = torch.device("cuda")
 
@@ -151,12 +132,7 @@ def hybrid_td3(
     ac.to(device)
     ac_targ.to(device)
 
-    # Freeze target networks with respect to optimizers (only update via polyak averaging)
-    for p in ac_targ.parameters():
-        p.requires_grad = False
-
-    # List of parameters for both Q-networks (save this for convenience)
-    q_params = itertools.chain(ac.q1.parameters(), ac.q2.parameters())
+    ac_targ.requires_grad_(False)
 
     cn_length = ac.san.get_colored_noise_length()
 
@@ -204,16 +180,8 @@ def hybrid_td3(
         # MSE loss against Bellman backup
         loss_q1 = ((q1 - backup) ** 2).mean()
         loss_q2 = ((q2 - backup) ** 2).mean()
-        loss_q = loss_q1 + loss_q2
+        return loss_q1 + loss_q2
 
-        # Useful info for logging
-        loss_info = dict(
-            Q1Vals=q1.cpu().detach().numpy(), Q2Vals=q2.cpu().detach().numpy()
-        )
-
-        return loss_q, loss_info
-
-    # Set up function for computing TD3 san loss
     def compute_loss_san(data):
         o = data["obs"]
         ac.san.load_colored_noise(data["cn"])
@@ -221,84 +189,64 @@ def hybrid_td3(
         functional.reset_net(ac.san)
 
         noise_sigma = ac.san.get_noise_sigma()
-        k = (
-            K_FINAL
-            * max(0, CUR_R - INF_R[env_name])
-            / (SUP_R[env_name] - INF_R[env_name])
-        )
+        k = max(0, test_mean_reward) / SUP_R[env_name]
 
         return -q1_san.mean() + k * torch.pow(noise_sigma, 2)
 
     # Set up optimizers for policy and q-function
     san_optimizer = Adam(ac.san.parameters(), lr=san_lr)
-    q_optimizer = Adam(q_params, lr=q_lr)
+    q_optimizer = Adam([*ac.q1.parameters(), *ac.q2.parameters()], lr=q_lr)
 
     def update(data, timer):
         # First run one gradient descent step for Q1 and Q2
         q_optimizer.zero_grad()
-        loss_q, loss_info = compute_loss_q(data)
-        loss_q.backward()
+        compute_loss_q(data).backward()
         q_optimizer.step()
 
         # Possibly update pi and target networks
         if timer % policy_delay == 0:
-            # Freeze Q-networks so you don't waste computational effort computing gradients for them during the policy learning step.
-            for p in q_params:
-                p.requires_grad = False
-
-            # Next run one gradient descent step for san.
+            ac.q1.requires_grad_(False)
             san_optimizer.zero_grad()
-            loss_san = compute_loss_san(data)
-            loss_san.backward()
+            compute_loss_san(data).backward()
             san_optimizer.step()
-
-            # Unfreeze Q-networks so you can optimize it at next DDPG step.
-            for p in q_params:
-                p.requires_grad = True
+            ac.q1.requires_grad_(True)
 
             # Finally, update target networks by polyak averaging.
             with torch.no_grad():
                 for p, p_targ in zip(ac.parameters(), ac_targ.parameters()):
-                    # We use an in-place operations "mul_", "add_" to update target params,
-                    # as opposed to "mul" and "add", which would make new tensors.
-                    p_targ.data.mul_(polyak)
-                    p_targ.data.add_((1 - polyak) * p.data)
+                    p_targ.mul_(polyak)
+                    p_targ.add_((1 - polyak) * p)
 
     def get_action(o, use_noise=True):
         return ac.act(
             torch.as_tensor(o, dtype=torch.float32, device=device), use_noise=use_noise
-        )
+        ).reshape(act_dim)
 
     def test_agent():
-        # Compuate the return mean test reward
         test_reward_sum = 0
-        for j in range(num_test_episodes):
-            o, d, ep_ret, ep_len = test_env.reset(), False, 0, 0
-            while not (d or (ep_len == max_ep_len)):
-                # Take deterministic actions at test time (noise_scale=0)
+        for _ in range(num_test_episodes):
+            o, _ = test_env.reset()
+            for _ in range(max_ep_len):
                 a = get_action(replay_buffer.normalize_obs(o), use_noise=False)
-                o, r, d, _ = (
-                    test_env.step(a[0]) if len(a.shape) > 1 else test_env.step(a)
-                )
-                ep_ret += r
-                ep_len += 1
-            test_reward_sum += ep_ret
+                o, r, terminated, truncated, _ = test_env.step(a)
+                test_reward_sum += r
+                if terminated or truncated:
+                    break
         return test_reward_sum / num_test_episodes
 
-    # Save rewards also create dir for saving parameters
     save_test_reward = []
     save_test_reward_steps = []
-    os.makedirs(root_dir + "/params", exist_ok=True)
-    model_dir = root_dir + "/params/hybrid-td3_" + tb_comment
-    os.makedirs(model_dir, exist_ok=True)
+    model_dir = Path(root_dir) / "params" / f"hybrid-td3_{tb_comment}"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    model_prefix = model_dir / f"model{model_idx}"
 
-    tb_dir = model_dir + "/tb/" + str(seed)
-    writer = SummaryWriter(log_dir=tb_dir)
-
-    # Prepare for interaction with environment
+    writer = SummaryWriter(log_dir=model_dir / "tb" / str(seed))
+    test_mean_reward = 0.0
     total_steps = steps_per_epoch * epochs
-    o, ep_ret, ep_len = env.reset(), 0, 0
-    max_test_reward = 0
+    env.action_space.seed(seed)
+    o, _ = env.reset(seed=seed)
+    ep_len = 0
+    max_test_reward = -float("inf")
 
     ac.san.reset_noise(max_ep_len + 1)
 
@@ -310,23 +258,14 @@ def hybrid_td3(
             a = get_action(replay_buffer.normalize_obs(o), use_noise=True)
 
         # Step the env
-        o2, r, d, _ = env.step(a[0]) if len(a.shape) > 1 else env.step(a)
-        ep_ret += r
+        o2, r, terminated, truncated, _ = env.step(a)
         ep_len += 1
-
-        # Ignore the "done" signal if it comes from hitting the time horizon (that is,
-        # when it's an artificial terminal signal that isn't based on the agent's state)
-        d = False if ep_len == max_ep_len else d
-
-        # Store experience to replay buffer
-        replay_buffer.store(o, a, r, o2, d, ac.san.get_colored_noise())
-
-        # Super critical, easy to overlook step: make sure to update most recent observation!
+        replay_buffer.store(o, a, r, o2, terminated, ac.san.get_colored_noise())
         o = o2
 
-        # End of trajectory handling
-        if d or (ep_len == max_ep_len):
-            o, ep_ret, ep_len = env.reset(), 0, 0
+        if terminated or truncated or ep_len == max_ep_len:
+            o, _ = env.reset()
+            ep_len = 0
             ac.san.reset_noise(max_ep_len + 1)
 
         # Update handling
@@ -354,68 +293,33 @@ def hybrid_td3(
                 test_mean_reward,
             )
 
-            CUR_R = test_mean_reward
-
-            # Save model
-            if epoch % save_freq == 0:
-                if test_mean_reward > max_test_reward:
-                    ac.san.to("cpu")
-                    torch.save(
-                        ac.san.state_dict(),
-                        model_dir + "/model" + str(model_idx) + "_best.pt",
-                    )
-                    ac.san.to(device)
-                    max_test_reward = test_mean_reward
-                    pickle.dump(
-                        [replay_buffer.mean, replay_buffer.var],
-                        open(
-                            model_dir + "/model" + str(model_idx) + "_best_mean_var.p",
-                            "wb+",
-                        ),
-                    )
-                    print(
-                        "Weights saved in ",
-                        model_dir + "/model" + str(model_idx) + "_best.pt",
-                    )
-
             if epoch == epochs:
-                ac.san.to("cpu")
-                torch.save(
-                    ac.san.state_dict(),
-                    model_dir + "/model" + str(model_idx) + "_last.pt",
-                )
-                ac.san.to(device)
-                pickle.dump(
-                    [replay_buffer.mean, replay_buffer.var],
-                    open(
-                        model_dir + "/model" + str(model_idx) + "_last_mean_var.p",
-                        "wb+",
-                    ),
-                )
-                print(
-                    "Weights saved in ",
-                    model_dir + "/model" + str(model_idx) + "_last.pt",
-                )
+                _save_san_checkpoint(f"{model_prefix}_last.pt", ac.san, replay_buffer)
+                with open(f"{model_prefix}_test_rewards.p", "wb") as f:
+                    pickle.dump([save_test_reward, save_test_reward_steps], f)
+            if (
+                epoch % save_freq == 0 or epoch == epochs
+            ) and test_mean_reward > max_test_reward:
+                _save_san_checkpoint(f"{model_prefix}_best.pt", ac.san, replay_buffer)
+                max_test_reward = test_mean_reward
 
             noise_sigma = ac.san.get_noise_sigma()
             writer.add_scalar(
                 tag="nsn", scalar_value=noise_sigma.item(), global_step=epoch
             )
 
-    # Save Test Reward List
-    pickle.dump(
-        [save_test_reward, save_test_reward_steps],
-        open(model_dir + "/model" + str(model_idx) + "_test_rewards.p", "wb+"),
-    )
+    env.close()
+    test_env.close()
+
     writer.close()
 
 
 if __name__ == "__main__":
-    import math
     import argparse
+    import math
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--env", type=str, default="HalfCheetah-v3")
+    parser.add_argument("--env", type=str, default="HalfCheetah-v5")
     parser.add_argument("--encoder_pop_dim", type=int, default=10)
     parser.add_argument("--decoder_pop_dim", type=int, default=10)
     parser.add_argument("--encoder_var", type=float, default=0.15)
@@ -437,8 +341,6 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    START_MODEL = args.start_model_idx
-    NUM_MODEL = args.num_model
     AC_KWARGS = dict(
         hidden_sizes=[256, 256],
         encoder_pop_dim=args.encoder_pop_dim,
@@ -452,7 +354,7 @@ if __name__ == "__main__":
 
     COMMENT = args.env + "_NoisySAN_B" + str(args.beta) + "_S" + str(args.sigma_init)
 
-    for num in range(START_MODEL, START_MODEL + NUM_MODEL):
+    for num in range(args.start_model_idx, args.start_model_idx + args.num_model):
         seed = num * 10
         hybrid_td3(
             env_name=args.env,

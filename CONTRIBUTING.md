@@ -143,3 +143,7 @@ You may want to build the docs locally to preview your changes. Follow these ste
     ```
 
 3. A new directory `docs/build` will then be available. Open `docs/build/html/index.html` in your browser to preview the docs.
+
+For a PDF, run `make latexpdf` from `docs`. This also requires ImageMagick with
+SVG support, Chinese fonts, and a TeX installation with XeLaTeX, `ctex`,
+`latexmk`, and `xindy`.

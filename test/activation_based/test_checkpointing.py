@@ -4,7 +4,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import memopt, neuron
+from spikingjelly.activation_based import base, memopt, neuron
 
 
 @pytest.mark.parametrize(
@@ -110,6 +110,31 @@ def test_checkpoint_module_commits_neuron_state_once():
     _compare_module(reference, wrapped, torch.randn(6, 2, 3))
 
     assert torch.equal(module.v, reference.v)
+
+
+@pytest.mark.parametrize("with_buffer", [False, True])
+def test_checkpoint_chunks_reuse_first_queued_tensor(with_buffer):
+    class FirstProduct(base.MemoryModule):
+        def forward(self, x):
+            if not self.history:
+                self.history.append(x[0])
+            product = x * self.history[0]
+            return product * self.scale if self.scale is not None else product
+
+    module = FirstProduct()
+    module.register_memory("history", base.TensorQueue())
+    module.register_buffer("scale", torch.tensor(2.0) if with_buffer else None)
+    wrapped = memopt.checkpoint_module(module, chunks=3)
+    x = torch.arange(1.0, 8.0, requires_grad=True)
+    expected = x * x[0] * (2 if with_buffer else 1)
+    output = wrapped(x)
+    committed = module.history
+    torch.testing.assert_close(output, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(output.sum(), x), torch.autograd.grad(expected.sum(), x)
+    )
+    assert module.history is committed and len(committed) == 1
+    torch.testing.assert_close(module.history[0], x[0])
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

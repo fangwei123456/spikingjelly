@@ -569,7 +569,8 @@ def run_case(args: argparse.Namespace) -> dict[str, Any]:
             with precision.autocast_context():
                 output = model(graph_x)
         with nsys.region("loss", args.profile):
-            loss = criterion(output.mean(0), graph_target)
+            logits = output.mean(0) if output.ndim == 3 else output
+            loss = criterion(logits, graph_target)
         with nsys.region("backward", args.profile):
             precision.backward(loss, optimizer, step_optimizer=False)
         return loss, output

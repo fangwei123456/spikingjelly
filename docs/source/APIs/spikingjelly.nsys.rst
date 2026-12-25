@@ -54,10 +54,10 @@ fields are not displayed.
    inference step 1 | rank 0 of 2
    forward | stage 0 | microbatch 2
 
-尾部的 `` | rank``、`` | stage``、`` | microbatch`` 数值字段保留用于归因，
+尾部的 ``| rank``、``| stage``、``| microbatch`` 数值字段保留用于归因，
 不要将这些字段写进自定义 region 名称中。持续时间由 NSYS UI 显示，不写入标记。
 
-Trailing numeric `` | rank``, `` | stage`` and `` | microbatch`` fields are
+Trailing numeric ``| rank``, ``| stage`` and ``| microbatch`` fields are
 reserved for attribution; do not include them in custom region names.
 Durations are displayed by NSYS, not embedded in the labels.
 

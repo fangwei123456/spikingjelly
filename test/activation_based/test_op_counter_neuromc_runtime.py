@@ -1,6 +1,10 @@
+import weakref
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from spikingjelly.activation_based import layer, neuron, op_counter
@@ -125,18 +129,25 @@ def test_neuromc_exact_training_uses_bp_wg_and_optimizer():
     )
 
 
-def test_neuromc_report_classification_survives_context_exit():
-    model = nn.Linear(4, 3, bias=False)
-    x = torch.ones(1, requires_grad=True)
-    out = torch.empty_like(model.weight)
+def test_neuromc_square_linear_gradients_survive_context_exit():
+    model = nn.Linear(4, 4)
+    x = torch.ones(4, 4, requires_grad=True)
     profiler = op_counter.NeuroMCEnergyProfiler()
     profiler.bind_model(model)
-
     with profiler:
-        inside = profiler._gemm_backward_fragment_kind(x, x, out)
-    outside = profiler._gemm_backward_fragment_kind(x, x, out)
+        with profiler.stage("forward"):
+            out = model(x)
+        with profiler.stage("backward", phase="backward"):
+            out.sum().backward()
+        inside = profiler.get_report()
+    report = profiler.get_report()
 
-    assert inside == outside == "wg"
+    assert report.energy_by_core_type == inside.energy_by_core_type
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "fp_soma": 64,
+        "bp_grad": 64,
+        "wg": 64,
+    }
 
 
 def test_neuromc_runtime_supports_keyword_module_inputs():
@@ -209,17 +220,19 @@ def test_neuromc_repeated_module_calls_match_backward_inputs():
             (spike_out.sum() + dense_out.sum()).backward()
     report = profiler.get_report()
 
-    weight_grad_core_types = {
-        item["core_type"]
-        for item in report.mapping_summary
-        if item["op_name"] == "linear.backward.grad_weight"
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "fp_soma": 8,
+        "bp_grad": 8,
+        "wg": 8,
+        "ann_fe": 8,
+        "ann_be": 8,
+        "ann_we": 8,
     }
-    assert weight_grad_core_types == {"wg", "ann_we"}
 
 
-def test_neuromc_rejects_selective_backward_for_repeated_module():
+def test_neuromc_selective_backward_uses_the_executed_linear_call():
     model = nn.Linear(4, 2, bias=False)
-    spike = torch.tensor([[1.0, 0.0, 1.0, 0.0]])
+    spike = torch.tensor([[1.0, 0.0, 1.0, 0.0]], requires_grad=True)
     dense = torch.full((1, 4), 0.5)
     profiler = op_counter.NeuroMCEnergyProfiler()
     profiler.bind_model(model)
@@ -231,24 +244,310 @@ def test_neuromc_rejects_selective_backward_for_repeated_module():
         with profiler.stage("backward", phase="backward"):
             spike_out.sum().backward()
 
-    with pytest.raises(ValueError, match="selective backward"):
-        profiler.get_report()
+    report = profiler.get_report()
+    assert report.primitive_counts["totals"]["mac"] == 4 * 8
+    assert {
+        item["core_type"]
+        for item in report.mapping_summary
+        if item["phase"] == "backward"
+    } == {"bp_grad", "wg"}
 
 
-def test_neuromc_reentrant_checkpoint_matches_backward_input():
-    model = nn.Linear(4, 2, bias=False)
-    x = torch.randn(2, 4, requires_grad=True)
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_neuromc_checkpoint_matches_backward_input(reentrant):
+    model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 4))
+    x = torch.randn(4, 4, requires_grad=True)
     profiler = op_counter.NeuroMCEnergyProfiler()
     profiler.bind_model(model)
 
     with profiler:
         with profiler.stage("forward"):
-            out = checkpoint(model, x, use_reentrant=True)
+            out = checkpoint(model, x, use_reentrant=reentrant)
         with profiler.stage("backward", phase="backward"):
             out.sum().backward()
 
     report = profiler.get_report()
-    assert report.primitive_counts["totals"]["mac"] == 80
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "ann_fe": 128,
+        "ann_be": 128,
+        "ann_we": 128,
+    }
+
+
+@pytest.mark.parametrize(
+    ("model", "shape"),
+    [
+        (nn.Conv1d(2, 3, 1, bias=False), (1, 2, 4)),
+        (nn.Linear(2, 3, bias=False), (4, 2)),
+    ],
+)
+def test_neuromc_create_graph_counts_both_gradients(model, shape):
+    x = torch.randn(shape, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        with profiler.stage("backward", phase="backward"):
+            dx, dw = torch.autograd.grad(
+                out.sum(), (x, model.weight), create_graph=True
+            )
+    assert dx.requires_grad and dw.requires_grad
+    report = profiler.get_report()
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "ann_fe": 24,
+        "ann_be": 24,
+        "ann_we": 24,
+    }
+
+
+@pytest.mark.parametrize("create_graph", [False, True])
+def test_neuromc_rejects_matrix_gradient_without_profiled_forward(create_graph):
+    model = nn.Linear(4, 2)
+    x = torch.randn(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            model(x)
+            with profiler.suspend():
+                out = model(x)
+        with profiler.stage("backward", phase="backward"):
+            torch.autograd.grad(out.sum(), (x, model.weight), create_graph=create_graph)
+    with pytest.raises(ValueError, match="without a matching forward"):
+        profiler.get_report()
+
+
+def test_neuromc_loss_matrix_product_only_contributes_backward_cost():
+    model = nn.Linear(4, 3, bias=False)
+    x = torch.randn(2, 4, requires_grad=True)
+    target = torch.randn(3, 5)
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, x, target=target, loss_fn=lambda y, t: (y @ t).sum()
+    )
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "ann_fe": 24,
+        "ann_be": 24 + 30,
+        "ann_we": 24,
+    }
+
+
+def test_neuromc_loss_ignores_detached_5d_batchnorm_target():
+    model = nn.Linear(4, 3)
+    x = torch.randn(2, 4, requires_grad=True)
+    target = torch.randn(2, 3, 1, 1, 1)
+
+    def loss_fn(y, t):
+        return F.mse_loss(y, F.batch_norm(t, None, None, training=True).flatten(1))
+
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, x, target=target, loss_fn=loss_fn
+    )
+    assert report.primitive_counts["totals"]["mac"] == 3 * 2 * 4 * 3
+    assert "with_bn" not in report.counts_by_process_key
+
+
+@pytest.mark.parametrize("model", [nn.Linear(4, 4), nn.BatchNorm1d(4)])
+def test_neuromc_gradient_edge_survives_deleted_output(model):
+    x = torch.ones(3, 4, requires_grad=True)
+    grad = torch.ones_like(x)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+            output_ref = weakref.ref(out)
+            edge = torch.autograd.graph.get_gradient_edge(out)
+            del out
+        assert output_ref() is None
+        with profiler.stage("backward", phase="backward"):
+            torch.autograd.grad(edge, x, grad_outputs=grad)
+    assert [f["phase"] for f in profiler.get_report().mapping_summary] == [
+        "forward",
+        "backward",
+    ]
+
+
+@pytest.mark.parametrize("model", [nn.Linear(4, 4, bias=False), nn.BatchNorm1d(4)])
+def test_neuromc_rejects_same_shape_forward_from_another_thread(model):
+    spike = torch.ones(3, 4, requires_grad=True)
+    dense = torch.full_like(spike, 0.25, requires_grad=True)
+
+    def profile(other):
+        profiler = op_counter.NeuroMCEnergyProfiler()
+        profiler.bind_model(model)
+        with profiler:
+            with profiler.stage("forward"):
+                tracked = model(dense)
+            assert tracked.grad_fn._sequence_nr() == other.grad_fn._sequence_nr()
+            with profiler.stage("backward", phase="backward"):
+                (tracked + other).sum().backward()
+        return profiler.get_report()
+
+    # The first forward in each fresh thread can have the same autograd sequence.
+    with ThreadPoolExecutor(1) as producer, ThreadPoolExecutor(1) as consumer:
+        other = producer.submit(model, spike).result()
+        with pytest.raises(ValueError, match="without a matching forward"):
+            consumer.submit(profile, other).result()
+
+
+def test_neuromc_bmm_selective_gradients_on_retained_graph():
+    model = nn.Identity()
+    x = torch.ones(2, 4, 4, requires_grad=True)
+    w = torch.randn_like(x, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            loss = torch.bmm(x, w).sum()
+        with profiler.stage("input", phase="backward"):
+            torch.autograd.grad(loss, x, retain_graph=True)
+        with profiler.stage("weight", phase="backward"):
+            torch.autograd.grad(loss, w)
+    assert [
+        (f["stage"], f["core_type"], f["mac_count"])
+        for f in profiler.get_report().mapping_summary
+    ] == [("forward", "fp_soma", 128), ("input", "bp_grad", 128), ("weight", "wg", 128)]
+
+
+def test_neuromc_interrupted_backward_does_not_leak_into_next_profile():
+    def interrupt(*args):
+        raise RuntimeError("interrupted")
+
+    model = nn.Linear(4, 2)
+    x = torch.randn(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with pytest.raises(RuntimeError, match="interrupted"), profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        handle = out.grad_fn.register_hook(interrupt)
+        with profiler.stage("backward", phase="backward"):
+            out.sum().backward(retain_graph=True)
+    handle.remove()
+    with pytest.raises(ValueError, match="incomplete"):
+        profiler.get_report()
+
+    profiler.bind_model(model)
+    with profiler:
+        model(x)
+    out.sum().backward()
+    assert profiler.get_report().primitive_counts["totals"]["mac"] == 16
+
+
+@pytest.mark.parametrize("same_stage", [False, True])
+@pytest.mark.parametrize("failure", ["output", "node", "activation", "input"])
+def test_neuromc_retry_after_interrupted_matrix_backward(same_stage, failure):
+    def interrupt(*args):
+        raise RuntimeError("interrupted")
+
+    model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 2))
+    x = torch.randn(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            hidden = model[0](x)
+            out = model[1](hidden)
+        target = {"output": out, "node": out.grad_fn, "activation": hidden, "input": x}[
+            failure
+        ]
+        handle = target.register_hook(interrupt)
+        with profiler.stage("backward", phase="backward"):
+            with pytest.raises(RuntimeError, match="interrupted"):
+                out.sum().backward(retain_graph=True)
+            handle.remove()
+            with pytest.raises(ValueError, match="incomplete"):
+                profiler.get_report()
+            if same_stage:
+                out.sum().backward()
+        if not same_stage:
+            with profiler.stage("retry", phase="backward"):
+                out.sum().backward()
+        assert x.grad is not None
+        with pytest.raises(ValueError, match="incomplete"):
+            profiler.get_report()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_neuromc_batchnorm_backward_uses_its_own_input_and_time_steps(reverse):
+    model = layer.BatchNorm1d(4, step_mode="m")
+    spike = torch.ones(2, 3, 4, requires_grad=True)
+    dense = torch.full((3, 5, 4), 0.25, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            calls = [("spike", model(spike)), ("dense", model(dense))]
+        for stage, out in reversed(calls) if reverse else calls:
+            with profiler.stage(stage, phase="backward"):
+                out.sum().backward()
+    report = profiler.get_report()
+    assert len(report.mapping_summary) == 4
+    assert {
+        f["stage"]: (f["core_type"], f["loop_dims"]["T"], f["loop_dims"]["B"])
+        for f in report.mapping_summary
+        if f["phase"] == "backward"
+    } == {"spike": ("bp_bn", 2, 3), "dense": ("ann_bn_bp", 3, 5)}
+
+
+def test_neuromc_selective_and_retained_batchnorm_backward():
+    model = nn.BatchNorm1d(4)
+    x = torch.ones(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+            model(x * 0.5)
+        with profiler.stage("backward", phase="backward"):
+            out.sum().backward(retain_graph=True)
+            out.sum().backward()
+    report = profiler.get_report()
+    assert [f["core_type"] for f in report.mapping_summary] == [
+        "fp_bn",
+        "ann_bn",
+        "bp_bn",
+        "bp_bn",
+    ]
+
+
+def test_neuromc_rejects_unmatched_functional_batchnorm_backward():
+    x = torch.randn(3, 4, requires_grad=True)
+    out = F.batch_norm(x, None, None, training=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(nn.Identity())
+    with profiler:
+        with profiler.stage("forward"):
+            F.batch_norm(x, None, None, training=True)
+        with profiler.stage("backward", phase="backward"):
+            out.sum().backward()
+    with pytest.raises(
+        ValueError, match="BatchNorm backward without a matching forward"
+    ):
+        profiler.get_report()
+
+
+def test_neuromc_backward_stage_escaping_before_first_dispatch():
+    def interrupt(*args):
+        raise RuntimeError("interrupted")
+
+    model = nn.Linear(4, 2)
+    x = torch.randn(2, 4, requires_grad=True)
+    grad = torch.ones(2, 2)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        with profiler.stage("forward"):
+            out = model(x)
+        with (
+            out.register_hook(interrupt),
+            pytest.raises(RuntimeError, match="interrupted"),
+        ):
+            with profiler.stage("backward", phase="backward"):
+                out.backward(grad)
+    with pytest.raises(ValueError, match="incomplete"):
+        profiler.get_report()
 
 
 def test_neuromc_exact_plain_sgd_optimizer_is_supported():
@@ -492,49 +791,29 @@ def test_neuromc_exact_same_shape_functional_mm_backward_keeps_spike_and_ann_lab
     assert report.energy_by_core_type.get("wg", 0.0) > 0.0
 
 
-def test_neuromc_exact_mixed_hook_and_functional_mm_counts_both_paths():
+@pytest.mark.parametrize("bias", [False, True])
+def test_neuromc_counts_identical_linear_and_functional_calls(bias):
     class MixedModel(nn.Module):
         def __init__(self):
             super().__init__()
-            self.linear = nn.Linear(4, 4, bias=False)
-            self.weight = nn.Parameter(torch.randn(4, 3))
+            self.linear = nn.Linear(4, 3, bias=bias)
 
         def forward(self, x):
-            return self.linear(x)[:, :3] + torch.mm(x, self.weight)
+            return self.linear(x) + F.linear(x, self.linear.weight, self.linear.bias)
 
-    model = MixedModel()
-    x = (torch.rand(5, 4) > 0.5).float()
-
-    report = op_counter.estimate_neuromc_runtime_energy(model, x)
-
-    expected_mac = 5 * 4 * 4 + 5 * 4 * 3
-    assert report.primitive_counts["totals"]["mac"] == expected_mac
-    assert any(item["op_name"] == "linear.forward" for item in report.mapping_summary)
-    assert any(item["op_name"] == "aten.mm.default" for item in report.mapping_summary)
-
-
-def test_neuromc_exact_mixed_hook_and_functional_addmm_counts_both_paths():
-    class MixedModel(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.linear = nn.Linear(4, 4, bias=False)
-            self.bias = nn.Parameter(torch.randn(3))
-            self.weight = nn.Parameter(torch.randn(4, 3))
-
-        def forward(self, x):
-            return self.linear(x)[:, :3] + torch.addmm(self.bias, x, self.weight)
-
-    model = MixedModel()
-    x = (torch.rand(5, 4) > 0.5).float()
-
-    report = op_counter.estimate_neuromc_runtime_energy(model, x)
-
-    expected_mac = 5 * 4 * 4 + 5 * 4 * 3
-    assert report.primitive_counts["totals"]["mac"] == expected_mac
-    assert any(item["op_name"] == "linear.forward" for item in report.mapping_summary)
-    assert any(
-        item["op_name"] == "aten.addmm.default" for item in report.mapping_summary
+    report = op_counter.estimate_neuromc_runtime_energy(
+        MixedModel(),
+        torch.ones(2, 5, 4, requires_grad=True),
+        target=torch.zeros(2, 5, 3),
+        loss_fn=nn.MSELoss(),
     )
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == {
+        "fp_soma": 240,
+        "bp_grad": 240,
+        "wg": 240,
+    }
+    assert all(item["source"] == "trace" for item in report.mapping_summary)
+    assert len(report.mapping_summary) == 6
 
 
 def test_neuromc_exact_dense_linear_uses_ann_forward_path():
@@ -546,7 +825,7 @@ def test_neuromc_exact_dense_linear_uses_ann_forward_path():
     assert report.energy_by_core_type["ann_fe"] > 0.0
     assert report.energy_base_memory_pj > 0.0
     assert any(
-        item["op_name"] == "linear.forward"
+        item["op_name"] == "aten.mm.default"
         and item["core_type"] == "ann_fe"
         and item["input_precision_bits"] == 16
         for item in report.mapping_summary
@@ -562,7 +841,7 @@ def test_neuromc_exact_dense_conv2d_uses_ann_forward_path():
     assert report.energy_by_core_type["ann_fe"] > 0.0
     assert report.energy_base_memory_pj > 0.0
     assert any(
-        item["op_name"] == "conv.forward"
+        item["op_name"] == "aten.convolution.default"
         and item["core_type"] == "ann_fe"
         and item["input_precision_bits"] == 16
         for item in report.mapping_summary
@@ -582,21 +861,25 @@ def test_neuromc_exact_dense_training_uses_ann_backward_paths():
     assert report.energy_by_core_type["ann_fe"] > 0.0
     assert report.energy_by_core_type["ann_be"] > 0.0
     assert report.energy_by_core_type["ann_we"] > 0.0
+    assert report.primitive_counts["totals"]["mac"] == 3 * 3 * 8 * 4
 
 
-def test_neuromc_exact_dense_conv2d_backward_uses_ann_paths():
-    model = nn.Conv2d(2, 3, kernel_size=3, padding=1, bias=False)
-    x = torch.randn(3, 2, 5, 5)
-    grad_in = torch.randn_like(x)
-    grad_out = torch.randn(3, 3, 5, 5)
-    profiler = op_counter.NeuroMCEnergyProfiler()
-
-    fragments = profiler._make_conv_backward_fragments(
-        "backward", model, x, (grad_in,), (grad_out,)
+@pytest.mark.parametrize(
+    "grad_input, grad_weight", [(True, False), (False, True), (True, True)]
+)
+def test_neuromc_conv1d_backward_counts_requested_gradients(grad_input, grad_weight):
+    model = nn.Conv1d(4, 6, 3, groups=2, bias=False)
+    model.weight.requires_grad_(grad_weight)
+    x = torch.randn(2, 4, 7, requires_grad=grad_input)
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, x, target=torch.zeros(2, 6, 5), loss_fn=nn.MSELoss()
     )
-
-    assert {fragment.core_type for fragment in fragments} == {"ann_be", "ann_we"}
-    assert all(fragment.input_precision_bits == 16 for fragment in fragments)
+    expected = {"ann_fe": 360}
+    if grad_input:
+        expected["ann_be"] = 360
+    if grad_weight:
+        expected["ann_we"] = 360
+    assert {k: v["mac"] for k, v in report.counts_by_core_type.items()} == expected
 
 
 def test_neuromc_exact_dense_weight_grad_costs_more_than_spike_weight_grad():
@@ -674,16 +957,16 @@ def test_neuromc_exact_mixed_model_reports_ann_and_snn_paths():
     assert report.energy_by_core_type["ann_fe"] > 0.0
     assert report.energy_by_core_type["fp_soma"] > 0.0
     assert any(
-        item["op_name"] == "linear.forward" and item["core_type"] == "ann_fe"
+        item["op_name"] == "aten.addmm.default" and item["core_type"] == "ann_fe"
         for item in report.mapping_summary
     )
     assert any(
-        item["op_name"] == "linear.forward" and item["core_type"] == "fp_soma"
+        item["op_name"] == "aten.addmm.default" and item["core_type"] == "fp_soma"
         for item in report.mapping_summary
     )
 
 
-def test_neuromc_exact_dense_mixed_hook_and_functional_mm_use_ann_path():
+def test_neuromc_exact_dense_mixed_linear_and_functional_mm_use_ann_path():
     class MixedModel(nn.Module):
         def __init__(self):
             super().__init__()
@@ -707,7 +990,7 @@ def test_neuromc_exact_dense_mixed_hook_and_functional_mm_use_ann_path():
     )
 
 
-def test_neuromc_exact_dense_mixed_hook_and_functional_addmm_use_ann_path():
+def test_neuromc_exact_dense_mixed_linear_and_functional_addmm_use_ann_path():
     class MixedModel(nn.Module):
         def __init__(self):
             super().__init__()
@@ -816,6 +1099,13 @@ def test_neuromc_exact_conv3d_is_rejected():
         op_counter.estimate_neuromc_runtime_energy(model, x)
 
 
+def test_neuromc_rejects_transposed_convolution():
+    with pytest.raises(ValueError, match="non-transposed"):
+        op_counter.estimate_neuromc_runtime_energy(
+            nn.ConvTranspose2d(2, 4, 3), torch.randn(1, 2, 4, 4)
+        )
+
+
 def test_neuromc_bind_model_rejects_conv3d_before_registering_hooks():
     class MixedModel(nn.Module):
         def __init__(self):
@@ -861,19 +1151,17 @@ def test_neuromc_exact_memory_config_api():
     assert cfg.memory_instances["sram_2MB"].size_bits == 16_777_216
 
 
-def test_neuromc_exact_trace_events_do_not_retain_live_tensors():
+def test_neuromc_trace_releases_inputs_before_get_report():
     model = nn.Linear(4, 3, bias=False)
-    x = (torch.rand(2, 4) > 0.5).float()
-
     profiler = op_counter.NeuroMCEnergyProfiler()
     profiler.bind_model(model)
+    x = torch.rand(2, 4)
+    ref = weakref.ref(x)
     with profiler:
-        with profiler.stage("forward"):
-            _ = model(x)
-
-    assert profiler._trace_events
-    first_event = profiler._trace_events[0]
-    assert not any(torch.is_tensor(v) for v in first_event.args)
+        model(x).sum()
+        del x
+        assert ref() is None
+    assert profiler.get_report().primitive_counts["totals"]["mac"] == 24
 
 
 def test_neuromc_exact_optimizer_counts_mixed_parameter_shapes():
@@ -1089,7 +1377,7 @@ def test_neuromc_exact_multi_step_trace_batchnorm_is_rejected():
         op_counter.estimate_neuromc_runtime_energy(model, x)
 
 
-def test_neuromc_exact_multi_step_conv2d_uses_true_channel_and_time_dims():
+def test_neuromc_multi_step_conv2d_reports_executed_batch():
     model = layer.Conv2d(2, 3, kernel_size=3, padding=1, bias=False, step_mode="m")
     x = (torch.rand(4, 2, 2, 5, 5) > 0.5).float()
 
@@ -1098,13 +1386,40 @@ def test_neuromc_exact_multi_step_conv2d_uses_true_channel_and_time_dims():
     expected_mac = 4 * 2 * 2 * 3 * 5 * 5 * 3 * 3
     assert report.primitive_counts["totals"]["mac"] == expected_mac
     assert any(
-        item["loop_dims"]["T"] == 4
-        and item["loop_dims"]["B"] == 2
+        item["loop_dims"]["T"] == 1
+        and item["loop_dims"]["B"] == 8
         and item["loop_dims"]["C"] == 2
         and item["loop_dims"]["K"] == 3
         for item in report.mapping_summary
-        if item["op_name"] == "conv.forward"
+        if item["op_name"] == "aten.convolution.default"
     )
+
+
+@pytest.mark.parametrize(
+    ("model", "shape"),
+    [
+        (nn.Conv1d(4, 6, 3, groups=2), (4, 7)),
+        (
+            nn.Sequential(
+                layer.Conv2d(4, 6, 3, groups=2, padding="same", step_mode="m"),
+                layer.BatchNorm2d(6, step_mode="m"),
+                layer.Flatten(step_mode="m"),
+                layer.Linear(6 * 5 * 5, 8, step_mode="m"),
+            ),
+            (3, 2, 4, 5, 5),
+        ),
+    ],
+)
+def test_neuromc_inference_mode_matches_decomposed_aten(model, shape):
+    model.eval()
+    x = torch.randn(shape)
+    with torch.no_grad():
+        reference = op_counter.estimate_neuromc_runtime_energy(model, x)
+    with torch.inference_mode():
+        report = op_counter.estimate_neuromc_runtime_energy(model, x)
+    assert report.counts_by_core_type == reference.counts_by_core_type
+    assert report.memory_bits_by_level == reference.memory_bits_by_level
+    assert report.energy_by_core_type == reference.energy_by_core_type
 
 
 def test_neuromc_exact_multi_step_batchnorm2d_uses_true_channel_dim():
@@ -1143,7 +1458,7 @@ def test_neuromc_runtime_counts_only_the_executed_branch():
     assert len(left.mapping_summary) == len(right.mapping_summary) == 1
 
 
-def test_neuromc_rejects_functional_convolution_backward():
+def test_neuromc_functional_convolution_backward_matches_module():
     class FunctionalConv(nn.Module):
         def __init__(self):
             super().__init__()
@@ -1155,13 +1470,23 @@ def test_neuromc_rejects_functional_convolution_backward():
     model = FunctionalConv().train()
     x = torch.randn(1, 2, 5, 5, requires_grad=True)
 
-    with pytest.raises(ValueError, match="aten.convolution_backward.default"):
-        op_counter.estimate_neuromc_runtime_energy(
-            model,
+    def profile(module):
+        return op_counter.estimate_neuromc_runtime_energy(
+            module,
             x,
             target=torch.empty(0),
             loss_fn=lambda output, target: output.sum(),
         )
+
+    report = profile(model)
+    reference = profile(nn.Conv2d(2, 3, 3, bias=False))
+    assert report.energy_by_core_type == reference.energy_by_core_type
+    assert report.memory_bits_by_level == reference.memory_bits_by_level
+    assert {
+        f["core_type"]: f["mac_count"]
+        for f in report.mapping_summary
+        if f["op_name"] == "aten.convolution_backward.default"
+    } == {"ann_be": 486, "ann_we": 486}
 
 
 def test_neuromc_forward_mapping_counts_partial_sum_traffic():
@@ -1179,3 +1504,75 @@ def test_neuromc_forward_mapping_counts_partial_sum_traffic():
     assert report.energy_base_memory_pj == pytest.approx(43_398.080536705806)
     assert memory["sram"]["rh2l"] >= output_numel * (reduction_chunks - 1) * 16
     assert memory["sram"]["wl2h"] >= output_numel * reduction_chunks * 16
+
+
+class _ModuleAndFunctionalConv(nn.Module):
+    def __init__(self, conv, weight, stride):
+        super().__init__()
+        self.conv = conv
+        self.weight = nn.Parameter(weight)
+        self.stride = stride
+
+    def forward(self, a, b):
+        return self.conv(a).sum() + F.conv2d(b, self.weight, stride=self.stride).sum()
+
+
+@pytest.mark.parametrize(
+    ("conv", "weight_shape", "stride", "a_shape", "b_shape"),
+    [
+        # Same per-group signature as the functional call only because of groups.
+        (
+            nn.Conv2d(8, 8, 1, groups=2, bias=False),
+            (8, 4, 1, 1),
+            (1, 2),
+            (1, 8, 2, 2),
+            (1, 4, 2, 4),
+        ),
+        (nn.Conv2d(4, 8, 1, bias=False), (8, 4, 1, 1), 1, (1, 4, 2, 2), (1, 4, 2, 2)),
+    ],
+)
+def test_neuromc_counts_functional_conv_matching_a_module_conv(
+    conv, weight_shape, stride, a_shape, b_shape
+):
+    model = _ModuleAndFunctionalConv(conv, torch.randn(weight_shape), stride)
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, (torch.randn(a_shape), torch.randn(b_shape))
+    )
+
+    assert report.primitive_counts["totals"]["mac"] == 2 * 8 * 2 * 2 * 4
+
+
+@pytest.mark.parametrize("groups", [1, 4, 32])
+@pytest.mark.parametrize("spike", [False, True])
+def test_neuromc_weight_gradient_input_reuse_stays_within_groups(groups, spike):
+    model = nn.Conv2d(32, 32, 1, groups=groups, bias=False)
+    x = torch.ones(1, 32, 2, 2) if spike else torch.randn(1, 32, 2, 2)
+    forward = op_counter.estimate_neuromc_runtime_energy(model, x)
+    training = op_counter.estimate_neuromc_runtime_energy(
+        model, x, target=torch.zeros_like(x), loss_fn=nn.MSELoss()
+    )
+    reads = training.memory_bits_by_level["by_level_dir"]["sram"]["rh2l"]
+    reads -= forward.memory_bits_by_level["by_level_dir"]["sram"]["rh2l"]
+    # Both operands span 32 channels. Each can reuse up to 16 within its group.
+    elements = 128 * (2 if groups == 1 else 1)
+    assert reads == elements * ((1 if spike else 16) + 16)
+
+
+def test_neuromc_counts_matching_module_and_functional_bn_once_each():
+    class MixedBN(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.bn = nn.BatchNorm1d(4)
+
+        def forward(self, x):
+            return self.bn(x) + F.batch_norm(x, None, None, training=True)
+
+    report = op_counter.estimate_neuromc_runtime_energy(
+        MixedBN(),
+        torch.ones(3, 4, requires_grad=True),
+        target=torch.zeros(3, 4),
+        loss_fn=nn.MSELoss(),
+    )
+    assert [f["core_type"] for f in report.mapping_summary].count("fp_bn") == 2
+    assert [f["core_type"] for f in report.mapping_summary].count("bp_bn") == 2
+    assert len(report.mapping_summary) == 4

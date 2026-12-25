@@ -34,6 +34,14 @@ Spiking VGG
    :undoc-members:
    :show-inheritance:
 
+Spikformer
+--------------------------------------------------------
+
+.. automodule:: spikingjelly.activation_based.model.spikformer
+   :members: Spikformer, spikformer_ti, spikformer_s, spikformer_cifar10
+   :undoc-members:
+   :show-inheritance:
+
 QKFormer
 --------------------------------------------------------
 

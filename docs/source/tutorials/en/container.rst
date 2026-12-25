@@ -68,7 +68,7 @@ For a stateless ANN layer such as :class:`torch.nn.Conv2d`, which requires input
 
         # z_seq is identical to y_seq
 
-Layers such as Conv and Linear compute each sample independently and have no temporal dependency.\
+Layers such as Conv and Linear compute each sample independently and have no temporal dependency.
 We can use :func:`seq_to_ann_forward <spikingjelly.activation_based.functional.seq_to_ann_forward>` or :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>` to wrap, \
 which will reshape the input with ``shape = [T, N, *]`` to  ``shape = [TN, *]``, send data to ann layers, and reshape output to ``shape = [T, N, *]``. This combines the time steps into one call. Training-mode BatchNorm changes its results because its statistics cover T×N; the example uses eval mode:
 
@@ -221,7 +221,7 @@ The outputs are
 
 :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` and :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>` support only multi-step mode and cannot switch to single-step mode.
 
-:class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` works like the merged version of :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` and :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>`, which can be used to wrap stateless or stateful single-step modules.\
+:class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` works like the merged version of :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` and :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>`, which can be used to wrap stateless or stateful single-step modules.
 Specify whether the wrapped modules are stateless or stateful when creating this container. This container also supports switching step modes.
 
 Here is an example of wrapping a stateless layer:

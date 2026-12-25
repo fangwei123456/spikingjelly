@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import operator
 from collections import OrderedDict
 from pathlib import Path
@@ -11,9 +10,10 @@ import torch
 import torch.nn as nn
 from torch import fx
 from torch.fx.passes.shape_prop import ShapeProp
-from torch.utils._pytree import tree_map
+from torch.nn.modules.batchnorm import _BatchNorm
 
 from .. import base, layer, neuron
+from ..functional.conv_bn_fusion import _trace_graph_module, fuse_conv_bn_eval_modules
 from ...logger import logger
 
 try:
@@ -42,21 +42,23 @@ class _ExportTracer(NIRTorchTracer):
     after a successful trace so that model and container errors propagate.
     """
 
-    def __init__(self, module_types: tuple[type[nn.Module], ...]):
+    def __init__(self, module_types: tuple[type[nn.Module], ...], fuse_bn: bool):
         super().__init__(module_types)
         self.module_types = module_types
-        self.unsupported: dict[str, str] = {}
+        self.fuse_bn = fuse_bn
+        self.unsupported: dict[str, type[nn.Module]] = {}
+
+    def is_library_root(self, root: nn.Module) -> bool:
+        # User-defined roots are networks, even when they subclass a mapped layer.
+        return type(root).__module__.startswith(("torch.nn.", f"{_LIBRARY}.")) and (
+            self.is_leaf_module(root, "") or isinstance(root, base.StepModule)
+        )
 
     def trace(self, root: nn.Module, *args: Any, **kwargs: Any) -> fx.Graph:
-        # fx does not dispatch the root to call_module: check a library module as a
-        # child. A user-defined root is a network, so its own errors propagate.
-        if (
-            type(root) not in self.module_types
-            and type(root).__module__.startswith(("torch.nn.", f"{_LIBRARY}."))
-            and (self.is_leaf_module(root, "") or isinstance(root, base.StepModule))
-        ):
+        # FX does not dispatch the root to call_module: diagnose it as a child.
+        if type(root) not in self.module_types and self.is_library_root(root):
             wrapper = nn.Sequential(OrderedDict([(type(root).__name__, root)]))
-            _ExportTracer(self.module_types).trace(wrapper)
+            _ExportTracer(self.module_types, self.fuse_bn).trace(wrapper)
         graph = super().trace(root, *args, **kwargs)
         if self.unsupported:
             self._raise_unsupported(None)
@@ -73,7 +75,7 @@ class _ExportTracer(NIRTorchTracer):
             return super().call_module(m, forward, args, kwargs)
         name = self.path_of_module(m)
         if self.is_leaf_module(m, name):
-            self._record_unsupported(name, m)
+            self.unsupported[name] = type(m)
             return super().call_module(m, forward, args, kwargs)
         if (
             not isinstance(m, base.StepModule)
@@ -88,59 +90,45 @@ class _ExportTracer(NIRTorchTracer):
         try:
             output = super().call_module(m, forward, args, kwargs)
         except (fx.proxy.TraceError, TypeError) as error:
-            self._record_unsupported(name, m)
+            self.unsupported[name] = type(m)
             self._raise_unsupported(error)
         if any(
             (node.op == "call_function" and node.target is not operator.add)
             or (node.op == "call_method" and node.target != "add")
             for node in list(self.graph.nodes)[num_nodes:]
         ):
-            self._record_unsupported(name, m)
+            self.unsupported[name] = type(m)
         return output
-
-    def _record_unsupported(self, name: str, module: nn.Module) -> None:
-        cls = type(module)
-        self.unsupported[name] = f"{cls.__module__}.{cls.__qualname__}"
 
     def _raise_unsupported(self, cause: Optional[Exception]) -> None:
         modules = ", ".join(
-            f"'{name}' ({cls})" for name, cls in self.unsupported.items()
+            f"'{name}' ({cls.__module__}.{cls.__qualname__})"
+            for name, cls in self.unsupported.items()
         )
-        raise NotImplementedError(
-            f"NIR exchange does not support these modules: {modules}."
-        ) from cause
+        message = f"NIR exchange does not support these modules: {modules}."
+        if not self.fuse_bn and any(
+            issubclass(cls, _BatchNorm) for cls in self.unsupported.values()
+        ):
+            message += (
+                " Pass fuse_bn=True with an eval() model to fuse a BatchNorm that "
+                "directly follows a Conv1d or Conv2d; other BatchNorm placements "
+                "and other export restrictions stay unsupported."
+            )
+        raise NotImplementedError(message) from cause
 
 
 class _ModuleMapper:
-    def __init__(
-        self,
-        net: nn.Module,
-        example_input: torch.Tensor,
-        dt: float = 1e-4,
-    ):
+    def __init__(self, dt: float):
         self.dt = dt
-        self.net = net
         self.module_io_shape = {}
-        self.set_module_io_shape(example_input)
 
-    def set_module_io_shape(self, example_input: torch.Tensor):
-        # Memory slots can contain nested non-leaf tensors, which deepcopy rejects.
-        memories = tree_map(
-            lambda value: (
-                value.detach().clone()
-                if isinstance(value, torch.Tensor)
-                else copy.deepcopy(value)
-            ),
-            base.extract_memories(self.net),
-        )
-        try:
-            tracer = _ExportTracer(tuple(self.map_dict))
-            graph = tracer.trace(self.net)
-            gm = fx.GraphModule(tracer.root, graph)
+    def set_module_io_shape(
+        self, net: nn.Module, example_input: torch.Tensor, tracer: _ExportTracer
+    ) -> None:
+        with base._temporary_memories(net):
+            gm = _trace_graph_module(net, tracer)
             with torch.no_grad():
                 ShapeProp(gm).propagate(example_input)
-        finally:
-            base.load_memories(self.net, memories)
 
         for node in gm.graph.nodes:
             if node.op != "call_module":
@@ -334,6 +322,7 @@ def export_to_nir(
     example_input: torch.Tensor,
     save_path: Optional[Union[str, Path]] = None,
     dt: float = 1e-4,
+    fuse_bn: bool = False,
 ) -> nir.NIRGraph:
     r"""
     **API Language** - :ref:`中文 <export_to_nir-cn>` | :ref:`English <export_to_nir-en>`
@@ -352,6 +341,9 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
+    导出成功或失败后均恢复原有记忆对象，并清理形状推导时 FX 新增的张量常量。
+    默认导出时，NIRTorch 再次追踪原模型所产生的常量可能累积。
+
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
 
@@ -367,10 +359,17 @@ def export_to_nir(
         与大多数兼容 NIR 的框架一致
     :type dt: float
 
+    :param fuse_bn: 默认 ``False`` ，不支持 ``BatchNorm`` 。设为 ``True`` 时，
+        将紧跟在 ``Conv1d`` / ``Conv2d`` 后的 ``BatchNorm1d`` / ``BatchNorm2d``
+        融合进卷积。模型须已处于 ``eval()`` 模式，融合不原地修改模型或切换模式。
+        其他限制仍适用，例如不支持 ``Linear`` 后的 ``BatchNorm`` 。
+    :type fuse_bn: bool
+
     :return: 转换得到的 NIRGraph 对象
     :rtype: nir.NIRGraph
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
-    :raises ValueError: ``dt`` 非正，或 CUBALIF 衰减参数超出可转换范围
+    :raises ValueError: ``dt`` 非正，CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
+        ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
     :raises NotImplementedError: 模型使用 soft reset、grouped convolution 或 NIR 无法表示的层配置，
         或在上述诊断范围内调用了不支持的层，此时错误信息包含层的名称和类型
 
@@ -393,6 +392,10 @@ def export_to_nir(
     propagate unchanged. Unused modules do not prevent export; these diagnostics
     do not validate support for arbitrary FX operations.
 
+    On success or failure, export restores the original memory objects and removes
+    FX tensor constants from shape inference. With the default settings, constants
+    from NIRTorch's second trace of the original model can accumulate.
+
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
 
@@ -411,12 +414,20 @@ def export_to_nir(
         consistent with other frameworks that support NIR
     :type dt: float
 
+    :param fuse_bn: By default (``False``), ``BatchNorm`` is unsupported. With
+        ``True``, fold ``BatchNorm1d`` / ``BatchNorm2d`` directly after ``Conv1d`` /
+        ``Conv2d`` into the convolution. Fusion requires ``eval()`` and does not
+        modify the model in place or switch modes. Other restrictions still apply,
+        including no support for ``BatchNorm`` after ``Linear``.
+    :type fuse_bn: bool
+
     :return: the converted NIRGraph object
     :rtype: nir.NIRGraph
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
-    :raises ValueError: If ``dt`` is not positive or CUBALIF decay parameters
-        cannot be represented
+    :raises ValueError: If ``dt`` is not positive, CUBALIF decay parameters cannot
+        be represented, or ``fuse_bn=True`` while ``net`` is still in training
+        mode or a matched ``BatchNorm`` does not track running statistics
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
         or another layer configuration that NIR cannot represent, or calls
         unsupported layers within the diagnostic scope above; the message
@@ -429,10 +440,22 @@ def export_to_nir(
         )
     if dt <= 0:
         raise ValueError("dt must be positive.")
+    if fuse_bn and net.training:
+        raise ValueError("fuse_bn=True requires an eval() model.")
 
-    mapper = _ModuleMapper(net, example_input, dt=dt)
+    mapper = _ModuleMapper(dt)
+    module_map = mapper.map_dict
+    tracer = _ExportTracer(tuple(module_map), fuse_bn)
+    # Tracing a leaf as the FX root would inline its implementation.
+    if fuse_bn and (
+        not tracer.is_library_root(net)
+        or (type(net) is layer.StepModeContainer and net.step_mode == "s")
+    ):
+        net = fuse_conv_bn_eval_modules(net)
 
-    graph = nirtorch.torch_to_nir(net, mapper.map_dict, type_check=True)
+    mapper.set_module_io_shape(net, example_input, tracer)
+    with base._temporary_memories(net):
+        graph = nirtorch.torch_to_nir(net, module_map, type_check=True)
 
     if save_path is not None:
         nir.write(save_path, graph)

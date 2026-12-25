@@ -1,44 +1,27 @@
-import gym
 import random
-import numpy as np
+from functools import partial
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.distributions import Normal
-
 from torch.utils.tensorboard import SummaryWriter
+
 from spikingjelly.activation_based.examples.common.multiprocessing_env import (
     SubprocVecEnv,
+    _step_actor_critic,
 )
 
-
-# Use CUDA
-use_cuda = torch.cuda.is_available()
-device = torch.device("cuda" if use_cuda else "cpu")
-
-# Set Seed
-seed = 1
-
-random.seed(seed)
-np.random.seed(seed)
-
-torch.cuda.manual_seed(seed)
-torch.manual_seed(seed)
-torch.backends.cudnn.deterministic = True
-
-# Create Environments
 num_envs = 4
-env_name = "CartPole-v0"
+env_name = "CartPole-v1"
 
 
 def make_env():
-    def _thunk():
-        env = gym.make(env_name)
-        env.seed(seed)
-        return env
+    import gymnasium as gym
 
-    return _thunk
+    # Keep the 200-step horizon of CartPole-v0.
+    return partial(gym.make, env_name, max_episode_steps=200)
 
 
 # Neural Network
@@ -67,32 +50,32 @@ class ActorCritic(nn.Module):
 
 
 if __name__ == "__main__":
-    envs = [make_env() for i in range(num_envs)]
-    envs = SubprocVecEnv(envs)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    seed = 1
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.backends.cudnn.deterministic = True
+    make_cartpole = make_env()
+    envs = SubprocVecEnv([make_cartpole] * num_envs)
+    env = make_cartpole()
 
-    env = gym.make(env_name)
-    env.seed(seed)
-
-    def test_env(vis=False):
-        state = env.reset()
-        if vis:
-            env.render()
-        done = False
+    @torch.no_grad()
+    def test_env():
+        state, _ = env.reset(seed=seed if step_idx == test_interval else None)
         total_reward = 0
-        while not done:
+        while True:
             state = torch.FloatTensor(state).unsqueeze(0).to(device)
             dist, _ = model(state)
-            next_state, reward, done, _ = env.step(
+            state, reward, terminated, truncated, _ = env.step(
                 torch.max(dist.sample(), 1)[1].cpu().numpy()[0]
             )
-            state = next_state
-            if vis:
-                env.render()
             total_reward += reward
-        return total_reward
+            if terminated or truncated:
+                return total_reward
 
     # GAE
-    def compute_gae(next_value, rewards, masks, values, gamma=0.99, tau=0.95):
+    def compute_gae(next_value, rewards, masks, values, gamma, tau=0.95):
         values = values + [next_value]
         gae = 0
         returns = []
@@ -161,6 +144,8 @@ if __name__ == "__main__":
     print("State Num: %d, Action Num: %d" % (num_inputs, num_outputs))
 
     # Hyper params:
+    gamma = 0.99
+    test_interval = 100
     hidden_size = 32
     lr = 1e-3
     num_steps = 128
@@ -173,7 +158,7 @@ if __name__ == "__main__":
     max_steps = 10000
     step_idx = 0
 
-    state = envs.reset()
+    state = envs.reset(seed=seed)
 
     writer = SummaryWriter(log_dir="./log")
 
@@ -191,8 +176,8 @@ if __name__ == "__main__":
             dist, value = model(state)
 
             action = dist.sample()
-            next_state, reward, done, _ = envs.step(
-                torch.max(action, 1)[1].cpu().numpy()
+            next_state, reward, mask = _step_actor_critic(
+                envs, action.argmax(1).cpu().numpy(), model, device, gamma
             )
 
             log_prob = dist.log_prob(action)
@@ -200,8 +185,8 @@ if __name__ == "__main__":
 
             log_probs.append(log_prob)
             values.append(value)
-            rewards.append(torch.FloatTensor(reward).unsqueeze(1).to(device))
-            masks.append(torch.FloatTensor(1 - done).unsqueeze(1).to(device))
+            rewards.append(reward)
+            masks.append(mask)
 
             states.append(state)
             actions.append(action)
@@ -209,14 +194,14 @@ if __name__ == "__main__":
             state = next_state
             step_idx += 1
 
-            if step_idx % 100 == 0:
+            if step_idx % test_interval == 0:
                 test_reward = test_env()
                 print("Step: %d, Reward: %.2f" % (step_idx, test_reward))
                 writer.add_scalar("PPO-" + env_name + "/Reward", test_reward, step_idx)
 
         next_state = torch.FloatTensor(next_state).to(device)
         _, next_value = model(next_state)
-        returns = compute_gae(next_value, rewards, masks, values)
+        returns = compute_gae(next_value, rewards, masks, values, gamma)
 
         returns = torch.cat(returns).detach()
         log_probs = torch.cat(log_probs).detach()
@@ -232,4 +217,6 @@ if __name__ == "__main__":
     print("----------------------------")
     print("Complete")
 
+    envs.close()
+    env.close()
     writer.close()

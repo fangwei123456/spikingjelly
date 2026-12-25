@@ -17,7 +17,7 @@ class RAFNode(BaseNode):
         dt: float = 1.0,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
         step_mode: str = "s",
         store_v_seq: bool = False,
@@ -47,9 +47,9 @@ class RAFNode(BaseNode):
             v[t] &= \alpha (u[t-1]\sin\theta + v[t-1]\cos\theta)
 
         其中 :math:`\alpha = \exp(b\,dt)`，:math:`\theta = \omega\,dt`。状态
-        由两个实数张量 ``self.u``（实部，接收输入）和 ``self.v``（虚部，放电分量）
+        由两个实数张量 ``self.u`` （实部，接收输入）和 ``self.v`` （虚部，放电分量）
         表示，而非复数张量。放电依据 ``self.v`` 相对 ``v_threshold`` 判定；放电后
-        只重置 ``self.v``（复用 :class:`BaseNode` 的 soft/hard reset 规则），
+        只重置 ``self.v`` （复用 :class:`BaseNode` 的 soft/hard reset 规则），
         ``self.u`` 不受影响 —— 这正是产生放电后反弹（post-inhibitory rebound）
         的原因。
 
@@ -67,14 +67,15 @@ class RAFNode(BaseNode):
             将被重置为 ``v_reset``；若为 ``None``，则放电后 ``self.v`` 减去
             ``v_threshold``。``self.u`` 在任一情况下都不重置
         :type v_reset: Optional[float]
-        :param surrogate_function: 反向传播中用于近似阶跃函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: 是否在反向传播时将 reset 过程从计算图中分离
         :type detach_reset: bool
         :param step_mode: 步进模式，可选 ``'s'`` （单步）或 ``'m'`` （多步）
         :type step_mode: str
         :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，
-            是否保存所有时间步的放电分量序列 ``self.v_seq``（形状为
+            是否保存所有时间步的放电分量序列 ``self.v_seq`` （形状为
             ``[T, N, *]``）。若为 ``False``，仅保留最后一个时间步的 ``self.v``
             （形状为 ``[N, *]``），以降低内存开销
         :type store_v_seq: bool
@@ -126,9 +127,9 @@ class RAFNode(BaseNode):
             ``v_threshold`` will be subtracted from ``self.v``. ``self.u`` is
             never reset either way
         :type v_reset: Optional[float]
-        :param surrogate_function: surrogate function used to approximate the
-            gradient of the Heaviside step function during backpropagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param detach_reset: whether to detach the reset operation from the
             computation graph
         :type detach_reset: bool

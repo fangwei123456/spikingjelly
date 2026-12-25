@@ -48,7 +48,8 @@ Edges between `activation_based` modules are in `activation-based`.
 - **One private operator package.** Fused kernels live in `ops`. Only `functional`,
   `neuron`, `precision` and `timing_based` import it.
 - **Optional dependencies are extras.** Triton, NIR, Megatron, SGLang, Transformer
-  Engine and Qwen are extras; Lava and Lynxi SDKs are installed separately. Base
+  Engine, Qwen, Lightning and the RL and speech examples are extras.
+  Lava and Lynxi SDKs are installed separately. Base
   imports must not require them. They load lazily or inside `try`/`except`, with a
   clear `ImportError` when a feature needs them.
 - **`SJ_*` environment variables are the configuration surface.** `configure` reads

@@ -323,6 +323,10 @@ class ConvTranspose1d(nn.ConvTranspose1d, base.StepModule):
 
         其他的参数API参见 :class:`torch.nn.ConvTranspose1d`
 
+        ``forward`` 接受可选参数 ``output_size``，含义与
+        :meth:`torch.nn.ConvTranspose1d.forward` 相同。多步模式下输入形状为
+        ``[T, N, C, L]``，``output_size`` 在展平 ``[T, N]`` 后传递给底层 PyTorch 模块。
+
         ----
 
         .. _ConvTranspose1d.__init__-en:
@@ -333,6 +337,11 @@ class ConvTranspose1d(nn.ConvTranspose1d, base.StepModule):
         :type step_mode: str
 
         Refer to :class:`torch.nn.ConvTranspose1d` for other parameters' API
+
+        ``forward`` accepts an optional ``output_size`` with the same meaning as in
+        :meth:`torch.nn.ConvTranspose1d.forward`. In multi-step mode the input has
+        ``shape=[T, N, C, L]`` and ``output_size`` is passed to the underlying PyTorch
+        module after ``[T, N]`` are flattened.
         """
         super().__init__(
             in_channels,
@@ -351,14 +360,15 @@ class ConvTranspose1d(nn.ConvTranspose1d, base.StepModule):
     def extra_repr(self):
         return super().extra_repr() + f", step_mode={self.step_mode}"
 
-    def forward(self, x: Tensor):
+    def forward(self, x: Tensor, output_size: Optional[Sequence[int]] = None) -> Tensor:
         if self.step_mode == "s":
-            return super().forward(x)
+            return super().forward(x, output_size)
         if x.dim() != 4:
             raise ValueError(
                 f"expected x with shape [T, N, C, L], but got x with shape {x.shape}!"
             )
-        return functional.seq_to_ann_forward(x, (super().forward,))
+        sup = super().forward
+        return functional.seq_to_ann_forward(x, (lambda y: sup(y, output_size),))
 
 
 class ConvTranspose2d(nn.ConvTranspose2d, base.StepModule):
@@ -390,6 +400,10 @@ class ConvTranspose2d(nn.ConvTranspose2d, base.StepModule):
 
         其他的参数API参见 :class:`torch.nn.ConvTranspose2d`
 
+        ``forward`` 接受可选参数 ``output_size``，含义与
+        :meth:`torch.nn.ConvTranspose2d.forward` 相同。多步模式下输入形状为
+        ``[T, N, C, H, W]``，``output_size`` 在展平 ``[T, N]`` 后传递给底层 PyTorch 模块。
+
         ----
 
         .. _ConvTranspose2d.__init__-en:
@@ -400,6 +414,11 @@ class ConvTranspose2d(nn.ConvTranspose2d, base.StepModule):
         :type step_mode: str
 
         Refer to :class:`torch.nn.ConvTranspose2d` for other parameters' API
+
+        ``forward`` accepts an optional ``output_size`` with the same meaning as in
+        :meth:`torch.nn.ConvTranspose2d.forward`. In multi-step mode the input has
+        ``shape=[T, N, C, H, W]`` and ``output_size`` is passed to the underlying PyTorch
+        module after ``[T, N]`` are flattened.
         """
         super().__init__(
             in_channels,
@@ -418,14 +437,15 @@ class ConvTranspose2d(nn.ConvTranspose2d, base.StepModule):
     def extra_repr(self):
         return super().extra_repr() + f", step_mode={self.step_mode}"
 
-    def forward(self, x: Tensor):
+    def forward(self, x: Tensor, output_size: Optional[Sequence[int]] = None) -> Tensor:
         if self.step_mode == "s":
-            return super().forward(x)
+            return super().forward(x, output_size)
         if x.dim() != 5:
             raise ValueError(
                 f"expected x with shape [T, N, C, H, W], but got x with shape {x.shape}!"
             )
-        return functional.seq_to_ann_forward(x, (super().forward,))
+        sup = super().forward
+        return functional.seq_to_ann_forward(x, (lambda y: sup(y, output_size),))
 
 
 class ConvTranspose3d(nn.ConvTranspose3d, base.StepModule):
@@ -457,6 +477,10 @@ class ConvTranspose3d(nn.ConvTranspose3d, base.StepModule):
 
         其他的参数API参见 :class:`torch.nn.ConvTranspose3d`
 
+        ``forward`` 接受可选参数 ``output_size``，含义与
+        :meth:`torch.nn.ConvTranspose3d.forward` 相同。多步模式下输入形状为
+        ``[T, N, C, D, H, W]``，``output_size`` 在展平 ``[T, N]`` 后传递给底层 PyTorch 模块。
+
         ----
 
         .. _ConvTranspose3d.__init__-en:
@@ -467,6 +491,11 @@ class ConvTranspose3d(nn.ConvTranspose3d, base.StepModule):
         :type step_mode: str
 
         Refer to :class:`torch.nn.ConvTranspose3d` for other parameters' API
+
+        ``forward`` accepts an optional ``output_size`` with the same meaning as in
+        :meth:`torch.nn.ConvTranspose3d.forward`. In multi-step mode the input has
+        ``shape=[T, N, C, D, H, W]`` and ``output_size`` is passed to the underlying PyTorch
+        module after ``[T, N]`` are flattened.
         """
         super().__init__(
             in_channels,
@@ -485,15 +514,16 @@ class ConvTranspose3d(nn.ConvTranspose3d, base.StepModule):
     def extra_repr(self):
         return super().extra_repr() + f", step_mode={self.step_mode}"
 
-    def forward(self, x: Tensor):
+    def forward(self, x: Tensor, output_size: Optional[Sequence[int]] = None) -> Tensor:
         if self.step_mode == "s":
-            return super().forward(x)
+            return super().forward(x, output_size)
         if x.dim() != 6:
             raise ValueError(
                 "expected x with shape [T, N, C, D, H, W], "
                 f"but got x with shape {x.shape}!"
             )
-        return functional.seq_to_ann_forward(x, (super().forward,))
+        sup = super().forward
+        return functional.seq_to_ann_forward(x, (lambda y: sup(y, output_size),))
 
 
 class GroupNorm(nn.GroupNorm, base.StepModule):

@@ -14,7 +14,7 @@ SpikingJelly 的 **核心神经元模块** 提供了规范神经元抽象。
 ----
 
 SpikingJelly's **core neuron modules** provide canonical and stable neuron abstractions.
-These neurons represent widely accepted models in SNN (SNN) literature and are designed to serve as
+These neurons represent widely accepted models in the SNN literature and are designed to serve as
 fundamental building blocks for both research and practical applications.
 
 The main criteria for inclusion in this category are:
@@ -70,10 +70,10 @@ Parallel Spiking Neuron Family
 FlexSN
 -------------
 
-FlexSN automatically uses its Torch implementation on CPU. On CUDA it selects
-the fused Triton implementation for supported cores and uses the Torch/HOP path
-for supported compositions that cannot be fused. Its constructor has no backend
-parameter.
+FlexSN uses Torch on CPU. Multi-step CUDA calls use fused Triton kernels when
+both the core and input dtype are supported. Unsupported input dtypes such as
+``torch.float64`` and cores that cannot be fused use Torch/HOP.
+The constructor has no backend parameter.
 
 
 .. automodule:: spikingjelly.activation_based.neuron.flexsn

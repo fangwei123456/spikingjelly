@@ -267,10 +267,14 @@ English version: :doc:`../en/monitor`
 
             [[0.4966, 0.6030]]])]
 
-记录模块的输出梯度 :math:`\frac{\partial L}{\partial Y}`
+.. _frac-partial-l-partial-y:
+
+记录模块的输出梯度
 --------------------------------------------------------------------------------------
-如果我们想要记录每一层脉冲神经元的输出梯度 :math:`\frac{\partial L}{\partial S}`，则可以使用 \
-:class:`spikingjelly.activation_based.monitor.GradOutputMonitor` 轻松实现：
+
+:class:`spikingjelly.activation_based.monitor.GradOutputMonitor` 记录损失 :math:`L`
+对模块输出 :math:`Y` 的梯度 :math:`\frac{\partial L}{\partial Y}`。
+对脉冲神经元，输出是脉冲 :math:`S`，记录的梯度为 :math:`\frac{\partial L}{\partial S}`。
 
 .. code-block:: python
 
@@ -302,9 +306,13 @@ English version: :doc:`../en/monitor`
 由于我们使用 ``.sum().backward()``，因而损失传给最后一层输出脉冲的梯度全为1。
 
 
-记录模块的输入梯度 :math:`\frac{\partial L}{\partial X}`
+.. _frac-partial-l-partial-x:
+
+记录模块的输入梯度
 --------------------------------------------------------------------------------------
-使用 :class:`spikingjelly.activation_based.monitor.GradInputMonitor` 可以轻松记录模块的输入梯度 :math:`\frac{\partial L}{\partial X}`。
+
+:class:`spikingjelly.activation_based.monitor.GradInputMonitor` 记录损失 :math:`L`
+对模块输入 :math:`X` 的梯度 :math:`\frac{\partial L}{\partial X}`。
 
 构建一个较深的网络，修改替代函数的 ``alpha``，并比较输入梯度的幅值：
 

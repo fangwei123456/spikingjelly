@@ -18,11 +18,11 @@ class QIFNode(BaseNode):
         v_threshold: float = 1.0,
         v_rest: float = 0.0,
         v_reset: Optional[float] = -0.1,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         """
         **API Language** - :ref:`中文 <QIFNode.__init__-cn>` | :ref:`English <QIFNode.__init__-en>`
 
@@ -60,8 +60,9 @@ class QIFNode(BaseNode):
             若为 ``None``，则放电后膜电位减去 ``v_threshold``
         :type v_reset: Optional[float]
 
-        :param surrogate_function: 反向传播中用于近似阶跃函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: 是否在反向传播时将 reset 过程从计算图中分离
         :type detach_reset: bool
@@ -69,8 +70,8 @@ class QIFNode(BaseNode):
         :param step_mode: 步进模式，可选 ``'s'`` （单步）或 ``'m'`` （多步）
         :type step_mode: str
 
-        :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，是否保存所有时间步的膜电位序列 ``self.v_seq``（形状为 ``[T, N, *]``）。
-            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v``（形状为 ``[N, *]``），以降低内存开销。
+        :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，是否保存所有时间步的膜电位序列 ``self.v_seq`` （形状为 ``[T, N, *]``）。
+            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v`` （形状为 ``[N, *]``），以降低内存开销。
             当 ``step_mode = 's'`` 时，每个时间步结束后的膜电位会被追加到 ``self.v_seq``，直到调用 ``reset()``；
             每一步都会复制整个序列，因此该选项主要用于监控和调试
         :type store_v_seq: bool
@@ -109,9 +110,9 @@ class QIFNode(BaseNode):
             will be reset to ``v_reset`` after firing; otherwise, ``v_threshold`` will be subtracted
         :type v_reset: Optional[float]
 
-        :param surrogate_function: surrogate function used to approximate the gradient
-            of the Heaviside step function during backpropagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: whether to detach the reset operation from the computation graph
         :type detach_reset: bool
@@ -201,11 +202,11 @@ class EIFNode(BaseNode):
         v_threshold: float = 1.0,
         v_rest: float = 0.0,
         v_reset: Optional[float] = -0.1,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         """
         **API Language** - :ref:`中文 <EIFNode.__init__-cn>` | :ref:`English <EIFNode.__init__-en>`
 
@@ -244,8 +245,9 @@ class EIFNode(BaseNode):
         :param v_rest: 静息电位
         :type v_rest: float
 
-        :param surrogate_function: 反向传播中用于近似阶跃函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: 是否在反向传播时将 reset 过程从计算图中分离
         :type detach_reset: bool
@@ -253,8 +255,8 @@ class EIFNode(BaseNode):
         :param step_mode: 步进模式，可选 ``'s'`` （单步）或 ``'m'`` （多步）
         :type step_mode: str
 
-        :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，是否保存所有时间步的膜电位序列 ``self.v_seq``（形状为 ``[T, N, *]``）。
-            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v``（形状为 ``[N, *]``），以降低内存开销。
+        :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，是否保存所有时间步的膜电位序列 ``self.v_seq`` （形状为 ``[T, N, *]``）。
+            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v`` （形状为 ``[N, *]``），以降低内存开销。
             当 ``step_mode = 's'`` 时，每个时间步结束后的膜电位会被追加到 ``self.v_seq``，直到调用 ``reset()``；
             每一步都会复制整个序列，因此该选项主要用于监控和调试
         :type store_v_seq: bool
@@ -294,9 +296,9 @@ class EIFNode(BaseNode):
         :param v_rest: resting potential
         :type v_rest: float
 
-        :param surrogate_function: surrogate function used to approximate the gradient
-            of the Heaviside step function during backpropagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: whether to detach the reset operation from the computation graph
         :type detach_reset: bool

@@ -221,6 +221,7 @@ for validation and test, supplying the appropriate dataset.
 
 .. list-table:: Vision and LLM inference interface roles
     :header-rows: 1
+    :widths: 20 14 23 20 23
 
     * - Scenario
       - Ground truth
@@ -594,6 +595,7 @@ peak allocated memory among all ranks.
 
 .. list-table:: Vision results across all topologies at fixed ``G=32``
     :header-rows: 1
+    :widths: 20 9 18 17 18 18
 
     * - Topology
       - GPUs

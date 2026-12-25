@@ -345,7 +345,7 @@ After training, we can convert this SNN to Lava DL and check the accuracy:
 
     print('test acc[lava dl] =', test_acc)
 
-Finally, we can export the SNN in Lava DL format to an hdf5 file, which can then be read by Lava. Lava can rebuild the SNN and run the SNN on Loihi, or the CPU-simulated Loihi.\
+Finally, we can export the SNN in Lava DL format to an hdf5 file, which can then be read by Lava. Lava can rebuild the SNN and run the SNN on Loihi, or the CPU-simulated Loihi.
 Refer to `Network Exchange (NetX) Library <https://lava-nc.org/dl.html#network-exchange-netx-library>`_ for more details.
 
 The export function is:

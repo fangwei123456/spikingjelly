@@ -334,6 +334,25 @@ them through the fixed NeuroMC weight-stationary FE/BE/WE mapping and v1 cost
 table. Results follow the executed branches, call counts, and tensor shapes;
 unexecuted modules do not enter the report.
 
+For Conv1d, Conv2d, Linear and BatchNorm, module and functional calls use the same ATen
+trace. Each call contributes once, even if several calls share weights and
+shapes. Convolution backward uses the requested gradients. For matrix products,
+the profiler matches the observed products to the input and weight gradients
+returned by the corresponding autograd node. Checkpoint replay supplies
+gradient metadata without adding a second forward charge.
+
+When reading per-operation results, use ``aten.convolution.default`` and
+``aten.convolution_backward.default`` for convolutions. Linear operations appear
+as ``aten.mm.default``, ``aten.addmm.default`` or ``aten.bmm.default``.
+Under ``torch.inference_mode()`` PyTorch can dispatch ``aten.conv1d``,
+``aten.conv2d`` or ``aten.linear`` directly. The report uses the dispatched name.
+In ``mapping_summary``, use ``phase`` and ``core_type`` to distinguish forward,
+input gradients and weight gradients. These entries have ``source="trace"``
+and ``T=1``. For a convolution over four steps of two samples, ``B=8``.
+For a matrix product, ``B`` counts all rows across the batch. BatchNorm keeps
+the names ``bn.forward`` and ``bn.backward`` with ``source="trace"``.
+Multi-step BatchNorm keeps its time dimension for per-step statistics.
+
 The author code uses ZigZag to derive MAC, partial-sum, and memory traffic from
 static workloads and mappings. SpikingJelly does not invoke ZigZag at runtime;
 it applies the same fixed 16x16 weight-stationary mapping to captured fragments.
@@ -342,7 +361,8 @@ The runtime calculation depends on fragment shapes, not network names or layer I
 
 The convenience function always runs forward. Adding
 ``target`` and ``loss_fn`` runs backward; adding ``optimizer`` also estimates
-the optimizer stage. Use
+the optimizer stage. Constructing the loss adds no forward cost. The profiler
+retains matrix product and BatchNorm metadata from the loss for backward. Use
 :class:`NeuroMCEnergyProfiler <spikingjelly.activation_based.op_counter.neuromc.core.NeuroMCEnergyProfiler>`
 for manual stages.
 
@@ -354,8 +374,18 @@ Its main limits are:
   name reused in one context must keep the same options;
 * the convenience function clears existing gradients but does not call
   ``optimizer.step()`` or update parameters;
-* repeated calls to one module must all participate in backward; selective
-  backward through only some calls is rejected as ambiguous;
+* transposed and 3D convolutions are unsupported. The profiler rejects matrix
+  gradients it cannot associate with a profiled forward call;
+* repeated Conv, Linear and BatchNorm calls support selective backward.
+  BatchNorm gradients use the input precision and dimensions of their own
+  forward, even on a retained graph. Matrix and BatchNorm gradients whose
+  forward ran outside the profile or under ``suspend()`` invalidate the report;
+* ``create_graph=True`` still counts first-order gradients. If checkpoint
+  replay and gradients cannot be distinguished, or a profiled backward is
+  interrupted, ``get_report()`` raises ``ValueError``. If you catch an error
+  before any ATen operation runs, let it propagate out of the backward stage
+  so the profiler can detect it. Rebind the
+  model and enter a fresh profiling context to measure a retry;
 * results come from a hardware model, not measurements from a real chip.
 
 SpikeSim Runtime Energy

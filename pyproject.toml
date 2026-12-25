@@ -36,6 +36,7 @@ dependencies = [
     "matplotlib",
     "numpy",
     "packaging",
+    "rars>=0.13.6",
     "requests",
     "SciencePlots",
     "scipy",
@@ -53,7 +54,15 @@ license-files = ["LICENSE", "LICENSES/NOTICE"]
 [project.optional-dependencies]
 triton = ["triton>=3.2.0"]
 nir = ["nir>=1.0.7,<2", "nirtorch>=2.6,<2.7"]
-lightning = ["lightning", "jsonargparse[signatures]"]
+lightning = ["lightning", "jsonargparse[signatures]", "pillow", "torchmetrics"]
+rl = [
+    "ale-py>=0.10",
+    "cloudpickle",
+    "gymnasium[atari,box2d,classic-control,mujoco]>=1.1,<2",
+    "opencv-python-headless",
+]
+# torchaudio.load uses SoundFile on older releases and TorchCodec from 2.9.
+speech = ["soundfile", "torchcodec"]
 megatron = [
     "megatron-core==0.18.2; python_version >= '3.12'",
     "psutil; python_version >= '3.12'",

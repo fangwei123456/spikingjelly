@@ -142,7 +142,7 @@ Parse the command-line arguments, then pass them to your trainer:
     args = trainer.get_args_parser().parse_args()
     trainer.main(args)
 
-``Trainer`` will calculate ``Acc@1, Acc@5, loss`` on the training and test dataset, and save them by ``tensorboard``. The model weights of the latest epoch and the maximum test accuracy will also be saved.\ 
+``Trainer`` will calculate ``Acc@1, Acc@5, loss`` on the training and test dataset, and save them by ``tensorboard``. The model weights of the latest epoch and the maximum test accuracy will also be saved.
 ``Trainer`` also supports Distributed Data Parallel (DDP) training.
 
 Training on ImageNet

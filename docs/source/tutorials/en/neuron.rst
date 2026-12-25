@@ -36,7 +36,9 @@ Start with the parameters for the threshold, reset and gradient. See the API doc
     - ``v_reset``: reset voltage of this neurons layer. If not ``None``, the neuron's voltage will be set to ``v_reset``
             after firing a spike. If ``None``, the neuron's voltage will subtract ``v_threshold`` after firing a spike
 
-    - ``surrogate_function``: the function for calculating surrogate gradients of the heaviside step function in backward
+    - ``surrogate_function``: the function that approximates the spike gradient during backpropagation.
+      If you omit it or pass ``None``, each ``IFNode`` creates its own ``surrogate.Sigmoid()``.
+      To share a surrogate across layers, pass the same object to each layer explicitly.
 
 
 The number of IFNode neurons is determined by the shape of the first input after initialization or ``reset()``.
@@ -163,7 +165,8 @@ where :math:`X[t]` is the external input. To avoid confusion, we use :math:`H[t]
 
 The neuronal dynamics can be described by the following figure (the figure is cited from `Incorporating Learnable Membrane Time Constant to Enhance Learning of Spiking Neural Networks <https://arxiv.org/abs/2007.05785>`_):
 
-.. image:: ../../_static/tutorials/neuron/neuron.*
+.. image:: ../../_static/tutorials/neuron/neuron.png
+    :alt: Charge, fire and reset over two time steps. The post-reset voltage carries over to the next step.
     :width: 100%
 
 

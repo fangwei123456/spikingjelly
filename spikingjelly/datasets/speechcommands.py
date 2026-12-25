@@ -227,18 +227,22 @@ class SpeechCommands(Dataset):
                 self.label_dict.get(os.path.split(relpath)[0])
                 for relpath in self._walker
             ]
-            label_weights = 1.0 / np.unique(labels, return_counts=True)[1]
+            unique_labels, label_counts = np.unique(labels, return_counts=True)
+            label_weights = 1.0 / label_counts
+            # Labels need not be 0..K-1 (e.g. "_silence_" mapped to 0), so look up
+            # each label's position instead of indexing by its value.
+            label_index = {label: i for i, label in enumerate(unique_labels.tolist())}
             if self.silence_cnt == 0:
                 label_weights /= np.sum(label_weights)
                 self.weights = torch.DoubleTensor(
-                    [label_weights[label] for label in labels]
+                    [label_weights[label_index[label]] for label in labels]
                 )
             else:
                 silence_weight = 1.0 / self.silence_cnt
                 total_weight = np.sum(label_weights) + silence_weight
                 label_weights /= total_weight
                 self.weights = torch.DoubleTensor(
-                    [label_weights[label] for label in labels]
+                    [label_weights[label_index[label]] for label in labels]
                     + [silence_weight / total_weight] * self.silence_cnt
                 )
 

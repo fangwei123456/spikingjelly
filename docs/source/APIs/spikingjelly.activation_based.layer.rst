@@ -11,8 +11,8 @@ spikingjelly.activation_based.layer package
 
    .. code:: python
 
-      from spikingjelly.activation_based.layer import SeqToANNContainer # 推荐 ✅
-      from spikingjelly.activation_based.layer.container import SeqToANNContainer # 不推荐 ❌
+      from spikingjelly.activation_based.layer import SeqToANNContainer  # 推荐
+      from spikingjelly.activation_based.layer.container import SeqToANNContainer  # 不推荐
 
    **API Stability Notice**
 
@@ -22,8 +22,8 @@ spikingjelly.activation_based.layer package
 
    .. code:: python
 
-      from spikingjelly.activation_based.layer import SeqToANNContainer # recommended ✅
-      from spikingjelly.activation_based.layer.container import SeqToANNContainer # not recommended ❌
+      from spikingjelly.activation_based.layer import SeqToANNContainer  # recommended
+      from spikingjelly.activation_based.layer.container import SeqToANNContainer  # not recommended
 
 Containers
 ++++++++++

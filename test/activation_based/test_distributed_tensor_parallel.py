@@ -97,6 +97,18 @@ def _vision_tp_worker(rank: int, store_path: str, device_type: str) -> None:
             reference_output.square().mean().backward()
             candidate_output.square().mean().backward()
             torch.testing.assert_close(x_candidate.grad, x_reference.grad)
+
+            if isinstance(config, SpikformerConfig):
+                assert candidate_output.shape == (1, 7)
+                functional.reset_net(reference)
+                functional.reset_net(candidate)
+                dense_steps = reference.head(reference.forward_features(x_reference))
+                tp_steps = candidate.head(candidate.forward_features(x_candidate))
+                torch.testing.assert_close(tp_steps, dense_steps)
+                torch.testing.assert_close(
+                    torch.autograd.grad(tp_steps.square().mean(), x_candidate),
+                    torch.autograd.grad(dense_steps.square().mean(), x_reference),
+                )
     finally:
         dist.destroy_process_group()
 
@@ -179,6 +191,25 @@ def test_channel_tp_matches_dense_multistep_forward_and_backward(device_type):
             nprocs=2,
             join=True,
         )
+
+
+@pytest.mark.parametrize(
+    ("training", "track_running_stats"), [(False, True), (True, False)]
+)
+def test_channel_shard_batch_norm_accepts_cumulative_momentum(
+    training, track_running_stats
+):
+    torch.manual_seed(0)
+    source = layer.BatchNorm2d(
+        4, momentum=None, track_running_stats=track_running_stats
+    ).train(training)
+    batch_norm = ChannelShardBatchNorm2d(copy.deepcopy(source), None).train(training)
+    for _ in range(2):
+        x = torch.randn(2, 4, 3, 3)
+        torch.testing.assert_close(batch_norm(x), source(x))
+    if track_running_stats:
+        torch.testing.assert_close(batch_norm.running_mean, source.running_mean)
+        torch.testing.assert_close(batch_norm.running_var, source.running_var)
 
 
 def test_channel_shard_batch_norm_updates_stats_once_under_memopt():

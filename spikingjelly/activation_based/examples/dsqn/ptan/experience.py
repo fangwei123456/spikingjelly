@@ -1,13 +1,14 @@
-import collections
 from collections import deque, namedtuple
 
-import gym
+import gymnasium as gym
 import numpy as np
 
 from .agent import BaseAgent
 
 # one single experience step
-Experience = namedtuple("Experience", ["state", "action", "reward", "done"])
+Experience = namedtuple(
+    "Experience", ["state", "action", "reward", "done", "last_state"]
+)
 
 
 class ExperienceSource:
@@ -17,16 +18,19 @@ class ExperienceSource:
     Every experience contains n list of Experience entries
     """
 
-    def __init__(self, env, agent, steps_count=2, steps_delta=1, vectorized=False):
+    def __init__(
+        self, env, agent, steps_count=2, steps_delta=1, vectorized=False, seed=None
+    ):
         """
         Create simple experience source
         :param env: environment or list of environments to be used
         :param agent: callable to convert batch of states into actions to take
         :param steps_count: count of steps to track for every experience chain
         :param steps_delta: how many steps to do between experience items
-        :param vectorized: support of vectorized envs from OpenAI universe
+        :param vectorized: use Gymnasium vector environments with next-step autoreset
+        :param seed: seed for the first reset of each environment
         """
-        assert isinstance(env, (gym.Env, list, tuple))
+        assert isinstance(env, (gym.Env, gym.vector.VectorEnv, list, tuple))
         assert isinstance(agent, BaseAgent)
         assert isinstance(steps_count, int)
         assert steps_count >= 1
@@ -41,15 +45,18 @@ class ExperienceSource:
         self.total_rewards = []
         self.total_steps = []
         self.vectorized = vectorized
+        self.seed = seed
 
     def __iter__(self):
         states, agent_states, histories, cur_rewards, cur_steps = [], [], [], [], []
         env_lens = []
         for env in self.pool:
-            obs = env.reset()
-            # if the environment is vectorized, all it's output is lists of results.
-            # Details are here: https://github.com/openai/universe/blob/master/doc/env_semantics.rst
+            obs, _ = env.reset(
+                seed=None if self.seed is None else self.seed + len(states)
+            )
             if self.vectorized:
+                if env.metadata["autoreset_mode"] != gym.vector.AutoresetMode.NEXT_STEP:
+                    raise ValueError("ExperienceSource requires next-step autoreset")
                 obs_len = len(obs)
                 states.extend(obs)
             else:
@@ -71,56 +78,64 @@ class ExperienceSource:
 
             for idx, state in enumerate(states):
                 if state is None:
-                    actions[idx] = self.pool[
-                        0
-                    ].action_space.sample()  # assume that all envs are from the same family
+                    # Gymnasium ignores the action on the reset step.
+                    actions[idx] = self.pool[0].single_action_space.sample()
                 else:
                     states_input.append(state)
                     states_indices.append(idx)
 
             if states_input:
                 states_actions, new_agent_states = self.agent(
-                    states_input, agent_states
+                    states_input, [agent_states[i] for i in states_indices]
                 )
                 for idx, action in enumerate(states_actions):
                     g_idx = states_indices[idx]
                     actions[g_idx] = action
                     agent_states[g_idx] = new_agent_states[idx]
 
-            grouped_actions = _group_list(actions, env_lens)
-
             global_ofs = 0
-            for env_idx, (env, action_n) in enumerate(zip(self.pool, grouped_actions)):
+            for env, env_len in zip(self.pool, env_lens):
+                action_n = actions[global_ofs : global_ofs + env_len]
                 if self.vectorized:
-                    next_state_n, r_n, is_done_n, _ = env.step(action_n)
+                    obs, rewards, terminations, truncations, _ = env.step(action_n)
+                    transitions = zip(obs, rewards, terminations, truncations)
                 else:
-                    next_state, r, is_done, _ = env.step(action_n[0])
-                    next_state_n, r_n, is_done_n = [next_state], [r], [is_done]
+                    transitions = [env.step(action_n[0])[:4]]
 
-                for ofs, (action, next_state, r, is_done) in enumerate(
-                    zip(action_n, next_state_n, r_n, is_done_n)
+                for ofs, (next_state, r, terminated, truncated) in enumerate(
+                    transitions
                 ):
+                    is_done = terminated or truncated
                     idx = global_ofs + ofs
                     state = states[idx]
+                    states[idx] = next_state
+                    if state is None:
+                        continue
                     history = histories[idx]
 
                     cur_rewards[idx] += r
                     cur_steps[idx] += 1
+                    if is_done:
+                        self.total_rewards.append(cur_rewards[idx])
+                        self.total_steps.append(cur_steps[idx])
+                        cur_rewards[idx] = 0.0
+                        cur_steps[idx] = 0
 
-                    if state is not None:
-                        history.append(
-                            Experience(
-                                state=state, action=action, reward=r, done=is_done
-                            )
+                    history.append(
+                        Experience(
+                            state=state,
+                            action=action_n[ofs],
+                            reward=r,
+                            done=is_done,
+                            last_state=None if terminated else next_state,
                         )
+                    )
 
                     if (
                         len(history) == self.steps_count
                         and iter_idx % self.steps_delta == 0
                     ):
                         yield tuple(history)
-
-                    states[idx] = next_state
 
                     if is_done:
                         # in case of very short episode (shorter than our steps count), send gathered history
@@ -131,16 +146,12 @@ class ExperienceSource:
                         while len(history) > 1:
                             history.popleft()
                             yield tuple(history)
-                        self.total_rewards.append(cur_rewards[idx])
-                        self.total_steps.append(cur_steps[idx])
-                        cur_rewards[idx] = 0.0
-                        cur_steps[idx] = 0
                         # vectorized envs are reset automatically
-                        states[idx] = env.reset() if not self.vectorized else None
+                        states[idx] = env.reset()[0] if not self.vectorized else None
                         agent_states[idx] = self.agent.initial_state()
                         history.clear()
 
-                global_ofs += len(action_n)
+                global_ofs += env_len
             iter_idx += 1
 
     def pop_total_rewards(self):
@@ -157,57 +168,40 @@ class ExperienceSource:
         return res
 
 
-def _group_list(items, lens):
-    """
-    Unflat the list of items by lens
-    :param items: list of items
-    :param lens: list of integers
-    :return: list of list of items grouped by lengths
-    """
-    res = []
-    cur_ofs = 0
-    for g_len in lens:
-        res.append(items[cur_ofs : cur_ofs + g_len])
-        cur_ofs += g_len
-    return res
-
-
-# those entries are emitted from ExperienceSourceFirstLast. Reward is discounted over the trajectory piece
-ExperienceFirstLast = collections.namedtuple(
+ExperienceFirstLast = namedtuple(
     "ExperienceFirstLast", ("state", "action", "reward", "last_state")
 )
 
 
 class ExperienceSourceFirstLast(ExperienceSource):
     def __init__(
-        self, env, agent, gamma, steps_count=1, steps_delta=1, vectorized=False
+        self,
+        env,
+        agent,
+        gamma,
+        steps_count=1,
+        steps_delta=1,
+        vectorized=False,
+        seed=None,
     ):
         """
         This is a wrapper around ExperienceSource to prevent storing full trajectory in replay buffer when we need
         only first and last states. For every trajectory piece it calculates discounted reward and emits only first
         and last states and action taken in the first state.
 
-        If we have partial trajectory at the end of episode, last_state will be None
+        Only a true termination removes the bootstrap state.
         """
         assert isinstance(gamma, float)
         super(ExperienceSourceFirstLast, self).__init__(
-            env, agent, steps_count + 1, steps_delta, vectorized=vectorized
+            env, agent, steps_count, steps_delta, vectorized=vectorized, seed=seed
         )
         self.gamma = gamma
-        self.steps = steps_count
 
     def __iter__(self):
         for exp in super(ExperienceSourceFirstLast, self).__iter__():
-            if exp[-1].done and len(exp) <= self.steps:
-                last_state = None
-                elems = exp
-            else:
-                last_state = exp[-1].state
-                elems = exp[:-1]
-
             total_reward = 0.0
 
-            for e in reversed(elems):
+            for e in reversed(exp):
                 total_reward *= self.gamma
                 total_reward += e.reward
 
@@ -215,7 +209,7 @@ class ExperienceSourceFirstLast(ExperienceSource):
                 state=exp[0].state,
                 action=exp[0].action,
                 reward=total_reward,
-                last_state=last_state,
+                last_state=exp[-1].last_state,
             )
 
 

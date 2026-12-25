@@ -15,11 +15,40 @@ Unreleased
 Changes
 ~~~~~~~
 
+Installation
+^^^^^^^^^^^^
+
+- Removed the root ``requirements.txt``. Run ``uv pip install -e .`` from the repository root to install the dependencies declared in ``pyproject.toml``.
+
+spikingjelly.activation_based.base
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
+- Registration fixes whether a memory is a queue. Register ``base.TensorQueue()`` for an empty history and reserve ``None`` for lazy tensor initialization.
+- ``extract_memories`` and ``load_memories`` copy queue containers while retaining tensor references. Use ``module.queue`` for live edits.
+
+spikingjelly.activation_based.ann2snn
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Built-in multi-input TD operators store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
+- Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
+
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^
 
+- SpikingJelly now installs ``rars`` by default so ``ESImageNet`` can extract multipart archives without a system unpacker.
 - Added ``I2EDataset`` for loading and decoding Hugging Face I2E datasets.
 - Hugging Face ``datasets`` (``>=5,<6``) is now a required dependency.
+- ``ESImageNet`` rejects ``split_by="time"`` with eight or more frames, even for cached data. Use ``custom_integrate_function`` to preserve the eight original steps.
+- For multiple frames, ``cal_fixed_frames_number_segment_index`` emits a ``RuntimeWarning`` when the time interval rounds down to zero and all events go to the last frame.
+
+spikingjelly.activation_based.examples
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- The ``rl`` extra installs Gymnasium and the dependencies for CartPole, Atari, MuJoCo and Box2D examples. Use MuJoCo v5 environment IDs for SAN training and evaluation.
+- Reinforcement learning examples bootstrap from the final observation on timeouts and stop bootstrapping on termination.
+- The ``speech`` extra installs audio decoders for the Google Speech Commands example, which now computes its confusion matrix with NumPy.
+- DSQN shares frames between replay entries. Use ``np.asarray(obs)`` to convert the environment's four-frame tuple to a ``(4, 84, 84)`` array.
 
 spikingjelly.activation_based.encoding
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -27,21 +56,124 @@ spikingjelly.activation_based.encoding
 - Added the I2EEncoder image-to-event encoder with directional difference kernels and
   separate positive and negative spike channels.
 
+spikingjelly.activation_based.functional
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Conv1d and Conv2d STDP now use matrix products to speed up most updates, with possible differences in floating-point rounding.
+
+spikingjelly.activation_based.model
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- **Breaking change** — ``Spikformer`` now returns time-averaged logits shaped
+  ``[N, num_classes]`` for images and sequences. Replace ``model(x).mean(0)`` with
+  ``model(x)`` to preserve the batch dimension.
+
+spikingjelly.activation_based.nir_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``export_to_nir(..., fuse_bn=True)`` folds BatchNorm directly after Conv1d or Conv2d in evaluation mode.
+- NIR export restores registered memories and clears FX shape-inference constants, but NIRTorch’s conversion trace can still leave constants on the model.
+
 Fixes
 ~~~~~
+
+spikingjelly.activation_based.encoding
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Linear ``LatencyEncoder`` uses FP32 for FP16 and BF16 inputs to prevent low-precision
+  rounding from shifting spikes or producing out-of-range firing times.
+
+spikingjelly.activation_based.base
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``Delay``, ``MaskedPSN`` and ``SlidingPSN`` queues now follow module device and dtype conversions and stay independent across DataParallel replicas.
+- ``to_functional_forward`` and checkpoint recomputation preserve the original queue objects when restoring module state.
+- ``MemoryModule.detach()`` detaches tensors and ``TensorQueue`` histories out of place, truncating backpropagation without changing caller-owned tensors or views.
+
+spikingjelly.activation_based.memopt
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``optimize_memory`` probes preserve shared memory tensors and shared buffers, restore lazy states and protect gradient history even when the example forward raises.
+
+spikingjelly.activation_based.learning
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``fptt_online_training`` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so ``zero_grad(set_to_none=False)`` no longer changes later updates.
+- ``fptt_online_training`` now sums squared differences across all parameter elements, removing the dependence of each element's regularization strength on tensor size. Retune ``alpha`` if you used the previous per-tensor mean.
+
+spikingjelly.activation_based.functional
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``fuse_conv_bn_eval_modules`` fuses pairs inside single-step ``StepModeContainer`` blocks, restores memories and removes temporary FX constants even if tracing fails.
+- ``t_last_seq_to_ann_forward`` and ``TLastSeqToANNContainer`` accept random modules such as ``nn.Dropout`` in training mode, drawing independent values at each time-step.
+
+spikingjelly.activation_based.layer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``BatchNormThroughTime1d/2d/3d`` raise ``ValueError`` naming ``T`` when more than ``T`` time-steps arrive without ``reset()``, instead of ``IndexError``.
+- ``VotingLayer`` raises ``ValueError`` when the last dimension is not a multiple of ``voting_size`` instead of silently ignoring the remaining inputs.
+- ``DropConnectLinear`` raises a clear ``ValueError`` for training inputs that are not ``[B, in_features]``.
+- ``ConvTranspose1d``, ``ConvTranspose2d`` and ``ConvTranspose3d`` accept the ``output_size`` argument of their ``torch.nn`` counterparts in single-step and multi-step modes.
+
+spikingjelly.activation_based.lynxi_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Lynxi IF and LIF neurons now start at the configured ``v_reset``, LIF neurons leak toward it, and converted ``BatchNorm2d`` layers preserve ``track_running_stats``.
+
+spikingjelly.activation_based.profiler
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Hook-based profilers accept a single model or module class, skip modules without a timed call left after ``warmup`` instead of dividing by zero, and no longer print an ``AttributeError`` after a failed constructor.
+
+spikingjelly.activation_based.op_counter
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.
+- NeuroMC counts module and functional convolutions and linear products once through ATen, including their gradients. Use ATen names and the effective batch size in reports.
+- NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
+- Lemaire energy estimation accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Each neuron now creates its own default surrogate. Pass the same object explicitly to share it across neurons.
+- ``MPBNLIFNode`` with ``learnable_vth=True`` and soft reset (``v_reset=None``) now subtracts the learned firing threshold in training, eval and folded inference, which changes the forward pass and the gradient of ``a`` for existing models.
+- Folded ``MPBNLIFNode`` with ``learnable_vth=True`` and soft reset broadcasts the per-channel threshold correctly for convolutional inputs.
 - Fixed residual normalization for ``MPBNLIFNode`` with soft reset (``v_reset=None``) and a fixed threshold (``learnable_vth=False``) when using ``re_parameterize_v_threshold(normalize_residual=True)``.
 - ILC neurons no longer modify their input sequence in place, and ILC and noisy neurons accept ``v_reset=None`` (soft reset) instead of failing at initialization.
+- ``DSRIFNode``, ``DSRLIFNode`` and ``GatedLIFNode`` raise ``ValueError`` for input sequences whose length differs from ``T``, instead of failing in backward, raising ``IndexError`` or truncating the output.
+- Noisy neurons raise ``ValueError`` for input sequences shorter than ``T`` instead of ``IndexError``.
+- ``ActivationAwareIFNode``, ``STBIFNode``, ``SynapseFilter``, ``CubaLIFNode`` and the STA Transformer’s spike encoder now raise ``ValueError`` on shape changes without reset; the encoder preserves state across dtype or device changes.
 - On CPU, IF, LIF, PLIF, QIF, EIF and Izhikevich neurons validate ``tau``, thresholds and the surrogate ``alpha`` like CUDA, and explicit ``neuron_storage`` training rejects a non-positive ``alpha``.
 - CUDA ``FlexSN`` modules can be first called under ``torch.compile`` instead of failing on fake tensors; with Torch 2.11 and later this includes ``fullgraph=True``.
 - CUDA ``FlexSN`` Triton kernels round halves to even like ``torch.round``, and cores with infinite or NaN constants compile instead of failing with ``NameError``.
+- Multi-step CUDA ``FlexSN`` calls use Torch/HOP for input dtypes unsupported by the Triton runtime, including ``torch.float64``.
+- ``GatedLIFNode`` draws its initial gates from Torch's generator, so ``torch.manual_seed`` makes them reproducible; seeded values differ from earlier releases.
+- ``SimpleLIFNode`` accepts ``v_reset=None`` (soft reset) like ``LIFNode`` instead of raising ``TypeError``.
+- ``SlidingPSN`` requires ``k > 0`` and now preserves input history across multi-step calls, so chunked execution matches a full sequence. Call ``reset()`` between independent sequences.
+- ``DSRIFNode``, ``DSRLIFNode`` and ``PSN`` print their settings without stray commas; the DSR nodes also show ``step_mode``.
+
+spikingjelly.activation_based.rnn
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Spiking RNNs now create a separate default ``Erf`` surrogate for each cell across layers and directions.
+
+spikingjelly.activation_based.layer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``LinearRecurrentContainer`` prints its settings without a leading comma.
 
 spikingjelly.activation_based.examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- A2C and spiking A2C now weight each action by its own advantage in the policy loss.
+- Importing CartPole examples preserves the caller's random seeds and cuDNN settings.
+- ``SubprocVecEnv`` rejects mismatched action counts before any worker advances, preventing hangs.
+- ILC-SAN and Noisy-SAN save a best checkpoint even for short or negative-reward runs, and support CPU evaluation with ``--start_model_idx``.
+- ILC-SAN and Noisy-SAN save actor weights and normalization statistics together in each ``.pt`` checkpoint. For direct loading, read ``state_dict``, ``mean`` and ``var`` from the file.
+- ILC-SAN training honors ``--device_id``, and Noisy-SAN resets its reward-based noise penalty for each model.
+- DSQN computes the mean maximum Q value over exactly ``EVAL_LEN`` steps, even when the last episode ends later.
+- DSQN stops at ``--frame_num`` even mid-episode and replaces checkpoints only after a successful write.
 - ``common.train_classify.Trainer`` stores ``args`` as a dict and reloads its dataset cache, so ``--resume`` and ``--cache-dataset`` work with PyTorch's ``weights_only`` default.
 - Resumed ``Trainer`` runs keep the best test accuracy and can extend ``--epochs``, following the learning-rate schedule of the new horizon instead of failing after the first epoch.
 - ``common.train_classify.Trainer`` rejects unknown ``--lr-scheduler`` and ``--lr-warmup-method`` names with a clear error instead of a later ``TypeError``.
@@ -50,6 +182,49 @@ spikingjelly.activation_based.examples
 - ``spiking_lstm_text`` saves a ``state_dict``, so its test mode loads the trained model; retrain models saved by earlier versions.
 - ``spiking_lstm_text`` normalizes each confusion-matrix row and saves figures before showing them.
 - ``cifar10_r11_enabling_spikebased_backpropagation`` samples Poisson input at every time-step, supports ``-T 1``, and ``--pretrained`` loads both the authors' checkpoint and its own saved best model.
+
+spikingjelly.activation_based.ann2snn
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``RateCodingRecipe`` and ``LocalThresholdBalancingRecipe`` with ``fuse_flag=True`` skip Conv-BatchNorm fusion for convolution modules called more than once, which changed the outputs of the other calls.
+- ``TDMultiheadAttention`` now accepts both arguments and ignores ``attn_mask`` when ``is_causal=True``.
+- ``TransformerTDEquivalentRecipe`` and ``STATransformerRecipe`` convert ``MultiheadAttention`` outputs taken with ``[0]``, as they already did for ``out, _ = attn(...)``.
+- Single-step ``TDScaledDotProductAttention`` restarts its output accumulator when an input shape changes, like the multi-step path, instead of subtracting the previous output.
+
+spikingjelly.datasets
+^^^^^^^^^^^^^^^^^^^^^
+
+- ``SpeechCommands`` builds training sample weights when labels are not ``0..K-1``, such as ``_silence_`` mapped to 0, instead of raising ``IndexError``.
+- ``Bullying10kClassification`` sorts categories and files before its every-fifth-file test split, so the split no longer depends on the file system. Delete ``events_np/`` and frame directories to rebuild it.
+- NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Check that ``navgesture-walk.zip`` or ``navgesture-sit.zip``, which SpikingJelly cannot download, is in ``download/``, then delete ``events_np/`` and frame directories to rebuild them.
+- ``create_sub_dataset(use_soft_link=True)`` copies files when Windows denies the symlink privilege, like the dataset builders, and its debug summary counts copies separately from links.
+- **Breaking change:** SHD and SSC frame datasets now use HDF5 labels. Reuse existing frame caches and `remap old frame checkpoint outputs <https://spikingjelly.readthedocs.io/zh_CN/latest/APIs/spikingjelly.datasets.shd.html#shd-frame-labels>`__ before evaluation.
+- ``play_frame`` and ``save_as_pic`` clip pixel values to ``[0, 1]``, so large event counts no longer wrap around to dark pixels.
+- Fixed-duration integration returns one frame for simultaneous events in general and SHD/SSC datasets. ``integrate_events_by_fixed_duration`` rejects non-positive durations.
+
+spikingjelly.activation_based.model
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- OTTT VGG models support ``fc_hw`` for lightweight classifiers and raise ``ValueError`` for non-``None`` values with full classifiers.
+- SpikeDHS ``newFeature.get_params`` returns the non-BatchNorm parameters in its second list instead of putting every parameter in the first.
+- SEW-ResNet ``Bottleneck`` blocks now compute ``IAND`` as ``shortcut * (1 - residual)``, which can change outputs when reusing weights trained with ``IAND``.
+
+spikingjelly.activation_based.functional
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``kernel_dot_product(kernel="gaussian")`` accepts ``x`` and ``y`` with different numbers of rows, like the other kernels.
+- With explicit neuron precision, ``if_multi_step`` and PLIF inference no longer allocate the full voltage sequence when ``store_v_seq=False``, like ``lif_multi_step``.
+- ``kernel_dot_product(kernel="gaussian")`` computes float32 distances in float64 on CPU and CUDA, which reduces cancellation for large, close inputs.
+
+spikingjelly.activation_based.lava_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``CubaLIFNode`` copies tensor decays without a ``UserWarning``.
+
+spikingjelly.activation_based.distributed
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``ChannelShardBatchNorm1d`` and ``ChannelShardBatchNorm2d`` accept ``momentum=None`` in evaluation and without running statistics, like ``torch.nn.BatchNorm2d``.
 
 2.1.0 - 2026-11-26
 ------------------

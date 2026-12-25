@@ -1578,13 +1578,9 @@ class Erf(SurrogateFunctionBase):
         对应的原函数为
 
         .. math::
-            :nowrap:
-
-            \begin{split}
             g(x) &= \frac{1}{2}(1-\text{erf}(-\alpha x)) \\
             &= \frac{1}{2} \text{erfc}(-\alpha x) \\
             &= \frac{1}{\sqrt{\pi}}\int_{-\infty}^{\alpha x}e^{-t^{2}}dt
-            \end{split}
 
         .. image:: ../_static/API/activation_based/surrogate/Erf.*
             :width: 100%
@@ -1612,13 +1608,9 @@ class Erf(SurrogateFunctionBase):
         The primitive function is defined by
 
         .. math::
-            :nowrap:
-
-            \begin{split}
             g(x) &= \frac{1}{2}(1-\text{erf}(-\alpha x)) \\
             &= \frac{1}{2} \text{erfc}(-\alpha x) \\
             &= \frac{1}{\sqrt{\pi}}\int_{-\infty}^{\alpha x}e^{-t^{2}}dt
-            \end{split}
 
         .. image:: ../_static/API/activation_based/surrogate/Erf.*
             :width: 100%

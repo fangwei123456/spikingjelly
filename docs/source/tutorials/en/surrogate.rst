@@ -5,7 +5,7 @@ Author: `fangwei123456 <https://github.com/fangwei123456>`_
 
 中文版： :doc:`../cn/surrogate`
 
-The Heaviside function :math:`S[t] = \Theta(H[t] - V_{threshold})` is used to describe the neuronal firing.\
+The Heaviside function :math:`S[t] = \Theta(H[t] - V_{threshold})` is used to describe the neuronal firing.
 See :doc:`./neuron` for the firing equation. The Heaviside function is:
 
 .. math::
@@ -31,8 +31,8 @@ uses a surrogate function to compute spikes. Call it directly to inspect the thr
     print(node.neuronal_fire())
     # tensor([0., 1., 1.])
 
-The surrogate gradient method uses :math:`y = \Theta(x)` in forward and :math:`\frac{\mathrm{d}y}{\mathrm{d}x} = \sigma'(x)` in backward, where the surrogate function :math:`\sigma(x)` is usually a smooth, continuous function shaped like :math:`\Theta(x)`.\
-:mod:`spikingjelly.activation_based.surrogate` provides many frequently-used surrogate functions. For example, the Sigmoid function :class:`spikingjelly.activation_based.surrogate.Sigmoid` is :math:`\sigma(x, \alpha) = \frac{1}{1 + \exp(-\alpha x)}`.\
+The surrogate gradient method uses :math:`y = \Theta(x)` in forward and :math:`\frac{\mathrm{d}y}{\mathrm{d}x} = \sigma'(x)` in backward, where the surrogate function :math:`\sigma(x)` is usually a smooth, continuous function shaped like :math:`\Theta(x)`.
+:mod:`spikingjelly.activation_based.surrogate` provides many frequently-used surrogate functions. For example, the Sigmoid function :class:`spikingjelly.activation_based.surrogate.Sigmoid` is :math:`\sigma(x, \alpha) = \frac{1}{1 + \exp(-\alpha x)}`.
 The following figure shows the primitive Heaviside function, the sigmoid function when ``alpha=5`` and its gradient:
 
 .. image:: ../../_static/API/activation_based/surrogate/Sigmoid.*
@@ -64,8 +64,8 @@ Example output (random values will vary):
     y=tensor([0., 1., 1., 1., 1., 1., 1., 1.], grad_fn=<sigmoidBackward>)
     x.grad=tensor([0.9351, 0.4231, 0.6557, 0.5158, 0.7451, 0.4759, 0.4943, 0.7913])
 
-Common surrogate functions have a module style API, e.g., :class:`spikingjelly.activation_based.surrogate.Sigmoid`, and a functional style API, e.g., :class:`spikingjelly.activation_based.surrogate.sigmoid`.\
-The module style API uses Camel-Case to name modules, while the functional API uses Snake-Case to name functions. Their relationship is similar to ``torch.nn`` and ``torch.nn.functional``.\
+Common surrogate functions have a module style API, e.g., :class:`spikingjelly.activation_based.surrogate.Sigmoid`, and a functional style API, e.g., :class:`spikingjelly.activation_based.surrogate.sigmoid`.
+The module style API uses Camel-Case to name modules, while the functional API uses Snake-Case to name functions. Their relationship is similar to ``torch.nn`` and ``torch.nn.functional``.
 Here are some examples:
 
 ===============  ===============

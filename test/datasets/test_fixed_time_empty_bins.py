@@ -10,6 +10,8 @@ from spikingjelly.datasets import shd, utils
         ([0, 9], 3, [0, 1, 1], [1, 1, 2]),
         ([4, 4], 3, [0, 0, 0], [0, 0, 2]),
         ([0, 1, 2], 5, [0, 0, 0, 0, 0], [0, 0, 0, 0, 3]),
+        (list(range(8)), 8, [0] * 8, [0] * 7 + [8]),
+        (list(range(16)), 8, list(range(8)), [*range(1, 8), 16]),
         ([5], 1, [0], [1]),
         ([0, 3, 6, 9], 3, [0, 1, 2], [1, 2, 4]),
         ([0, 3, 9], 3, [0, 1, 2], [1, 2, 3]),
@@ -17,7 +19,11 @@ from spikingjelly.datasets import shd, utils
     ],
 )
 def test_time_segmentation_preserves_events_with_empty_bins(
-    timestamps: list[int], frames_num: int, left: list[int], right: list[int]
+    timestamps: list[int],
+    frames_num: int,
+    left: list[int],
+    right: list[int],
+    recwarn: pytest.WarningsRecorder,
 ) -> None:
     """Preserve event counts when time bins are empty or have zero width."""
     events_t = np.array(timestamps)
@@ -27,6 +33,10 @@ def test_time_segmentation_preserves_events_with_empty_bins(
 
     np.testing.assert_array_equal(actual_left, left)
     np.testing.assert_array_equal(actual_right, right)
+    if frames_num > 1 and left[-1] == 0:
+        assert "last frame" in str(recwarn.pop(RuntimeWarning).message)
+    else:
+        assert not recwarn
 
     events = {
         "t": events_t,
@@ -42,6 +52,14 @@ def test_time_segmentation_preserves_events_with_empty_bins(
     np.testing.assert_array_equal(frames[:, 0, 0, 0], np.array(right) - left)
     np.testing.assert_array_equal(frames[:, 1], 0)
     assert frames.sum() == len(timestamps)
+
+
+def test_zero_width_warning_is_not_repeated_per_sample(
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    for timestamps in (np.arange(8), np.array([42, 42])):
+        utils.cal_fixed_frames_number_segment_index(timestamps, "time", 8)
+    assert len(recwarn) == 1
 
 
 @pytest.mark.parametrize("dtype", [">u4", np.uint32, np.int32, np.int64, np.float64])
@@ -166,3 +184,28 @@ def test_time_segmentation_partitions_float_events_on_boundaries(
         events, split_by="time", frames_num=3, H=1, W=1
     )
     assert frames.sum() == events_t.size
+
+
+@pytest.mark.parametrize("timestamps", [[7], [42, 42, 42]])
+def test_fixed_duration_keeps_events_with_equal_timestamps(
+    timestamps: list[int],
+) -> None:
+    """A zero time span still gives one frame instead of indexing an empty array."""
+    events = {
+        "t": np.array(timestamps),
+        "x": np.zeros(len(timestamps), dtype=int),
+        "y": np.zeros(len(timestamps), dtype=int),
+        "p": np.ones(len(timestamps), dtype=int),
+    }
+    frames = utils.integrate_events_by_fixed_duration(events, duration=10, H=1, W=1)
+
+    assert frames.shape == (1, 2, 1, 1)
+    assert frames[0, 1, 0, 0] == len(timestamps)
+
+    frames = shd._integrate_events_by_fixed_duration(
+        {"t": np.array(timestamps, dtype=np.float32), "x": events["x"]},
+        duration=10,
+        W=2,
+    )
+
+    np.testing.assert_array_equal(frames, [[len(timestamps), 0]])

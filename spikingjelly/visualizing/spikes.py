@@ -319,7 +319,10 @@ def plot_one_neuron_v_s(
             s_list.append(lif(x))
             v_list.append(lif.v)
         fig, ax_v, ax_s = visualizing.plot_one_neuron_v_s(
-            v_list, s_list, v_threshold=lif.v_threshold, v_reset=lif.v_reset
+            torch.cat(v_list),
+            torch.cat(s_list),
+            v_threshold=lif.v_threshold,
+            v_reset=lif.v_reset,
         )
         plt.show()
 

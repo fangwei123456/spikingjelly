@@ -35,7 +35,9 @@ English version: :doc:`../en/neuron`
 
     - ``v_reset``： 神经元的重置电压。如果不为 ``None``，当神经元释放脉冲后，电压会被重置为 ``v_reset``；如果设置为 ``None``，则电压会被减去 ``v_threshold``
 
-    - ``surrogate_function``： 反向传播时用来计算脉冲函数梯度的替代函数
+    - ``surrogate_function``：反向传播时用于计算脉冲函数梯度的替代函数。
+      省略此参数或传入 ``None`` 时，每个 ``IFNode`` 都会创建自己的 ``surrogate.Sigmoid()``。
+      若要让多个神经元层共享替代函数，请向各层显式传入同一个对象。
 
 
 IFNode 的神经元数量由初始化或 ``reset()`` 后首次输入的 ``shape`` 决定。
@@ -154,7 +156,8 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
 
 神经元的动态如下图所示（图片来自 `Incorporating Learnable Membrane Time Constant to Enhance Learning of Spiking Neural Networks <https://arxiv.org/abs/2007.05785>`_）：
 
-.. image:: ../../_static/tutorials/neuron/neuron.*
+.. image:: ../../_static/tutorials/neuron/neuron.png
+    :alt: 相邻两个时间步的充电、放电和重置过程。重置后的膜电位传递到下一步。
     :width: 100%
 
 

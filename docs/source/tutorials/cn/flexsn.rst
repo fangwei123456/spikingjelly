@@ -191,8 +191,9 @@ PLIF 动力学使用可训练参数控制膜电位衰减：
 自动执行与 ``torch.compile``
 ----------------------------------------
 
-FlexSN 会自动选择执行路径。CPU 使用 Torch 实现；CUDA 上支持的 core 使用生成的
-Triton 内核，已知不支持融合的组合使用 Torch/HOP 路径。构造函数不接收 backend 参数。
+FlexSN 在 CPU 上使用 Torch。CUDA 多步调用仅在 Triton 同时支持 core 和输入 dtype
+时使用生成的内核。若输入 dtype 不受支持（例如 ``torch.float64``）或 core 无法融合，
+则使用 Torch/HOP。构造函数不接收 backend 参数。
 
 .. code-block:: python
 

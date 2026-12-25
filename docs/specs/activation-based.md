@@ -20,6 +20,16 @@ neurons, layers, and every capability built on them.
   `functional/neuron.py` lazily imports `lava_exchange`.
 - Only `examples/` may import `datasets`.
 - `examples/` holds runnable demonstrations and recipes.
+  The `rl` extra supplies Gymnasium. Both termination and truncation end an
+  episode, but only termination disables value bootstrapping. The subprocess
+  environment returns the reset observation and keeps the final observation
+  in `info["terminal_observation"]`. Only truncation without termination may
+  set `info["TimeLimit.truncated"]` to true. The worker group checks batch length
+  before dispatching any action. DSQN stores tuples of shared frames in replay
+  and assembles width-first arrays when the agent or trainer consumes them.
+  ILC-SAN and Noisy-SAN publish weights and observation statistics in a single
+  atomic checkpoint. The final checkpoint precedes any final best update.
+  Evaluation also accepts the previous weight and statistics file pair.
 
 ## Dependency edges
 
@@ -43,9 +53,33 @@ optimization through model builders.
 
 - **Step modes.** `'s'` processes one step, `[N, *]`; `'m'` processes a time-major
   sequence, `[T, N, *]`.
-- **Memory.** `MemoryModule` registers state with reset values. `reset` restores those
-  values, and `functional.reset_net` and `functional.detach_net` apply this across a
-  network.
+- **Memory.** `MemoryModule` registers tensors and `base.TensorQueue` histories.
+  `None` supports lazy tensor initialization. Python integers and floats support
+  scalar initial values and counters. Registration fixes whether a memory is a
+  queue. Register `base.TensorQueue()` for a history that starts empty.
+  Registration, assignment, reset values and managed state commits reject
+  arbitrary containers. `reset` restores the registered reset values.
+  `functional.reset_net` and `functional.detach_net` apply across a network.
+- **Tensor queues.** `Delay`, `MaskedPSN` and `SlidingPSN` own flat tensor
+  queues ordered from oldest to newest. `extract_memories` snapshots each queue
+  as a list of tensor references. Module transitions return updated histories
+  as lists. The lower-level functional steps take and return tuples and decide
+  which inputs to retain. Multi-step calls of `Delay` and `SlidingPSN` resume
+  from the queue and update it. `SlidingPSN` requires `k > 0` and retains at
+  most the last `k` inputs. Multi-step calls of `MaskedPSN` cover all `T` steps and
+  leave it unchanged. Managed queues detach tensors out of place and follow
+  device and dtype conversions, including reset values.
+  Loading state and replicating a module copy the queue container without
+  severing gradients. Deep copies use independent leaf tensors, preserving
+  `requires_grad` and repeated references.
+- **Temporary memories.** With fixed registrations, `base._temporary_memories`
+  binds explicit states via `load_memories` (no in-place tensor writes allowed)
+  or clones current tensors without autograd history. Repeated references share
+  one copy; distinct views need not share storage. Nested scopes restore original
+  bindings and queue identities even on setup or execution failure. External
+  aliases and other attributes are not isolated. Evaluation fusion and NIR shape
+  inference use detached copies and remove their FX tensor constants. NIRTorch's
+  separate trace can leave constants on the original model with `fuse_bn=False`.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple
@@ -53,7 +87,9 @@ optimization through model builders.
   that snapshot without traversal. Callers must recollect after topology or reset
   eligibility changes. Both reset paths warn for non-`MemoryModule` objects and
   propagate reset exceptions unchanged, stopping before subsequent modules.
-- **State shape.** `BaseNode` and its built-in subclasses reject materialized
+- **State shape.** `BaseNode` and its built-in subclasses, as well as other
+  built-in stateful modules such as `SynapseFilter`, `ActivationAwareIFNode`,
+  `STBIFNode` and the STA spike encoder, reject materialized
   states with mismatched per-step shapes instead of discarding them. Reset managed
   networks before changing batch or feature shape; explicit-state calls must supply
   matching states. Scalar initialization and dtype/device conversion still apply.
@@ -71,7 +107,9 @@ optimization through model builders.
   children are normally not `StepModule`s. Networks, blocks and attention stay plain
   `nn.Module`s. Explicit scheduling containers and modules that own independent
   temporal state may be exceptions, and must document why. The rule does not restrict
-  user modules.
+  user modules. Evaluation Conv–BatchNorm fusion traces through built-in
+  `StepModeContainer` children in single-step mode, where they act as ordinary
+  sequences. Multi-step containers and atomic step layers remain leaves.
 
 - **DropConnect state.** With `invariant=True`, `DropConnectLinear` caches boolean
   connection masks until reset and applies them to the current parameters each

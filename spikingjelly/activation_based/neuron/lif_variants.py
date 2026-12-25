@@ -1,7 +1,6 @@
 import math
 from typing import Callable, Optional
 
-import numpy as np
 import torch
 import torch.nn as nn
 
@@ -22,15 +21,15 @@ class GatedLIFNode(base.MemoryModule):
     def __init__(
         self,
         T: int,
-        inplane=None,
-        init_linear_decay=None,
-        init_v_subreset=None,
+        inplane: Optional[int] = None,
+        init_linear_decay: Optional[float] = None,
+        init_v_subreset: Optional[float] = None,
         init_tau: float = 0.25,
         init_v_threshold: float = 0.5,
         init_conduct: float = 0.5,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
-        step_mode="m",
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+        step_mode: str = "m",
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <GatedLIFNode.__init__-cn>` | :ref:`English <GatedLIFNode.__init__-en>`
 
@@ -47,19 +46,19 @@ class GatedLIFNode(base.MemoryModule):
         输入和输出的形状均为 ``[T, N, C, *]``，其中可选空间维可以省略；
         channel-wise 参数沿通道维 ``C`` 广播，layer-wise 参数由所有神经元共享。
 
-        :param T: 时间步数
+        :param T: 时间步数。输入序列的长度必须等于 ``T``，否则引发 ``ValueError``
         :type T: int
 
         :param inplane: 输入张量的通道数。
             若为 ``None``，则使用 layer-wise GLIF；否则使用 channel-wise GLIF
-        :type inplane: int
+        :type inplane: Optional[int]
 
         :param init_linear_decay: 膜电位线性衰减系数的初始值。
             若不设置，默认值为 ``init_v_threshold / (T * 2)``
-        :type init_linear_decay: float
+        :type init_linear_decay: Optional[float]
 
         :param init_v_subreset: 膜电位软复位电压的初始值
-        :type init_v_subreset: float
+        :type init_v_subreset: Optional[float]
 
         :param init_tau: 膜电位指数衰减时间常数的初始值
         :type init_tau: float
@@ -70,8 +69,9 @@ class GatedLIFNode(base.MemoryModule):
         :param init_conduct: 膜电位电导率的初始值
         :type init_conduct: float
 
-        :param surrogate_function: 反向传播中用于计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param step_mode: 步进模式，仅支持 ``'m'`` （多步）
         :type step_mode: str
@@ -92,19 +92,20 @@ class GatedLIFNode(base.MemoryModule):
         dimensions. Channel-wise parameters broadcast along ``C``; layer-wise
         parameters are shared by all neurons.
 
-        :param T: number of time-steps
+        :param T: number of time-steps. The input sequence must have exactly
+            ``T`` steps; otherwise ``ValueError`` is raised
         :type T: int
 
         :param inplane: number of channels of the input tensor.
             If ``None``, layer-wise GLIF is used; otherwise, channel-wise GLIF is applied
-        :type inplane: int
+        :type inplane: Optional[int]
 
         :param init_linear_decay: initial value of the linear decay coefficient.
             Defaults to ``init_v_threshold / (T * 2)`` if not specified
-        :type init_linear_decay: float
+        :type init_linear_decay: Optional[float]
 
         :param init_v_subreset: initial soft-reset voltage of the membrane potential
-        :type init_v_subreset: float
+        :type init_v_subreset: Optional[float]
 
         :param init_tau: initial exponential decay time constant of the membrane potential
         :type init_tau: float
@@ -115,8 +116,9 @@ class GatedLIFNode(base.MemoryModule):
         :param init_conduct: initial membrane conductance
         :type init_conduct: float
 
-        :param surrogate_function: surrogate function used to compute spike gradients during backpropagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param step_mode: step mode, only `'m'` (multi-step) is supported
         :type step_mode: str
@@ -134,6 +136,8 @@ class GatedLIFNode(base.MemoryModule):
 
         assert step_mode == "m"
         super().__init__()
+        if surrogate_function is None:
+            surrogate_function = surrogate.Sigmoid()
         self.surrogate_function = surrogate_function
         self.step_mode = step_mode
         self.T = T
@@ -141,12 +145,7 @@ class GatedLIFNode(base.MemoryModule):
         self.register_memory("u", 0.0)
         param_shape = () if inplane is None else (inplane,)
         self.alpha, self.beta, self.gamma = [
-            nn.Parameter(
-                torch.tensor(
-                    0.2 * (np.random.rand(*param_shape) - 0.5),
-                    dtype=torch.float,
-                )
-            )
+            nn.Parameter(0.2 * (torch.rand(param_shape, dtype=torch.float) - 0.5))
             for _ in range(3)
         ]
         init_linear_decay = (
@@ -198,12 +197,21 @@ class GatedLIFNode(base.MemoryModule):
             + f", conduct={self.conduct}"
         )
 
+    def _check_sequence_length(self, x_seq: torch.Tensor) -> None:
+        if x_seq.shape[0] != self.T:
+            raise ValueError(
+                f"{type(self).__name__} expects T={self.T} time-steps, "
+                f"but the input has {x_seq.shape[0]}."
+            )
+
     def materialize_states(
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         step_mode: str,
     ) -> tuple[object, ...]:
+        # Runs before the forward pass, and indexing an empty sequence would fail first.
+        self._check_sequence_length(inputs[0])
         v = states[0]
         if not isinstance(v, torch.Tensor):
             v = torch.full_like(inputs[0][0], v)
@@ -216,6 +224,7 @@ class GatedLIFNode(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         x_seq = inputs[0]
+        self._check_sequence_length(x_seq)
         v = states[0]
         # A time slice is [N, C, *], so only existing spatial axes need padding.
         parameter_shape = (1, -1) + (1,) * (x_seq.ndim - 3)
@@ -256,11 +265,11 @@ class KLIFNode(BaseNode):
         decay_input: bool = True,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = False,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <KLIFNode.__init__-cn>` | :ref:`English <KLIFNode.__init__-en>`
 
@@ -327,15 +336,16 @@ class KLIFNode(BaseNode):
         :param decay_input: 输入项是否参与膜电位衰减
         :type decay_input: bool
 
-        :param v_threshold: 神经元的放电阈值
+        :param v_threshold: 神经元的放电阈值，默认为 1.0。
         :type v_threshold: float
 
-        :param v_reset: 神经元的重置电压。若不为 ``None``，放电后膜电位将被重置为 ``v_reset``；
+        :param v_reset: 神经元的重置电压，默认为 0.0。若不为 ``None``，放电后膜电位将被重置为 ``v_reset``；
             若为 ``None``，则放电后膜电位减去 ``v_threshold``
         :type v_reset: Optional[float]
 
-        :param surrogate_function: 反向传播中用于近似阶跃函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: 是否在反向传播时将 reset 过程从计算图中分离
         :type detach_reset: bool
@@ -345,8 +355,8 @@ class KLIFNode(BaseNode):
 
 
         :param store_v_seq: 当 ``step_mode = 'm'`` 且输入形状为 ``[T, N, *]`` 时，
-            是否保存所有时间步的膜电位序列 ``self.v_seq``（形状为 ``[T, N, *]``）。
-            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v``（形状为 ``[N, *]``），
+            是否保存所有时间步的膜电位序列 ``self.v_seq`` （形状为 ``[T, N, *]``）。
+            若为 ``False``，仅保留最后一个时间步的膜电位 ``self.v`` （形状为 ``[N, *]``），
             以降低内存开销。当 ``step_mode = 's'`` 时，每个时间步结束后的膜电位会被追加到
             ``self.v_seq``，直到调用 ``reset()``；每一步都会复制整个序列，因此该选项主要用于监控和调试
         :type store_v_seq: bool
@@ -414,16 +424,16 @@ class KLIFNode(BaseNode):
         :param decay_input: whether the input term participates in decay
         :type decay_input: bool
 
-        :param v_threshold: firing threshold of the neuron
+        :param v_threshold: Firing threshold, default 1.0.
         :type v_threshold: float
 
-        :param v_reset: reset voltage of the neuron. If not ``None``, the membrane potential
+        :param v_reset: Reset voltage, default 0.0. If not ``None``, the membrane potential
             will be reset to ``v_reset`` after firing; otherwise, ``v_threshold`` will be subtracted
         :type v_reset: Optional[float]
 
-        :param surrogate_function: surrogate function used to approximate the gradient
-            of the Heaviside step function during backpropagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: whether to detach the reset operation from the computation graph
         :type detach_reset: bool
@@ -500,7 +510,7 @@ class ComplementaryLIFNode(BaseNode):
         self,
         tau: float = 2.0,
         v_threshold: float = 1.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(alpha=1.0),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         step_mode: str = "s",
         store_state_seqs: bool = False,
     ) -> None:
@@ -545,8 +555,9 @@ class ComplementaryLIFNode(BaseNode):
         :type tau: float
         :param v_threshold: 放电阈值
         :type v_threshold: float
-        :param surrogate_function: 反向传播中用于近似阶跃函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Rect(alpha=1.0)``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param step_mode: 步进模式，``"s"`` 表示单步，``"m"`` 表示多步
         :type step_mode: str
         :param store_state_seqs: 在多步模式下是否保存完整状态轨迹。若为 ``True``，
@@ -599,8 +610,10 @@ class ComplementaryLIFNode(BaseNode):
         :type tau: float
         :param v_threshold: Firing threshold
         :type v_threshold: float
-        :param surrogate_function: Surrogate function used to approximate the gradient of the step function
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own
+            ``surrogate.Rect(alpha=1.0)``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         :param step_mode: Step mode, ``"s"`` for single-step or ``"m"`` for multi-step
         :type step_mode: str
         :param store_state_seqs: Whether to store complete state trajectories in
@@ -614,6 +627,8 @@ class ComplementaryLIFNode(BaseNode):
         :raises ValueError: If ``step_mode`` is neither ``"s"`` nor ``"m"``
         """
         assert isinstance(tau, float) and tau > 1.0
+        if surrogate_function is None:
+            surrogate_function = surrogate.Rect(alpha=1.0)
         super().__init__(
             v_threshold,
             None,
@@ -747,10 +762,42 @@ class CUBALIFNode(BaseNode):
         v_decay: float = 0.75,
         v_threshold: float = 0.5,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Rect(),
-    ):
-        """
-        CUrrent-BAsed LIF neuron.
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
+        r"""
+        **API Language** - :ref:`中文 <CUBALIFNode-init-cn>` | :ref:`English <CUBALIFNode-init-en>`
+
+        ----
+
+        .. _CUBALIFNode-init-cn:
+
+        * **中文**
+
+        基于电流的 LIF 神经元。
+
+        .. warning::
+
+            从 ``0.0.0.1.0`` 版起，``CLIFNode`` 更名为 ``CUBALIFNode``。
+
+        :param c_decay: 输入电流衰减系数，默认为 0.5
+        :type c_decay: float
+        :param v_decay: 膜电位衰减系数，默认为 0.75
+        :type v_decay: float
+        :param v_threshold: 发放阈值，默认为 0.5
+        :type v_threshold: float
+        :param v_reset: 发放后重置到的电位，默认为 0.0。设为 ``None`` 时减去阈值。
+        :type v_reset: Optional[float]
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Rect()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
+
+        ----
+
+        .. _CUBALIFNode-init-en:
+
+        * **English**
+
+        Current-based LIF neuron.
 
         .. warning::
 
@@ -762,16 +809,19 @@ class CUBALIFNode(BaseNode):
         :param v_decay: decay factor for membrane potential. Defaults to 0.75
         :type v_decay: float
 
-        :param v_threshold: firing threshold of the neuron
+        :param v_threshold: Firing threshold, default 0.5.
         :type v_threshold: float
 
-        :param v_reset: reset voltage of the neuron. If not ``None``, the membrane potential
+        :param v_reset: Reset voltage, default 0.0. If not ``None``, the membrane potential
             will be reset to ``v_reset`` after firing; otherwise, ``v_threshold`` will be subtracted
         :type v_reset: Optional[float]
 
-        :param surrogate_function: surrogate function used to compute spike gradients during backpropagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Rect()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         """
+        if surrogate_function is None:
+            surrogate_function = surrogate.Rect()
         super().__init__(v_threshold, v_reset, surrogate_function)
 
         self.register_memory("c", 0.0)

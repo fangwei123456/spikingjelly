@@ -488,6 +488,3 @@ class LinearRecurrentContainer(base.MemoryModule):
         y = states[0]
         y = self.sub_module(self.rc(torch.cat((x, y), dim=-1)))
         return (y,), (y,)
-
-    def extra_repr(self) -> str:
-        return f", step_mode={self.step_mode}"

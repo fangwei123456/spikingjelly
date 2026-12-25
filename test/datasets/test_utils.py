@@ -4,8 +4,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from PIL import Image
 
 from spikingjelly.datasets import transform, utils
+from spikingjelly.logger import logger
 
 
 def test_link_or_copy_falls_back_only_for_windows_privilege_error(
@@ -85,6 +87,12 @@ def test_fixed_duration_preserves_all_events():
     assert frames.shape == (2, 2, 2, 2)
     assert frames.sum() == 4
     assert np.array_equal(frames.sum(axis=(1, 2, 3)), np.array([2, 2]))
+
+
+@pytest.mark.parametrize("duration", [0, -1])
+def test_fixed_duration_rejects_nonpositive_duration(duration: int) -> None:
+    with pytest.raises(ValueError, match="duration must be positive"):
+        utils.integrate_events_by_fixed_duration(_events(), duration, H=2, W=2)
 
 
 def test_event_file_integration_writes_frames_archive(tmp_path):
@@ -188,6 +196,58 @@ def test_create_sub_dataset_preserves_leaf_structure_and_ratio(tmp_path):
         assert all(path.is_file() and not path.is_symlink() for path in copied_files)
 
 
+def test_create_sub_dataset_soft_link_falls_back_to_copy(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    (source / "a").mkdir(parents=True)
+    (source / "a" / "0.dat").write_text("0")
+    error = OSError("privilege not held")
+    error.winerror = 1314
+
+    def fail_link(*_):
+        raise error
+
+    monkeypatch.setattr(Path, "symlink_to", fail_link)
+    monkeypatch.setattr(utils.os, "symlink", fail_link)
+
+    utils.create_sub_dataset(str(source), str(target), ratio=1.0, use_soft_link=True)
+
+    copied = target / "a" / "0.dat"
+    assert copied.read_text() == "0"
+    assert not copied.is_symlink()
+
+
+def test_create_sub_dataset_summary_reports_copies_after_link_fallback(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "source"
+    (source / "a").mkdir(parents=True)
+    for i in range(3):
+        (source / "a" / f"{i}.dat").write_text(str(i))
+    error = OSError("privilege not held")
+    error.winerror = 1314
+
+    def fail_link(*_):
+        raise error
+
+    monkeypatch.setattr(Path, "symlink_to", fail_link)
+    messages = []
+    logger.enable("spikingjelly")
+    sink = logger.add(lambda m: messages.append(m.record["message"]), level="DEBUG")
+    try:
+        utils.create_sub_dataset(
+            str(source), str(tmp_path / "target"), ratio=1.0, use_soft_link=True
+        )
+    finally:
+        logger.remove(sink)
+        logger.disable("spikingjelly")
+
+    summaries = [m for m in messages if "files in" in m]
+    assert len(summaries) == 1
+    assert "[0] files" in summaries[0]
+    assert "linked and [3] copied" in summaries[0]
+
+
 @pytest.mark.parametrize("batch_first", [False, True])
 @pytest.mark.parametrize("as_array", [np.asarray, torch.as_tensor])
 def test_random_temporal_delete_preserves_type_order_and_layout(
@@ -218,3 +278,19 @@ def test_random_temporal_delete_module_uses_configured_time_layout(monkeypatch):
     )
 
     assert torch.equal(actual, torch.tensor([[2, 3], [6, 7]]))
+
+
+def test_play_frame_and_save_as_pic_saturate_large_event_counts(tmp_path, monkeypatch):
+    frames = np.zeros((1, 2, 1, 4), dtype=np.float32)
+    frames[0, 0, 0] = [0, 1, 200, 256]
+    expected = [0, 255, 255, 255]
+
+    utils.play_frame(frames, save_gif_to=str(tmp_path / "frames.gif"))
+    with Image.open(tmp_path / "frames.gif") as gif:
+        assert np.asarray(gif.convert("RGB"))[0, :, 1].tolist() == expected
+
+    images = []
+    monkeypatch.setattr(utils.plt, "imshow", images.append)
+    monkeypatch.setattr(utils.plt, "savefig", lambda *args, **kwargs: None)
+    utils.save_as_pic(frames, str(tmp_path))
+    assert np.asarray(images[0])[0, :, 1].tolist() == expected

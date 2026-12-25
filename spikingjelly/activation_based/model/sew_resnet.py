@@ -283,7 +283,7 @@ class Bottleneck(nn.Module):
         if self.downsample is not None:
             identity = self.downsample_sn(self.downsample(x))
 
-        out = sew_function(out, identity, self.cnf)
+        out = sew_function(identity, out, self.cnf)
 
         return out
 

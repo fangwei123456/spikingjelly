@@ -1,5 +1,8 @@
+from typing import Optional
+
 import torch
 import torch.nn as nn
+
 from spikingjelly.activation_based import layer, neuron, surrogate, functional
 
 
@@ -23,6 +26,8 @@ class VGGBlock(nn.Module):
             layer.BatchNorm2d(out_plane),
         ]
         self.proj_bn = nn.Sequential(*proj_bn)
+        if "surrogate_function" in kwargs and kwargs["surrogate_function"] is None:
+            kwargs["surrogate_function"] = surrogate.ATan()
         self.neuron = neuron.LIFNode(**kwargs)
 
     def forward(self, x_seq):
@@ -36,8 +41,8 @@ class CIFAR10DVSVGG(nn.Module):
         tau: float = 1.333,
         decay_input: bool = False,
         detach_reset: bool = True,
-        surrogate_function=surrogate.ATan(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         super().__init__()
         kwargs = {
             "tau": tau,
