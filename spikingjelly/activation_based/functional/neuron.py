@@ -430,14 +430,13 @@ def voltage_reset(
 
 
 def _normalize_multi_step_output(
-    out: tuple[torch.Tensor, ...],
+    spikes: torch.Tensor,
+    voltage: torch.Tensor,
     store_v_seq: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     if store_v_seq:
-        spike_seq, v_next, v_seq = out
-        return spike_seq, v_next, v_seq
-    spike_seq, v_next = out
-    return spike_seq, v_next, None
+        return spikes, voltage[-1].clone(), voltage
+    return spikes, voltage, None
 
 
 def if_step(
@@ -2483,11 +2482,7 @@ def lif_multi_step(
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return (
-            spikes,
-            voltage[-1].clone() if store_v_seq else voltage,
-            voltage if store_v_seq else None,
-        )
+        return _normalize_multi_step_output(spikes, voltage, store_v_seq)
 
     from ..._ops.lif import _forward, _selection
 
@@ -2528,12 +2523,7 @@ def lif_multi_step(
         store_v_seq,
         surrogate_id,
     )
-    voltage = voltage.to(v.dtype)
-    return (
-        (spikes, voltage[-1].clone(), voltage)
-        if store_v_seq
-        else (spikes, voltage, None)
-    )
+    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
 
 
 def if_multi_step(
@@ -2662,11 +2652,7 @@ def if_multi_step(
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return (
-            spikes,
-            voltage[-1].clone() if store_v_seq else voltage,
-            voltage if store_v_seq else None,
-        )
+        return _normalize_multi_step_output(spikes, voltage, store_v_seq)
     from ..._ops.if_ import _forward, _selection
 
     if spec is None or not _supports_kernel_inputs(x_seq, v, _selection):
@@ -2701,12 +2687,7 @@ def if_multi_step(
         store_v_seq,
         surrogate_id,
     )
-    voltage = voltage.to(v.dtype)
-    return (
-        (spikes, voltage[-1].clone(), voltage)
-        if store_v_seq
-        else (spikes, voltage, None)
-    )
+    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
 
 
 def plif_multi_step(
@@ -2846,11 +2827,7 @@ def plif_multi_step(
             detach_reset=detach_reset,
             surrogate_function=surrogate_function,
         )
-        return (
-            spikes,
-            voltage[-1].clone() if store_v_seq else voltage,
-            voltage if store_v_seq else None,
-        )
+        return _normalize_multi_step_output(spikes, voltage, store_v_seq)
     from ..._ops.plif import _forward, _selection
 
     if (
@@ -2895,12 +2872,7 @@ def plif_multi_step(
         store_v_seq,
         surrogate_id,
     )
-    voltage = voltage.to(v.dtype)
-    return (
-        (spikes, voltage[-1].clone(), voltage)
-        if store_v_seq
-        else (spikes, voltage, None)
-    )
+    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
 
 
 def qif_multi_step(

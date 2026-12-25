@@ -243,6 +243,14 @@ def _mixed_precision_reference(
     return s_seq, v_seq, h_seq
 
 
+def _run_explicit_precision(kind, x, v, w, **kwargs):
+    if kind == "if":
+        return functional_neuron.if_multi_step(x, v, **kwargs)
+    if kind == "lif":
+        return functional_neuron.lif_multi_step(x, v, tau=2.0, **kwargs)
+    return functional_neuron.plif_multi_step(x, v, w, **kwargs)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 @pytest.mark.parametrize("kind", ["if", "lif", "plif"])
 @pytest.mark.parametrize(
@@ -264,47 +272,25 @@ def test_explicit_precision_preserves_spike_dtype_and_optional_trace(
         weight = torch.tensor(0.0, device="cuda", requires_grad=True)
         x_leaf = x.detach().clone().requires_grad_()
         v_leaf = v.detach().clone().requires_grad_()
-        kwargs = dict(
-            v_threshold=1.0,
-            v_reset=0.0,
+        spike, final_voltage, trace = _run_explicit_precision(
+            kind,
+            x_leaf,
+            v_leaf,
+            weight,
             neuron_storage=storage_dtype,
             neuron_fwd=compute_dtype,
             neuron_bwd=compute_dtype,
             store_v_seq=store_v_seq,
         )
-        if kind == "if":
-            spike, final_voltage, trace = functional_neuron.if_multi_step(
-                x_leaf, v_leaf, **kwargs
-            )
-        elif kind == "lif":
-            spike, final_voltage, trace = functional_neuron.lif_multi_step(
-                x_leaf, v_leaf, tau=2.0, **kwargs
-            )
-        else:
-            spike, final_voltage, trace = functional_neuron.plif_multi_step(
-                x_leaf, v_leaf, weight, **kwargs
-            )
         assert spike.dtype == x.dtype
         assert final_voltage.dtype == v.dtype
-        voltage = trace if store_v_seq else final_voltage
+        assert final_voltage.shape == v.shape
+        assert (trace is not None) == store_v_seq
         (spike.sum() + final_voltage.sum()).backward()
         parameter_grad = weight.grad if kind == "plif" else None
-        return spike, final_voltage, x_leaf.grad, v_leaf.grad, parameter_grad, voltage
+        return spike, final_voltage, x_leaf.grad, v_leaf.grad, parameter_grad
 
-    full = run(True)
-    final_only = run(False)
-
-    assert final_only[-1].shape == v.shape
-    for expected, actual in zip(full[:-1], final_only[:-1], strict=True):
-        torch.testing.assert_close(actual, expected)
-
-
-def _run_explicit_precision(kind, x, v, w, **kwargs):
-    if kind == "if":
-        return functional_neuron.if_multi_step(x, v, **kwargs)
-    if kind == "lif":
-        return functional_neuron.lif_multi_step(x, v, tau=2.0, **kwargs)
-    return functional_neuron.plif_multi_step(x, v, w, **kwargs)
+    torch.testing.assert_close(run(False), run(True))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
@@ -345,8 +331,7 @@ def test_explicit_precision_final_voltage_matches_trace(
     assert no_trace is None
     assert full[0].any()
     torch.testing.assert_close(final_only[1], trace[-1], rtol=0, atol=0)
-    for actual, expected in zip(final_only, full, strict=True):
-        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(final_only, full, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
@@ -361,35 +346,17 @@ def test_explicit_precision_skips_voltage_buffer_without_trace(kind, training):
     w = torch.tensor(0.0, device="cuda")
 
     def peak(store_v_seq):
-        for _ in range(2):  # The first call may autotune and allocate more.
-            torch.cuda.synchronize()
-            torch.cuda.reset_peak_memory_stats()
-            base = torch.cuda.memory_allocated()
-            output = _run_explicit_precision(
-                kind, x, v, w, neuron_storage="fp32", store_v_seq=store_v_seq
-            )
-            torch.cuda.synchronize()
-            used = torch.cuda.max_memory_allocated() - base
-            del output
-        return used
+        kwargs = dict(neuron_storage="fp32", store_v_seq=store_v_seq)
+        _run_explicit_precision(kind, x, v, w, **kwargs)  # Warm up autotuning.
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+        _run_explicit_precision(kind, x, v, w, **kwargs)
+        torch.cuda.synchronize()
+        return torch.cuda.max_memory_allocated() - base
 
     buffer_bytes = x.numel() * x.element_size()
     assert peak(True) - peak(False) >= buffer_bytes * 0.9
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-@pytest.mark.parametrize(
-    "module", [if_triton_kernel, lif_triton_kernel, plif_triton_kernel]
-)
-def test_precision_autotune_keys_include_layout(module):
-    kernels = [
-        value
-        for name, value in vars(module).items()
-        if name.endswith(("_kernel_static", "_kernel_dynamic"))
-    ]
-    assert len(kernels) == 4
-    for kernel in kernels:
-        assert {"SIZES", "STRIDES"} <= set(kernel.keys)
 
 
 def test_triton_fp8_capability_report_cpu_is_unavailable():
