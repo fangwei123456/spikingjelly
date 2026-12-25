@@ -1199,6 +1199,23 @@ def test_sliding_psn_switches_step_mode_within_a_sequence():
     _assert_close(module(x_seq), expected)
 
 
+@pytest.mark.parametrize("split_size", [1, 2, 4])
+def test_sliding_psn_queue_releases_expired_inputs(split_size):
+    module = neuron.SlidingPSN(k=3, surrogate_function=_surrogate(), step_mode="m")
+    chunks = [torch.randn(split_size, 2, 3, requires_grad=True) for _ in range(5)]
+    for x in chunks:
+        module(x)
+
+    module(chunks[0][:0])
+    assert len(module.queue) == 3
+    grads = torch.autograd.grad(
+        torch.stack(list(module.queue)).sum(), chunks, allow_unused=True
+    )
+    # Unused means that the queue no longer holds the graph of the chunk.
+    in_window = [5 - i <= math.ceil(3 / split_size) for i in range(5)]
+    assert [grad is not None for grad in grads] == in_window
+
+
 def test_sliding_psn_gradient_crosses_chunks_until_detach():
     x = torch.randn(4, 2, 3, dtype=torch.float64, requires_grad=True)
     module = neuron.SlidingPSN(

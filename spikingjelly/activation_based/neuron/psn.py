@@ -466,11 +466,47 @@ class SlidingPSN(base.MemoryModule):
         self.weight = nn.Parameter(weight)
         self.bias = nn.Parameter(torch.as_tensor(-1.0))
 
-    def gen_gemm_weight(self, T: int):
-        weight = torch.zeros([T, T], device=self.weight.device, dtype=self.weight.dtype)
+    def gen_gemm_weight(self, T: int, history: int = 0) -> torch.Tensor:
+        r"""
+        **API Language** - :ref:`中文 <SlidingPSN.gen_gemm_weight-cn>` | :ref:`English <SlidingPSN.gen_gemm_weight-en>`
+
+        ----
+
+        .. _SlidingPSN.gen_gemm_weight-cn:
+
+        * **中文**
+
+        生成多步模式的权重矩阵。矩阵乘以按时间排列的 ``history + T`` 个输入，得到最后 ``T`` 步的加权和。
+
+        :param T: 输出的时间步数
+        :type T: int
+        :param history: 位于这 ``T`` 步之前的输入数量，默认为 ``0``
+        :type history: int
+        :return: shape 为 ``[T, history + T]`` 的矩阵，device 和 dtype 与 ``weight`` 相同
+        :rtype: torch.Tensor
+
+        ----
+
+        .. _SlidingPSN.gen_gemm_weight-en:
+
+        * **English**
+
+        Build the weight matrix of the multi-step mode. Its product with ``history + T`` inputs in time order
+        gives the weighted sums of the last ``T`` steps.
+
+        :param T: the number of output time-steps
+        :type T: int
+        :param history: the number of inputs before these ``T`` steps, ``0`` by default
+        :type history: int
+        :return: a matrix shaped ``[T, history + T]``, with the device and dtype of ``weight``
+        :rtype: torch.Tensor
+        """
+        weight = torch.zeros(
+            [T, history + T], device=self.weight.device, dtype=self.weight.dtype
+        )
         for i in range(T):
-            end = i + 1
-            start = max(0, i + 1 - self.k)
+            end = history + i + 1
+            start = max(0, end - self.k)
             length = min(end - start, self.k)
             weight[i][start:end] = self.weight[self.k - length : self.k]
 
@@ -500,14 +536,17 @@ class SlidingPSN(base.MemoryModule):
         x_seq = inputs[0]
         queue = list(states[0])
         x_flat = x_seq.flatten(1)
+        # Queue the inputs themselves: rows of the concatenation below would keep
+        # the graphs of all earlier calls alive.
+        queue_next = (queue + list(x_flat[-self.k :]))[-self.k :]
         # The first outputs also depend on the last k - 1 inputs of earlier calls.
         history = queue[max(0, len(queue) - self.k + 1) :]
         if history:
             x_flat = torch.cat((torch.stack(history), x_flat))
-        weight = self.gen_gemm_weight(x_flat.shape[0])[len(history) :]
+        weight = self.gen_gemm_weight(x_seq.shape[0], len(history))
         h_seq = torch.addmm(self.bias, weight, x_flat).view(x_seq.shape)
         output = self.surrogate_function(h_seq)
-        return (output,), (list(x_flat[-self.k :]),)
+        return (output,), (queue_next,)
 
     def extra_repr(self):
         return super().extra_repr() + f", order={self.k}"
