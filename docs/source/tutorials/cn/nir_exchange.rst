@@ -166,25 +166,28 @@ SpikingJelly 的 ``dt`` 和神经元时间常量使用秒。按照
 `NIR Delay 定义 <https://neuroir.org/docs/primitives/>`_ ，延迟字段使用毫秒。
 当 ``dt=0.00025`` 时，两步对应 ``0.5`` 毫秒。导入时各位置的延迟必须相同、有限，且恰好对应非负整数步。
 图中保存延迟时长。队列初始为空，缺失的输入用零填充。
-连续执行时，每个延迟 D 步的节点最多保留 D 个单步输入张量。运行外部模型前，
+连续执行时，每个延迟 D 步的节点最多保留 D 个单步输入张量的引用。运行外部模型前，
 请按延迟步数、批量大小、特征形状和数据类型核对内存预算。张量视图还可能保留整个输入块的底层存储。
 NIRTorch 在反馈边上已经读取上一步输出。为避免额外延迟，导入时会拒绝位于反馈环内的延迟节点。
+
+在张量出队前，原地修改它或共享存储的视图会改变后续输出。下面的示例传入缓冲区的副本，
+因此可以立即清零缓冲区，两个时间步后仍会收到原脉冲。
 
 .. code-block:: python
 
     import torch
     from spikingjelly.activation_based import layer, nir_exchange
 
-    pulse = torch.ones(1, 2)
-    node = nir_exchange.export_to_nir(layer.Delay(2), pulse, dt=0.00025)
+    buffer = torch.ones(1, 2)
+    node = nir_exchange.export_to_nir(layer.Delay(2), buffer, dt=0.00025)
     model = nir_exchange.import_from_nir(node, dt=0.00025)
-    zero = torch.zeros_like(pulse)
-    y0, state = model(pulse)
-    y1, state = model(zero, state)
-    y2, state = model(zero, state)
-    assert torch.equal(y0, zero) and torch.equal(y1, zero)
-    assert torch.equal(y2, pulse)
-    assert torch.equal(model(zero, None)[0], zero)
+    y0, state = model(buffer.clone())
+    buffer.zero_()
+    y1, state = model(buffer, state)
+    y2, state = model(buffer, state)
+    assert torch.equal(y0, buffer) and torch.equal(y1, buffer)
+    assert torch.equal(y2, torch.ones_like(buffer))
+    assert torch.equal(model(buffer, None)[0], buffer)
 
 直接导出单个映射层时返回对应的 NIR 节点，保存的文件始终包含带输入和输出节点的图。
 连续调用时应将上一次返回的状态传给下一次调用，分段执行多步序列时也一样。

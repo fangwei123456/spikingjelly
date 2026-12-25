@@ -301,7 +301,8 @@ def import_from_nir(
     不会重置已经返回的显式状态；传入 ``state=None`` 可重新开始。
 
     ``nir.Delay`` 映射为初始队列为空、缺失输入补零的 ``layer.Delay``。
-    单步或分段多步执行时，每个延迟 D 步的节点在返回的 ``state`` 中最多保留 D 个单步输入张量。
+    每个延迟 D 步的节点在返回的 ``state`` 中最多保留 D 个单步输入张量的引用。
+    张量出队前请勿原地修改其底层存储。若需复用输入缓冲区，请传入 ``x.clone()``。
     导入不会检查运行时内存预算。
     反馈边已读取上一步输出，因此不支持在反馈路径上再放置 ``nir.Delay``。
     ``nir.SumPool2d`` 映射为 ``layer.AvgPool2d(divisor_override=1)``。
@@ -352,7 +353,9 @@ def import_from_nir(
 
     ``nir.Delay`` maps to ``layer.Delay`` with an initially empty queue and zero
     padding for missing inputs. Across calls or chunks, each D-step delay retains
-    up to D single-step input tensors in the returned ``state``. Import does not
+    references to up to D single-step input tensors in the returned ``state``.
+    Keep their storage unchanged until they leave the queue. Pass ``x.clone()``
+    if you need to refill the input buffer in place. Import does not
     check the runtime memory budget. Feedback edges already read
     the previous output, so ``nir.Delay`` on a feedback path is unsupported.
     ``nir.SumPool2d`` maps to ``layer.AvgPool2d(divisor_override=1)``.

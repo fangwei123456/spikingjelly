@@ -173,27 +173,31 @@ SpikingJelly keeps ``dt`` and neuron time constants in seconds. Following the
 in milliseconds. At ``dt=0.00025``, two steps correspond to ``0.5`` ms.
 Import requires a uniform, non-negative, finite delay of a whole number of steps.
 The graph stores the duration. The queue starts empty and missing inputs produce zeros.
-Each D-step delay retains up to D single-step input tensors across calls. Before running
+Each D-step delay holds references to up to D single-step inputs across calls. Before running
 an external model, check the delay depth, batch size, feature shape and dtype against
 your memory budget. Tensor views can also keep a whole input chunk's storage alive.
 NIRTorch already reads the previous step's output on feedback edges. Import rejects
 delay nodes on a feedback loop to avoid introducing an extra step.
+
+Modifying a queued tensor or a view of its storage in place changes future outputs.
+The example passes a copy so the buffer can be cleared immediately and the original
+pulse still arrives two steps later.
 
 .. code-block:: python
 
     import torch
     from spikingjelly.activation_based import layer, nir_exchange
 
-    pulse = torch.ones(1, 2)
-    node = nir_exchange.export_to_nir(layer.Delay(2), pulse, dt=0.00025)
+    buffer = torch.ones(1, 2)
+    node = nir_exchange.export_to_nir(layer.Delay(2), buffer, dt=0.00025)
     model = nir_exchange.import_from_nir(node, dt=0.00025)
-    zero = torch.zeros_like(pulse)
-    y0, state = model(pulse)
-    y1, state = model(zero, state)
-    y2, state = model(zero, state)
-    assert torch.equal(y0, zero) and torch.equal(y1, zero)
-    assert torch.equal(y2, pulse)
-    assert torch.equal(model(zero, None)[0], zero)
+    y0, state = model(buffer.clone())
+    buffer.zero_()
+    y1, state = model(buffer, state)
+    y2, state = model(buffer, state)
+    assert torch.equal(y0, buffer) and torch.equal(y1, buffer)
+    assert torch.equal(y2, torch.ones_like(buffer))
+    assert torch.equal(model(buffer, None)[0], buffer)
 
 A single mapped layer returns its NIR node directly. A saved file always contains a
 graph with input and output nodes. Pass the returned state between calls, including
