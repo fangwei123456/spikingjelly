@@ -173,6 +173,9 @@ SpikingJelly keeps ``dt`` and neuron time constants in seconds. Following the
 in milliseconds. At ``dt=0.00025``, two steps correspond to ``0.5`` ms.
 Import requires a uniform, non-negative, finite delay of a whole number of steps.
 The graph stores the duration. The queue starts empty and missing inputs produce zeros.
+Each D-step delay retains up to D single-step input tensors across calls. Before running
+an external model, check the delay depth, batch size, feature shape and dtype against
+your memory budget. Tensor views can also keep a whole input chunk's storage alive.
 NIRTorch already reads the previous step's output on feedback edges. Import rejects
 delay nodes on a feedback loop to avoid introducing an extra step.
 

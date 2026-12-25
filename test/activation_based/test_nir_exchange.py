@@ -412,21 +412,27 @@ def test_delay_round_trip(tmp_path: Path, step_mode: str):
     nir_exchange.export_to_nir(net, chunks[0], path, dt=0.00025)
     assert len(delay.queue) == 1 and delay.queue[0] is history
     graph = nir.read(path)
-    (node,) = [n for n in graph.nodes.values() if isinstance(n, nir.Delay)]
-    np.testing.assert_array_equal(node.delay, np.full(3, 0.5))  # milliseconds
+    (key,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.Delay)]
+    np.testing.assert_array_equal(
+        graph.nodes[key].delay, np.full(3, 0.5)
+    )  # milliseconds
 
     model = nir_exchange.import_from_nir(
         path, dt=0.00025, step_mode=step_mode, dtype=x.dtype
     )
     outputs = []
     state = None
+    elapsed = 0
     for chunk in chunks:
         y, state = model(chunk, state)
         outputs.append(y)
+        elapsed += 1 if step_mode == "s" else len(chunk)
+        assert len(state[key][0]) == min(elapsed, delay.delay_steps)
     actual = torch.stack(outputs) if step_mode == "s" else torch.cat(outputs)
     torch.testing.assert_close(actual, torch.cat([torch.zeros_like(x[:2]), x[:-2]]))
-    fresh, _ = model(chunks[0])
+    fresh, fresh_state = model(chunks[0])
     assert torch.count_nonzero(fresh) == 0
+    assert len(fresh_state[key][0]) == 1
 
 
 @pytest.mark.parametrize(
