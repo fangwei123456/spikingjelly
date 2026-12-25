@@ -51,6 +51,7 @@ pytest==9.1.1
 pytest-cov==7.1.0
 python-dateutil==2.9.0.post0
 pyyaml==6.0.4
+rars==0.13.6
 requests==2.34.2
 roman-numerals==4.1.0
 roman-numerals-py==4.1.0

@@ -1,4 +1,5 @@
 import math
+from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -13,8 +14,8 @@ class PSN(nn.Module, base.MultiStepModule):
     def __init__(
         self,
         T: int,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.ATan(),
-    ):
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <PSN.__init__-cn>` | :ref:`English <PSN.__init__-en>`
 
@@ -44,8 +45,9 @@ class PSN(nn.Module, base.MultiStepModule):
         :param T: 时间步数
         :type T: int
 
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.ATan()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         ----
 
@@ -73,11 +75,14 @@ class PSN(nn.Module, base.MultiStepModule):
         :param T: the number of time-steps
         :type T: int
 
-        :param surrogate_function: the function for calculating surrogate gradients of the heaviside step function in backward
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.ATan()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 """
         super().__init__()
         self.T = T
+        if surrogate_function is None:
+            surrogate_function = surrogate.ATan()
         self.surrogate_function = surrogate_function
         weight = torch.zeros([T, T])
         bias = torch.zeros([T, 1])
@@ -104,9 +109,9 @@ class MaskedPSN(base.MemoryModule):
         k: int,
         T: int,
         lambda_init: float = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.ATan(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         step_mode: str = "s",
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <MaskedPSN.__init__-cn>` | :ref:`English <MaskedPSN.__init__-en>`
 
@@ -155,8 +160,9 @@ class MaskedPSN(base.MemoryModule):
         :param lambda_init: :math:`\lambda` 的初始值，用于调节逐步掩码过程
         :type lambda_init: float
 
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.ATan()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
         :type step_mode: str
@@ -206,8 +212,9 @@ class MaskedPSN(base.MemoryModule):
         :param lambda_init: the initial value of :math:`\lambda` to adjust the progressive masking process
         :type lambda_init: float
 
-        :param surrogate_function: the function for calculating surrogate gradients of the heaviside step function in backward
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.ATan()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param step_mode: the step mode, which can be `s` (single-step) or `m` (multi-step)
         :type step_mode: str
@@ -218,6 +225,8 @@ class MaskedPSN(base.MemoryModule):
         self.step_mode = step_mode
         self.k = k
         self.T = T
+        if surrogate_function is None:
+            surrogate_function = surrogate.ATan()
         self.surrogate_function = surrogate_function
         weight = torch.zeros([T, T])
         bias = torch.zeros([T, 1])
@@ -353,9 +362,9 @@ class SlidingPSN(base.MemoryModule):
         self,
         k: int,
         exp_init: bool = True,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.ATan(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         step_mode: str = "s",
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SlidingPSN.__init__-cn>` | :ref:`English <SlidingPSN.__init__-en>`
 
@@ -388,8 +397,9 @@ class SlidingPSN(base.MemoryModule):
         :param exp_init: 如果为 ``True``，权重初始化为 ``(..., 1/4, 1/2, 1)``；如果为 ``False``，权重使用 Kaiming uniform 初始化
         :type exp_init: bool
 
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.ATan()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
         :type step_mode: str
@@ -424,8 +434,9 @@ class SlidingPSN(base.MemoryModule):
         :param exp_init: if ``True``, the weight will be initialized as ``(..., 1/4, 1/2, 1)``; if ``False``, the weight will be initialized by Kaiming uniform
         :type exp_init: bool
 
-        :param surrogate_function: the function for calculating surrogate gradients of the heaviside step function in backward
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.ATan()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param step_mode: the step mode, which can be `s` (single-step) or `m` (multi-step)
         :type step_mode: str
@@ -436,6 +447,8 @@ class SlidingPSN(base.MemoryModule):
         self.register_memory("queue", base.TensorQueue())
         self.step_mode = step_mode
         self.k = k
+        if surrogate_function is None:
+            surrogate_function = surrogate.ATan()
         self.surrogate_function = surrogate_function
 
         if exp_init:

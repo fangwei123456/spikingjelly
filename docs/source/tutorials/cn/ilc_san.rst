@@ -3,16 +3,14 @@
 
 本教程作者： `Ding Chen <https://github.com/lucifer2859>`_
 
-.. warning::
-
-    欢迎参与本教程的英文翻译。
+本页暂无英文版，欢迎参与翻译。
 
 你将用替代梯度训练层内连接增强的脉冲行动器网络（ILC-SAN），将环境状态映射为连续动作。替代梯度用平滑函数的导数近似脉冲发放函数的导数，让网络能够反向传播。
 
 从头搭建一个 `层内连接增强的脉冲行动器网络 <https://ieeexplore.ieee.org/document/10423179>`_
 -----------------------------------------------------------------------------------------------
 
-我们使用TD3算法将层内连接增强的脉冲行动器网络（ILC-SAN）与两个深度评价器（critic）网络协同训练。ILC-SAN首先采用群体编码器将状态编码为对应的脉冲序列，然后经由骨干SNN处理后输入到群体解码器中，得到最终的连续动作，其具体代码如下：
+TD3 算法联合训练一个行动器和两个评价器（critic）。行动器先将状态编码为脉冲序列，再用骨干 SNN 处理，最后通过群体解码器输出连续动作：
 
 .. code-block:: python
 
@@ -75,6 +73,7 @@
             self.neurons = neuron.IFNode(v_threshold=0.999, v_reset=None, surrogate_function=surrogate.DeterministicPass(), detach_reset=True)
 
             functional.set_step_mode(self, step_mode='m')
+
         def forward(self, obs):
             obs = obs.view(-1, self.obs_dim, 1)
 
@@ -84,9 +83,9 @@
 
             return self.neurons(pop_act)
 
-其中脉冲神经元选择软重置的IF神经元，替代函数这里选择\ ``surrogate.DeterministicPass``\。
+编码器使用软重置的 IF 神经元，替代函数为 ``surrogate.DeterministicPass``。
 
-骨干SNN采用基于电流的LIF神经元，其具体代码如下：
+骨干 SNN 采用基于电流的 LIF 神经元：
 
 .. code-block:: python
 
@@ -119,6 +118,7 @@
             self.hidden_layers = nn.Sequential(hidden_layers)
 
             functional.set_step_mode(self, step_mode='m')
+
         def forward(self, in_pop_spikes):
             return self.hidden_layers(in_pop_spikes)
 
@@ -147,6 +147,7 @@
                 )
 
                 functional.set_step_mode(self, step_mode='m')
+
         def forward(self, out_pop_spikes):
             if self.decode == 'fr-mlp':
                 out_pop_fr = out_pop_spikes.mean(dim=0).view(-1, self.act_dim, self.pop_dim)
@@ -155,31 +156,34 @@
             out_pop_spikes = out_pop_spikes.view(self.spike_ts, -1, self.act_dim, self.pop_dim)
             return self.decoder(out_pop_spikes).view(-1, self.act_dim)
 
-其中非脉冲神经元的膜电压编码方法需要通过参数\ ``decode``\ 设置。
+``decode`` 指定如何将膜电压序列解码为连续值：
 
-SpikingJelly中提供了4种膜电压编码方法，用作非脉冲神经元中膜电压序列的统计量，其中\ ``last-mem``\代表最终膜电压，\ ``max-mem``\代表最大膜电压，\ ``max-abs-mem``\代表绝对值最大的膜电压（保留符号），而\ ``mean-mem``\代表平均膜电压。通过这种方式，SNN可以输出任意大小的浮点值，解码结果形状为 ``[N, act_dim]``。行动器再通过 ``tanh`` 和 ``act_limit`` 将动作限制在环境允许的范围内。
+- ``last-mem`` 取最后一步的膜电压。
+- ``max-mem`` 取最大膜电压。
+- ``max-abs-mem`` 取绝对值最大的膜电压，保留原符号。
+- ``mean-mem`` 取平均膜电压。
 
-训练ILC-SAN
------------
+解码结果的形状为 ``[N, act_dim]``。行动器通过 ``tanh`` 和 ``act_limit`` 将动作限制在环境允许的范围内。
+
+训练 ILC-SAN
+----------------
 
 先设置学习率和仿真步数 ``T``。训练脚本使用 Adam 优化器。
 
-训练代码的编写需要遵循以下三个要点：
+ILC-SAN 沿用 TD3 的损失函数。每次决策时，网络仿真 ``T`` 步并解码输出。仿真结束后调用 ``functional.reset_net(net)`` 重置网络，避免上一次决策的状态影响下一次决策。
 
-1. 脉冲神经元的输出是二值的。因此网络需要运行一段时间，即使用\ ``T``\ 个时刻后非脉冲神经元的膜电压统计量作为决策依据。
-
-2. ILC-SAN的损失函数与TD3算法相同。
-
-3. 每次网络仿真结束后，调用 ``functional.reset_net(net)`` 重置网络状态，其中 ``net`` 是本次仿真的网络。
-
-ILC-SAN 的完整代码位于 ``spikingjelly/activation_based/examples/ilc_san``。先进入该目录，再查看或运行训练脚本：
+ILC-SAN 的完整代码位于 ``spikingjelly/activation_based/examples/ilc_san``。在仓库根目录安装强化学习依赖，再进入示例目录训练并评估一个模型。
 
 .. code-block:: shell
 
+    uv pip install -e ".[rl]"
     cd spikingjelly/activation_based/examples/ilc_san
-    python hybrid_td3_cuda_norm.py --help
+    python hybrid_td3_cuda_norm.py --env HalfCheetah-v5 --num_model 1 --epochs 100
+    python test_hybrid_td3_cpu.py --env HalfCheetah-v5 --num_model 1
 
-运行训练或 ``--help`` 前，按该目录的 README 配置 ``gym==0.18.0`` 和 ``MuJoCo==2.1.0``。脚本依赖 Gym 的四项返回值 ``step`` 接口，训练需要 CUDA 设备。
+训练需要 CUDA，可用 ``--device_id`` 选择显卡。评估优先使用 CUDA，也可在没有 CUDA 的机器上使用 CPU。
+评估时，环境 ID、编解码器、``--root_dir`` 和 ``--start_model_idx`` 需与训练时一致。
+不同版本的 MuJoCo 环境可能改变观测、动力学和奖励，复现旧实验时请使用原环境。
 
 增大仿真步数 ``T`` 会增加反向传播时保存的中间状态和显存占用。过长的序列还可能导致随时间反向传播（BPTT）时梯度衰减或爆炸，因此应根据验证结果选择 ``T``。
 

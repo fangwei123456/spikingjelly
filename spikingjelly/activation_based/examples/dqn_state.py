@@ -1,17 +1,15 @@
-import gym
+import argparse
 import math
 import random
-import numpy as np
 from collections import namedtuple
 from itertools import count
 
+import numpy as np
 import torch
 import torch.nn as nn
-import torch.optim as optim
 import torch.nn.functional as F
-
+import torch.optim as optim
 from torch.utils.tensorboard import SummaryWriter
-import argparse
 
 
 class ReplayMemory(object):
@@ -49,13 +47,15 @@ class DQN(nn.Module):
 
 
 if __name__ == "__main__":
+    import gymnasium as gym
+
     parser = argparse.ArgumentParser(description="DQN State")
     parser.add_argument("--seed", type=int, default=1, help="random seed (default: 1)")
     parser.add_argument("--use-cuda", action="store_true", help="use cuda")
 
     args = parser.parse_args()
 
-    env_name = "CartPole-v0"
+    env_name = "CartPole-v1"
 
     random.seed(args.seed)
     np.random.seed(args.seed)
@@ -69,7 +69,6 @@ if __name__ == "__main__":
     writer = SummaryWriter(log_dir="./log")
 
     env = gym.make(env_name).unwrapped
-    env.seed(args.seed)
 
     # Replay Memory
     Transition = namedtuple("Transition", ("state", "action", "next_state", "reward"))
@@ -160,19 +159,20 @@ if __name__ == "__main__":
     # Train
     for i_episode in range(num_episodes):
         # Initialize the environment and state
-        state = torch.from_numpy(env.reset()).float().to(device).unsqueeze(0)
+        obs, _ = env.reset(seed=args.seed if i_episode == 0 else None)
+        state = torch.from_numpy(obs).float().to(device).unsqueeze(0)
 
         total_reward = 0
 
         for t in count():
             # Select and perform an action
             action = select_action(state)
-            next_state, reward, done, _ = env.step(action.item())
+            next_state, reward, terminated, truncated, _ = env.step(action.item())
             next_state = torch.from_numpy(next_state).float().to(device).unsqueeze(0)
             total_reward += reward
             reward = torch.tensor([reward], device=device)
 
-            if done:
+            if terminated:
                 next_state = None
 
             memory.push(state, action, next_state, reward)
@@ -181,7 +181,7 @@ if __name__ == "__main__":
 
             optimize_model()
 
-            if done:
+            if terminated or truncated:
                 print(f"Episode: {i_episode}, Reward: {total_reward}")
                 writer.add_scalar(
                     "DQN-state-" + env_name + "/Reward", total_reward, i_episode
@@ -194,4 +194,5 @@ if __name__ == "__main__":
 
     print("Complete")
 
+    env.close()
     writer.close()

@@ -142,7 +142,7 @@ def fptt_online_training(
     状态快照中的张量是 detached 副本，因此仍挂在调用方计算图上的记忆不会使快照失败。
 
     重放会复用主前向采样得到的序列掩码，该行为仅对
-    :class:`spikingjelly.activation_based.layer.Dropout`（含
+    :class:`spikingjelly.activation_based.layer.Dropout` （含
     :class:`spikingjelly.activation_based.layer.Dropout2d`）和 ``invariant=True`` 的
     :class:`spikingjelly.activation_based.layer.DropConnectLinear` 生效；
     普通 ``nn.Dropout`` 与 ``invariant=False`` 的 ``DropConnectLinear`` 在重放时仍重新采样。

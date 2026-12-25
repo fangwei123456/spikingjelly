@@ -363,7 +363,7 @@ def to_lynxi_supported_module(m_in: nn.Module, T: int):
     转换规则如下：
 
     - :class:`spikingjelly.activation_based.layer.Conv2d` →
-      :class:`torch.nn.Conv2d`（权重通过 ``load_state_dict`` 复制）
+      :class:`torch.nn.Conv2d` （权重通过 ``load_state_dict`` 复制）
     - :class:`spikingjelly.activation_based.layer.BatchNorm2d` →
       :class:`torch.nn.BatchNorm2d`
     - :class:`spikingjelly.activation_based.layer.MaxPool2d` →

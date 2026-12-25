@@ -1,4 +1,5 @@
 import math
+from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -221,7 +222,7 @@ class SpikingRNNCellBase(nn.Module):
         .. note::
 
             所有权重和偏置项都会按照 :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})` 进行初始化。
-            其中 :math:`k = \frac{1}{\text{hidden_size}}`.
+            其中 :math:`k = \frac{1}{\text{hidden\_size}}`.
 
         ----
 
@@ -245,7 +246,7 @@ class SpikingRNNCellBase(nn.Module):
             :class: note
 
             All the weights and biases are initialized from :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})`
-            where :math:`k = \frac{1}{\text{hidden_size}}`.
+            where :math:`k = \frac{1}{\text{hidden\_size}}`.
         """
         super().__init__()
         self.input_size = input_size
@@ -736,10 +737,10 @@ class SpikingLSTMCell(SpikingRNNCellBase):
         self,
         input_size: int,
         hidden_size: int,
-        bias=True,
-        surrogate_function1=surrogate.Erf(),
-        surrogate_function2=None,
-    ):
+        bias: bool = True,
+        surrogate_function1: Optional[surrogate.SurrogateFunctionBase] = None,
+        surrogate_function2: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SpikingLSTMCell.__init__-cn>` | :ref:`English <SpikingLSTMCell.__init__-en>`
 
@@ -775,8 +776,9 @@ class SpikingLSTMCell(SpikingRNNCellBase):
         :param bias: 若为 ``False``, 则内部的隐藏层不会带有偏置项 ``b_ih`` 和 ``b_hh``。 默认为 ``True``
         :type bias: bool
 
-        :param surrogate_function1: 反向传播时用来计算脉冲函数梯度的替代函数, 计算 ``i``, ``f``, ``o`` 反向传播时使用
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: 用于 ``i``、``f`` 和 ``o`` 门的替代梯度函数。
+            默认情况下（``None``），每个循环单元都有独立的 ``surrogate.Erf()``。
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
         :param surrogate_function2: 反向传播时用来计算脉冲函数梯度的替代函数, 计算 ``g`` 反向传播时使用。 若为 ``None``, 则设置成
             ``surrogate_function1``。默认为 ``None``
         :type surrogate_function2: Optional[spikingjelly.activation_based.surrogate.SurrogateFunctionBase]
@@ -785,7 +787,7 @@ class SpikingLSTMCell(SpikingRNNCellBase):
         .. note::
 
             所有权重和偏置项都会按照 :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})` 进行初始化。
-            其中 :math:`k = \frac{1}{\text{hidden_size}}`.
+            其中 :math:`k = \frac{1}{\text{hidden\_size}}`.
 
         示例代码：
 
@@ -839,9 +841,9 @@ class SpikingLSTMCell(SpikingRNNCellBase):
             ``b_hh``. Default: ``True``
         :type bias: bool
 
-        :param surrogate_function1: surrogate function for replacing gradient of spiking functions during
-            back-propagation, which is used for generating ``i``, ``f``, ``o``
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: Surrogate for the ``i``, ``f`` and ``o`` gates.
+            The default ``None`` creates a new ``surrogate.Erf()`` for each cell.
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
 
         :param surrogate_function2: surrogate function for replacing gradient of spiking functions during
             back-propagation, which is used for generating ``g``. If ``None``, the surrogate function for generating ``g``
@@ -852,7 +854,7 @@ class SpikingLSTMCell(SpikingRNNCellBase):
             :class: note
 
             All the weights and biases are initialized from :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})`
-            where :math:`k = \frac{1}{\text{hidden_size}}`.
+            where :math:`k = \frac{1}{\text{hidden\_size}}`.
 
         Examples:
 
@@ -879,6 +881,8 @@ class SpikingLSTMCell(SpikingRNNCellBase):
         self.linear_ih = nn.Linear(input_size, 4 * hidden_size, bias=bias)
         self.linear_hh = nn.Linear(hidden_size, 4 * hidden_size, bias=bias)
 
+        if surrogate_function1 is None:
+            surrogate_function1 = surrogate.Erf()
         self.surrogate_function1 = surrogate_function1
         self.surrogate_function2 = surrogate_function2
         if self.surrogate_function2 is not None:
@@ -975,16 +979,16 @@ class SpikingLSTMCell(SpikingRNNCellBase):
 class SpikingLSTM(SpikingRNNBase):
     def __init__(
         self,
-        input_size,
-        hidden_size,
-        num_layers,
-        bias=True,
-        dropout_p=0,
-        invariant_dropout_mask=False,
-        bidirectional=False,
-        surrogate_function1=surrogate.Erf(),
-        surrogate_function2=None,
-    ):
+        input_size: int,
+        hidden_size: int,
+        num_layers: int,
+        bias: bool = True,
+        dropout_p: float = 0,
+        invariant_dropout_mask: bool = False,
+        bidirectional: bool = False,
+        surrogate_function1: Optional[surrogate.SurrogateFunctionBase] = None,
+        surrogate_function2: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SpikingLSTM.__init__-cn>` | :ref:`English <SpikingLSTM.__init__-en>`
 
@@ -1032,8 +1036,9 @@ class SpikingLSTM(SpikingRNNBase):
         :type invariant_dropout_mask: bool
         :param bidirectional: 若为 ``True``，则使用双向RNN。默认为 ``False``
         :type bidirectional: bool
-        :param surrogate_function1: 反向传播时用来计算脉冲函数梯度的替代函数, 计算 ``i``, ``f``, ``o`` 反向传播时使用
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: 用于 ``i``、``f`` 和 ``o`` 门的替代梯度函数。
+            默认情况下（``None``），每个循环单元都有独立的 ``surrogate.Erf()``。
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
         :param surrogate_function2: 反向传播时用来计算脉冲函数梯度的替代函数, 计算 ``g`` 反向传播时使用。 若为 ``None``, 则设置成
             ``surrogate_function1``。默认为 ``None``
         :type surrogate_function2: Optional[spikingjelly.activation_based.surrogate.SurrogateFunctionBase]
@@ -1088,9 +1093,9 @@ class SpikingLSTM(SpikingRNNBase):
         :type invariant_dropout_mask: bool
         :param bidirectional: If ``True``, becomes a bidirectional LSTM. Default: ``False``
         :type bidirectional: bool
-        :param surrogate_function1: surrogate function for replacing gradient of spiking functions during
-            back-propagation, which is used for generating ``i``, ``f``, ``o``
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: Surrogate for the ``i``, ``f`` and ``o`` gates.
+            The default ``None`` creates a new ``surrogate.Erf()`` for each cell.
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
         :param surrogate_function2: surrogate function for replacing gradient of spiking functions during
             back-propagation, which is used for generating ``g``. If ``None``, the surrogate function for generating ``g``
             will be set as ``surrogate_function1``. Default: ``None``
@@ -1164,9 +1169,9 @@ class SpikingVanillaRNNCell(SpikingRNNCellBase):
         self,
         input_size: int,
         hidden_size: int,
-        bias=True,
-        surrogate_function=surrogate.Erf(),
-    ):
+        bias: bool = True,
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SpikingVanillaRNNCell.__init__-cn>` | :ref:`English <SpikingVanillaRNNCell.__init__-en>`
 
@@ -1184,8 +1189,9 @@ class SpikingVanillaRNNCell(SpikingRNNCellBase):
         :type hidden_size: int
         :param bias: 若为 ``False``，则内部线性层不使用偏置项。默认为 ``True``
         :type bias: bool
-        :param surrogate_function: 反向传播时用于替代脉冲函数梯度的替代函数
-        :type surrogate_function: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个循环单元都有独立的 ``surrogate.Erf()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         ----
 
@@ -1201,14 +1207,17 @@ class SpikingVanillaRNNCell(SpikingRNNCellBase):
         :type hidden_size: int
         :param bias: If ``False``, the internal linear layers do not use bias. Default: ``True``
         :type bias: bool
-        :param surrogate_function: Surrogate function used to replace the spike gradient during back-propagation
-        :type surrogate_function: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            The default ``None`` creates a new ``surrogate.Erf()`` for each cell.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         """
         super().__init__(input_size, hidden_size, bias)
 
         self.linear_ih = nn.Linear(input_size, hidden_size, bias=bias)
         self.linear_hh = nn.Linear(hidden_size, hidden_size, bias=bias)
 
+        if surrogate_function is None:
+            surrogate_function = surrogate.Erf()
         self.surrogate_function = surrogate_function
 
         self.reset_parameters()
@@ -1257,15 +1266,15 @@ class SpikingVanillaRNNCell(SpikingRNNCellBase):
 class SpikingVanillaRNN(SpikingRNNBase):
     def __init__(
         self,
-        input_size,
-        hidden_size,
-        num_layers,
-        bias=True,
-        dropout_p=0,
-        invariant_dropout_mask=False,
-        bidirectional=False,
-        surrogate_function=surrogate.Erf(),
-    ):
+        input_size: int,
+        hidden_size: int,
+        num_layers: int,
+        bias: bool = True,
+        dropout_p: float = 0,
+        invariant_dropout_mask: bool = False,
+        bidirectional: bool = False,
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SpikingVanillaRNN.__init__-cn>` | :ref:`English <SpikingVanillaRNN.__init__-en>`
 
@@ -1291,8 +1300,9 @@ class SpikingVanillaRNN(SpikingRNNBase):
         :type invariant_dropout_mask: bool
         :param bidirectional: 若为 ``True``，则构造双向 RNN。默认为 ``False``
         :type bidirectional: bool
-        :param surrogate_function: 反向传播时用于替代脉冲函数梯度的替代函数
-        :type surrogate_function: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个循环单元都有独立的 ``surrogate.Erf()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         ----
 
@@ -1316,8 +1326,9 @@ class SpikingVanillaRNN(SpikingRNNBase):
         :type invariant_dropout_mask: bool
         :param bidirectional: If ``True``, build a bidirectional RNN. Default: ``False``
         :type bidirectional: bool
-        :param surrogate_function: Surrogate function used to replace the spike gradient during back-propagation
-        :type surrogate_function: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            The default ``None`` creates a new ``surrogate.Erf()`` for each cell.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
         """
         super().__init__(
             input_size,
@@ -1386,10 +1397,10 @@ class SpikingGRUCell(SpikingRNNCellBase):
         self,
         input_size: int,
         hidden_size: int,
-        bias=True,
-        surrogate_function1=surrogate.Erf(),
-        surrogate_function2=None,
-    ):
+        bias: bool = True,
+        surrogate_function1: Optional[surrogate.SurrogateFunctionBase] = None,
+        surrogate_function2: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SpikingGRUCell.__init__-cn>` | :ref:`English <SpikingGRUCell.__init__-en>`
 
@@ -1407,8 +1418,9 @@ class SpikingGRUCell(SpikingRNNCellBase):
         :type hidden_size: int
         :param bias: 若为 ``False``，则内部线性层不使用偏置项。默认为 ``True``
         :type bias: bool
-        :param surrogate_function1: 用于 ``r``、``z`` 门及默认候选态梯度近似的替代函数
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: 用于 ``r`` 和 ``z`` 门的替代梯度函数。
+            默认情况下（``None``），每个循环单元都有独立的 ``surrogate.Erf()``。
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
         :param surrogate_function2: 候选态 ``n`` 的替代函数。若为 ``None``，则复用 ``surrogate_function1``
         :type surrogate_function2: Optional[spikingjelly.activation_based.surrogate.SurrogateFunctionBase]
 
@@ -1426,8 +1438,9 @@ class SpikingGRUCell(SpikingRNNCellBase):
         :type hidden_size: int
         :param bias: If ``False``, the internal linear layers do not use bias. Default: ``True``
         :type bias: bool
-        :param surrogate_function1: Surrogate function used for the ``r`` and ``z`` gates and, by default, the candidate state
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: Surrogate for the ``r`` and ``z`` gates.
+            The default ``None`` creates a new ``surrogate.Erf()`` for each cell.
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
         :param surrogate_function2: Surrogate function for the candidate state ``n``. If ``None``, ``surrogate_function1`` is reused
         :type surrogate_function2: Optional[spikingjelly.activation_based.surrogate.SurrogateFunctionBase]
         """
@@ -1436,6 +1449,8 @@ class SpikingGRUCell(SpikingRNNCellBase):
         self.linear_ih = nn.Linear(input_size, 3 * hidden_size, bias=bias)
         self.linear_hh = nn.Linear(hidden_size, 3 * hidden_size, bias=bias)
 
+        if surrogate_function1 is None:
+            surrogate_function1 = surrogate.Erf()
         self.surrogate_function1 = surrogate_function1
         self.surrogate_function2 = surrogate_function2
         if self.surrogate_function2 is not None:
@@ -1500,16 +1515,16 @@ class SpikingGRUCell(SpikingRNNCellBase):
 class SpikingGRU(SpikingRNNBase):
     def __init__(
         self,
-        input_size,
-        hidden_size,
-        num_layers,
-        bias=True,
-        dropout_p=0,
-        invariant_dropout_mask=False,
-        bidirectional=False,
-        surrogate_function1=surrogate.Erf(),
-        surrogate_function2=None,
-    ):
+        input_size: int,
+        hidden_size: int,
+        num_layers: int,
+        bias: bool = True,
+        dropout_p: float = 0,
+        invariant_dropout_mask: bool = False,
+        bidirectional: bool = False,
+        surrogate_function1: Optional[surrogate.SurrogateFunctionBase] = None,
+        surrogate_function2: Optional[surrogate.SurrogateFunctionBase] = None,
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SpikingGRU.__init__-cn>` | :ref:`English <SpikingGRU.__init__-en>`
 
@@ -1535,8 +1550,9 @@ class SpikingGRU(SpikingRNNBase):
         :type invariant_dropout_mask: bool
         :param bidirectional: 若为 ``True``，则构造双向 RNN。默认为 ``False``
         :type bidirectional: bool
-        :param surrogate_function1: 用于 ``r``、``z`` 门及默认候选态梯度近似的替代函数
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: 用于 ``r`` 和 ``z`` 门的替代梯度函数。
+            默认情况下（``None``），每个循环单元都有独立的 ``surrogate.Erf()``。
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
         :param surrogate_function2: 候选态 ``n`` 的替代函数。若为 ``None``，则复用 ``surrogate_function1``
         :type surrogate_function2: Optional[spikingjelly.activation_based.surrogate.SurrogateFunctionBase]
 
@@ -1562,8 +1578,9 @@ class SpikingGRU(SpikingRNNBase):
         :type invariant_dropout_mask: bool
         :param bidirectional: If ``True``, build a bidirectional RNN. Default: ``False``
         :type bidirectional: bool
-        :param surrogate_function1: Surrogate function used for the ``r`` and ``z`` gates and, by default, the candidate state
-        :type surrogate_function1: spikingjelly.activation_based.surrogate.SurrogateFunctionBase
+        :param surrogate_function1: Surrogate for the ``r`` and ``z`` gates.
+            The default ``None`` creates a new ``surrogate.Erf()`` for each cell.
+        :type surrogate_function1: Optional[surrogate.SurrogateFunctionBase]
         :param surrogate_function2: Surrogate function for the candidate state ``n``. If ``None``, ``surrogate_function1`` is reused
         :type surrogate_function2: Optional[spikingjelly.activation_based.surrogate.SurrogateFunctionBase]
         """

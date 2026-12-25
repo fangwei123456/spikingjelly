@@ -44,11 +44,11 @@ class OTTTLIFNode(_OnlineLIFNode):
         decay_input: bool = False,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = None,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = True,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <OTTTLIFNode.__init__-cn>` | :ref:`English <OTTTLIFNode.__init__-en>`
 
@@ -80,8 +80,9 @@ class OTTTLIFNode(_OnlineLIFNode):
             电压会被减去 ``v_threshold``
         :type v_reset: Optional[float]
 
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: 是否将 reset 过程的计算图分离。
             该参数在本模块中不起作用，仅为保持代码接口统一而保留
@@ -128,9 +129,9 @@ class OTTTLIFNode(_OnlineLIFNode):
             after firing a spike
         :type v_reset: Optional[float]
 
-        :param surrogate_function: the function used to compute surrogate gradients
-            of the Heaviside step function in backward propagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: whether to detach the computation graph of the reset
             operation in backward propagation. This parameter has no effect in
@@ -205,11 +206,11 @@ class SLTTLIFNode(_OnlineLIFNode):
         decay_input: bool = True,
         v_threshold: float = 1.0,
         v_reset: Optional[float] = 0.0,
-        surrogate_function: surrogate.SurrogateFunctionBase = surrogate.Sigmoid(),
+        surrogate_function: Optional[surrogate.SurrogateFunctionBase] = None,
         detach_reset: bool = True,
-        step_mode="s",
+        step_mode: str = "s",
         store_v_seq: bool = False,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SLTTLIFNode.__init__-cn>` | :ref:`English <SLTTLIFNode.__init__-en>`
 
@@ -242,8 +243,9 @@ class SLTTLIFNode(_OnlineLIFNode):
             电压会被减去 ``v_threshold``
         :type v_reset: Optional[float]
 
-        :param surrogate_function: 反向传播时用来计算脉冲函数梯度的替代函数
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: 替代梯度函数。
+            默认情况下（``None``），每个实例都有独立的 ``surrogate.Sigmoid()``。
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: 是否将 reset 过程的计算图分离。
             该参数在本模块中不起作用，仅为保持代码接口统一而保留
@@ -291,9 +293,9 @@ class SLTTLIFNode(_OnlineLIFNode):
             after firing a spike
         :type v_reset: Optional[float]
 
-        :param surrogate_function: the function used to compute surrogate gradients
-            of the Heaviside step function in backward propagation
-        :type surrogate_function: surrogate.SurrogateFunctionBase
+        :param surrogate_function: Surrogate gradient function.
+            By default (``None``), each instance gets its own ``surrogate.Sigmoid()``.
+        :type surrogate_function: Optional[surrogate.SurrogateFunctionBase]
 
         :param detach_reset: whether to detach the computation graph of the reset
             operation in backward propagation. This parameter has no effect in

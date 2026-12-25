@@ -1,52 +1,39 @@
 
 # Fully Spiking Actor Network With Intralayer Connections for Reinforcement Learning
 
-## Dependency
+## Dependencies
 
-We suggest to use anaconda install all packages.
-
-Install `torch>=1.5.0` by referring to:
-
-https://pytorch.org/get-started/previous-versions/
-
-Install `tensorboard`:
+Install the reinforcement learning dependencies from the repository root.
+If Box2D builds from source, first install a C++ compiler and run
+`uv pip install "swig==4.*"`.
 
 ```shell
-pip install tensorboard
+uv pip install -e ".[rl]"
+cd spikingjelly/activation_based/examples/ilc_san
 ```
 
-Install `SpikingJelly`:
-
-```shell
-pip install spikingjelly
-```
-
-## Prepare MuJoCo Engine
-
-Install `gym==0.18.0`:
-
-```shell
-pip install gym==0.18.0
-```
-
-Install `MuJoCo==2.1.0` by referring to:
-
-https://github.com/openai/mujoco-py#install-mujoco
+Training requires CUDA. Evaluation uses CUDA when available and otherwise
+runs on CPU. Use the same Gymnasium environment ID for both. The default
+is now `HalfCheetah-v5`. Older MuJoCo environments can
+differ in observations, dynamics and rewards. Use the original environment
+to reproduce earlier experiments.
 
 ## Training
 
-Running the following commands, we can train the SNN:
-
-```python
-python hybrid_td3_cuda_norm.py --env HalfCheetah-v3 --encoder_pop_dim 10 --decoder_pop_dim 10 --encoder_var 0.15 --start_model_idx 0 --num_model 10 --epochs 100 --device_id 0 --root_dir [YOUR_DIR] --encode pop-det --decode last-mem
+```shell
+python hybrid_td3_cuda_norm.py --env HalfCheetah-v5 --num_model 10 --epochs 100
 ```
-
-We can also try different hyper-parameters to get higher performance.
 
 ## Inference
 
-After training, the model weights will be saved in the './params/xxx' directory. Then we can load weights and run the inference using the same hyper-parameters.
+Use the same encoder, decoder, `--root_dir` and `--start_model_idx` settings as
+in training. The best checkpoint is selected from every fifth epoch and the
+final epoch, including runs shorter than five epochs.
 
-```python
-python test_hybrid_td3_cpu.py --env HalfCheetah-v3 --encoder_pop_dim 10 --decoder_pop_dim 10 --encoder_var 0.15 --num_model 10 --root_dir [YOUR_DIR] --encode pop-det --decode last-mem
+Each `_best.pt` or `_last.pt` file contains the actor's `state_dict` and the
+observation `mean` and `var` tensors. The evaluator also reads older weight files
+with their matching `_mean_var.p` files.
+
+```shell
+python test_hybrid_td3_cpu.py --env HalfCheetah-v5 --num_model 10
 ```
