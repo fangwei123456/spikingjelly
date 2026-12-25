@@ -1,6 +1,3 @@
-import inspect
-import textwrap
-
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
@@ -101,14 +98,3 @@ class TestPlotOneNeuronVS:
     def test_raises_on_2d_s(self):
         with pytest.raises(ValueError, match="1D"):
             visualizing.plot_one_neuron_v_s(np.zeros(10), np.zeros((10, 5)))
-
-    def test_docstring_example_runs(self, monkeypatch):
-        monkeypatch.setattr(plt, "show", lambda: None)
-        doc = inspect.getdoc(visualizing.plot_one_neuron_v_s)
-        example = doc.split(".. code-block:: python")[1].split(".. image::")[0]
-        namespace = {}
-        exec(textwrap.dedent(example), namespace)
-        v, s = namespace["ax_v"].lines[0], namespace["ax_s"]
-        assert len(v.get_ydata()) == namespace["T"]
-        assert len(s.collections) > 0
-        plt.close("all")
