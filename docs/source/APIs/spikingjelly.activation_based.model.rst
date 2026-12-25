@@ -34,6 +34,13 @@ Spiking VGG
    :undoc-members:
    :show-inheritance:
 
+Online Spiking VGG
+--------------------------------------------------------
+
+.. automodule:: spikingjelly.activation_based.model.spiking_vggws_ottt
+   :members:
+   :show-inheritance:
+
 Spikformer
 --------------------------------------------------------
 

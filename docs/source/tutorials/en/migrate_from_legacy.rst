@@ -8,6 +8,25 @@ Author: `fangwei123456 <https://github.com/fangwei123456>`_
 Check the section for your installed version before upgrading. Minor versions may
 require migration; pin ``spikingjelly>=2.0,<2.1`` to retain the 2.0 interfaces.
 
+Migrating online models from 2.1
+-------------------------------------------
+
+* Replace ``layer.OTTTSequential`` with ``nn.Sequential`` and combine
+  ``projection, neuron.OTTTLIFNode(...)`` into ``layer.OTTTLIF(projection, ...)``.
+  For a standalone neuron, use ``neuron.SLTTLIFNode(decay_input=False, v_reset=None)``
+  to retain the old default dynamics. Remove ``GradwithTrace``, ``ReplaceforGrad``,
+  ``SpikeTraceOp`` and list unpacking.
+* Each projection owns its input trace. The first layer can trace real inputs.
+  An ordinary readout no longer receives traces. BN and random layers run once per
+  step, so training results can change. Place training BN after a pair or use SLTT
+  where you need to retain Conv → BN → LIF.
+* ``ottt_online_training`` expects one output tensor and one scalar loss per step.
+  Select the training output explicitly for multi-output models. Match the batch
+  and time dimensions of inputs and targets. Reset between independent sequences
+  with either update schedule.
+* Omit ``spiking_neuron=neuron.OTTTLIFNode`` for legacy OTTT VGGs. Access weights via
+  ``model.features[0].projection.weight``. See :ref:`online-learning-vgg-weights`.
+
 2.0.0 to 2.1.0: neuron interfaces
 -------------------------------------------
 

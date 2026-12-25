@@ -47,11 +47,20 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - Conv1d and Conv2d STDP now use matrix products to speed up most updates, with possible differences in floating-point rounding.
 
+#### spikingjelly.activation_based.layer
+
+- **Breaking change** — Replace `OTTTSequential`, `OTTTLIFNode` and spike/trace helpers with `nn.Sequential` and `layer.OTTTLIF(projection)`. Each projection traces its own input, so BatchNorm and dropout run once per step.
+
+#### spikingjelly.activation_based.learning
+
+- `ottt_online_training` requires matching batch and time dimensions, one model output tensor and a scalar loss per step. Select the training output explicitly for multi-output models.
+
 #### spikingjelly.activation_based.model
 
 - **Breaking change** — `Spikformer` now returns time-averaged logits shaped
   `[N, num_classes]` for images and sequences. Replace `model(x).mean(0)` with
   `model(x)` to preserve the batch dimension.
+- Default OTTT VGGs pair hidden projections with LIF neurons and use ordinary readout gradients. Convert legacy parameter keys before loading weights.
 
 #### spikingjelly.activation_based.nir_exchange
 

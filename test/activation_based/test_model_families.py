@@ -440,7 +440,7 @@ def test_weight_standardized_ottt_vgg_factory_shapes(depth):
         net = getattr(spiking_vggws_ottt, f"ottt_spiking_vgg{depth}_ws")(num_classes=10)
         output = net(torch.randn(2, 3, 32, 32))
     assert output.shape == (2, 10)
-    assert isinstance(net.classifier[2], layer.WSLinear)
+    assert isinstance(net.classifier[2].projection, layer.WSLinear)
 
 
 def test_spike_dhs_get_params_separates_batch_norm_parameters():

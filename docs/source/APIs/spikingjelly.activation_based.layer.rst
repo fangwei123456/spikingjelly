@@ -295,22 +295,14 @@ SpikingJelly provides **dropout implementations** suitable for SNNs with step mo
 Online Learning Modules
 +++++++++++++++++++++++
 
-SpikingJelly 的 **在线学习模块** 提供了用于在线学习的辅助类和操作。
+每个在线层直接配对一个投影和一个 LIF，层间只传递普通张量。
 
-----
-
-SpikingJelly's **online learning modules** provide auxiliary classes and operations for online learning.
+Each online layer pairs a projection with its LIF and returns a single tensor.
 
 .. list-table::
 
-   * - :class:`ReplaceforGrad <spikingjelly.activation_based.layer.online_learning.ReplaceforGrad>`
-     - AutoGrad function for gradient replacement.
-   * - :class:`GradwithTrace <spikingjelly.activation_based.layer.online_learning.GradwithTrace>`
-     - Computing gradients using neuron traces.
-   * - :class:`SpikeTraceOp <spikingjelly.activation_based.layer.online_learning.SpikeTraceOp>`
-     - Operation for spike and trace handling in online training.
-   * - :class:`OTTTSequential <spikingjelly.activation_based.layer.online_learning.OTTTSequential>`
-     - Sequential container for online training through time.
+   * - :class:`OTTTLIF <spikingjelly.activation_based.layer.online_learning.OTTTLIF>`
+     - Train a projection using a fixed-decay input trace.
 
 .. toctree::
    :hidden:

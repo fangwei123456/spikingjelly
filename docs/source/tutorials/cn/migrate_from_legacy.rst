@@ -8,6 +8,21 @@ English version: :doc:`../en/migrate_from_legacy`
 升级前请查阅所用版本对应的章节。次版本可能需要迁移；保留 2.0 接口时可固定
 ``spikingjelly>=2.0,<2.1``。
 
+从 2.1 迁移在线学习模型
+-------------------------------------------
+
+* 用 ``nn.Sequential`` 替换 ``layer.OTTTSequential``，将
+  ``projection, neuron.OTTTLIFNode(...)`` 合并为 ``layer.OTTTLIF(projection, ...)``。
+  独立神经元用 ``neuron.SLTTLIFNode(decay_input=False, v_reset=None)`` 保留旧默认动力学。
+  删除 ``GradwithTrace``、``ReplaceforGrad``、``SpikeTraceOp`` 以及列表解包。
+* 输入迹现在属于投影。首层可积累实值输入，普通读出不再接收迹。BN 和随机层每步只
+  执行一次，训练结果可能变化。训练态 BN 可放在配对层之后。保留原有
+  Conv → BN → LIF 顺序时请在该处使用 SLTT。
+* ``ottt_online_training`` 每步接收一个模型输出张量和一个标量损失。多输出模型须先
+  选择训练输出。输入和目标的前两维必须一致。两种更新频率都需在独立序列间重置网络。
+* 旧版 VGG 调用省略 ``spiking_neuron=neuron.OTTTLIFNode``。访问权重改用
+  ``model.features[0].projection.weight``。参见 :ref:`online-learning-vgg-weights`。
+
 2.0.0 到 2.1.0：神经元接口
 -------------------------------------------
 

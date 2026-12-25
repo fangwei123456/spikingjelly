@@ -99,9 +99,7 @@ FAMILIES = {
     ),
     "spiking_vgg": (_spiking_vgg_bn, (T, 1, 3, 16, 16)),
     "spiking_vggws_ottt": (
-        lambda: OTTTSpikingVGG(
-            cfg=[8, "M", 512], num_classes=5, spiking_neuron=neuron.OTTTLIFNode
-        ),
+        lambda: OTTTSpikingVGG(cfg=[8, "M", 512], num_classes=5),
         (1, 3, 8, 8),
     ),
     "parametric_lif_net": (

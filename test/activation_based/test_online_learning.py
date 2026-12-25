@@ -6,21 +6,12 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import base, layer
-from spikingjelly.activation_based import neuron
+from spikingjelly.activation_based import base, layer, neuron
 from spikingjelly.activation_based.functional.net_config import detach_net, reset_net
 from spikingjelly.activation_based.learning.online_learning import (
     fptt_online_training,
     fptt_online_training_init_w_ra,
     ottt_online_training,
-)
-from spikingjelly.activation_based.layer.online_learning import (
-    GradwithTrace,
-    OTTTSequential,
-)
-from spikingjelly.activation_based.neuron.online_learning import (
-    OTTTLIFNode,
-    SLTTLIFNode,
 )
 from spikingjelly.activation_based.model.spiking_vggws_ottt import OTTTSpikingVGG
 
@@ -58,105 +49,240 @@ def test_learning_public_locations_preserve_plasticity_and_remove_old_training_p
         )
 
 
-def test_online_lif_nodes_share_spike_dynamics_and_reset_state():
-    ottt = OTTTLIFNode(tau=2.0, decay_input=False, v_threshold=0.5, v_reset=0.0)
-    sltt = SLTTLIFNode(tau=2.0, decay_input=False, v_threshold=0.5, v_reset=0.0)
-    inputs = torch.tensor([[0.4], [0.8], [0.2], [0.9]])
+@pytest.mark.parametrize("decay_input", [False, True])
+@pytest.mark.parametrize("v_reset", [None, 0.2])
+def test_ottt_matches_sltt_forward_and_truncates_time(decay_input, v_reset):
+    projection = nn.Linear(3, 2)
+    kwargs = dict(tau=4.0, decay_input=decay_input, v_reset=v_reset, store_v_seq=True)
+    net = layer.OTTTLIF(projection, **kwargs)
+    ref = neuron.SLTTLIFNode(**kwargs)
+    x1, x2 = (torch.randn(4, 3, requires_grad=True) for _ in range(2))
+    for x in (x1, x2):
+        spike = net(x)
+        torch.testing.assert_close(spike, ref(projection(x)))
+        torch.testing.assert_close(net.v, ref.v)
+    torch.testing.assert_close(net.v_seq, ref.v_seq)
+    torch.testing.assert_close(net.trace, 0.75 * x1 + x2)
+    assert not net.trace.requires_grad
+    spike.sum().backward()
+    assert x1.grad is None
+    assert x2.grad is not None
 
-    trace = torch.zeros(1)
-    for x in inputs:
-        spike, actual_trace = ottt(x)
-        torch.testing.assert_close(spike, sltt(x))
-        trace = trace * 0.5 + spike
-        torch.testing.assert_close(actual_trace, trace)
-
-    ottt.reset()
-    sltt.reset()
-    assert ottt.v == 0.0
-    assert ottt.trace is None
-    assert sltt.v == 0.0
-
-    ottt.eval()
-    sltt.eval()
-    for x in inputs:
-        torch.testing.assert_close(ottt(x), sltt(x))
+    net.reset()
+    ref.reset()
+    assert net.trace is None and net.v_seq is None
+    assert net.v == ref.v == (v_reset or 0.0)
+    net.eval()
+    ref.eval()
+    for x in (x1, x2):
+        torch.testing.assert_close(net(x), ref(projection(x)))
+        assert net.trace is None
 
 
-@pytest.mark.parametrize("node_type", [OTTTLIFNode, SLTTLIFNode])
-def test_online_lif_nodes_accumulate_v_seq_in_single_step_mode(node_type):
-    node = node_type(store_v_seq=True)
-    x_seq = torch.rand(3, 2)
-    v_steps = []
-    for x in x_seq:
-        node(x)
-        v_steps.append(node.v)
-    torch.testing.assert_close(node.v_seq, torch.stack(v_steps))
-    node.reset()
-    assert node.v_seq is None
+def test_ottt_trace_uses_the_target_decay_and_skips_the_readout():
+    first, second, readout = (nn.Linear(1, 1) for _ in range(3))
+    with torch.no_grad():
+        for projection in (first, second, readout):
+            projection.weight.fill_(1.0)
+            projection.bias.zero_()
+    net = nn.Sequential(
+        layer.OTTTLIF(first, tau=2.0), layer.OTTTLIF(second, tau=4.0), readout
+    )
+    net(torch.ones(1, 1))
+    net(torch.zeros(1, 1)).backward()
+    for projection, effective_input in zip((first, second, readout), (0.5, 0.75, 0.0)):
+        assert projection.bias.grad.item() != 0
+        assert (projection.weight.grad / projection.bias.grad).item() == pytest.approx(
+            effective_input
+        )
+
+
+@pytest.mark.parametrize("affine", [False, True])
+def test_ottt_batch_norm_and_dropout_advance_once(affine):
+    torch.manual_seed(830)
+    net = nn.Sequential(
+        layer.OTTTLIF(nn.Linear(3, 4)),
+        nn.BatchNorm1d(4, affine=affine),
+        nn.Dropout(0.25),
+    )
+    ref = nn.Sequential(
+        copy.deepcopy(net[0].projection),
+        neuron.SLTTLIFNode(decay_input=False, v_reset=None),
+        copy.deepcopy(net[1]),
+        copy.deepcopy(net[2]),
+    )
+    for x in torch.randn(3, 8, 3) * 3:
+        rng = torch.get_rng_state()
+        output = net(x)
+        torch.set_rng_state(rng)
+        expected = ref(x)
+        torch.testing.assert_close(output, expected)
+        output.square().sum().backward()
+        expected.square().sum().backward()
+    for actual, reference in zip(net[1].buffers(), ref[2].buffers(), strict=True):
+        torch.testing.assert_close(actual, reference)
+    if affine:
+        torch.testing.assert_close(net[1].weight.grad, ref[2].weight.grad)
+        torch.testing.assert_close(net[1].bias.grad, ref[2].bias.grad)
+
+
+def test_ottt_uses_the_actual_pooled_input_and_snapshots_each_step():
+    net = nn.Sequential(nn.MaxPool1d(2), nn.Flatten(1), layer.OTTTLIF(nn.Linear(1, 1)))
+    for x in torch.eye(2).view(2, 1, 1, 2):
+        spike = net(x)
+    assert net[-1].trace.item() == 1.5
+    net(torch.zeros(1, 1, 2))
+    spike.backward()
+    projection = net[-1].projection
+    assert (projection.weight.grad / projection.bias.grad).item() == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("detach", [False, True])
+def test_ottt_voltage_loss_observes_detach_reset(detach):
+    projection = nn.Linear(1, 1, bias=False)
+    with torch.no_grad():
+        projection.weight.fill_(1.0)
+    net = layer.OTTTLIF(projection, detach_reset=detach)
+    net(torch.ones(1, 1))
+    net.v.sum().backward()
+    assert projection.weight.grad.item() == float(detach)
+
+
+@pytest.mark.parametrize(
+    "projection, shape",
+    [
+        (nn.Linear(4, 3, bias=False), (2, 5, 4)),
+        (layer.WSLinear(4, 3), (3, 4)),
+        (nn.Conv1d(4, 6, 3, padding=1, groups=2), (2, 4, 8)),
+        (
+            layer.Conv2d(4, 6, 3, stride=2, padding=2, dilation=2, groups=2),
+            (2, 4, 9, 8),
+        ),
+        (layer.WSConv2d(2, 3, 3, bias=False), (3, 2, 6, 6)),
+        (nn.Conv3d(2, 4, 2), (2, 2, 4, 5, 3)),
+    ],
+)
+def test_ottt_projection_gradients(projection, shape):
+    torch.manual_seed(830)
+    projection = copy.deepcopy(projection).double()
+    net = layer.OTTTLIF(projection, tau=4.0)
+    ref = copy.deepcopy(projection)
+    previous = torch.randn(shape, dtype=torch.float64)
+    x = torch.randn_like(previous, requires_grad=True)
+    with torch.no_grad():
+        net(previous)
+        old_v = ref(previous)
+        old_v -= (old_v >= 1.0).double()
+    current = ref(x)
+    h = 0.75 * old_v + current
+    spike = net(x)
+    torch.testing.assert_close(spike, (h >= 1.0).double())
+    torch.testing.assert_close(net.v, h - spike)
+    grad = torch.randn_like(spike)
+    spike.backward(grad)
+    with torch.no_grad():
+        s = torch.sigmoid(4.0 * (h - 1.0))
+        delta = grad * (4.0 * s * (1.0 - s))
+    (expected_dx,) = torch.autograd.grad(current, x, delta)
+    torch.testing.assert_close(x.grad, expected_dx)
+    ref(x.detach() + 0.75 * previous).backward(delta)
+    for p, expected in zip(projection.parameters(), ref.parameters(), strict=True):
+        torch.testing.assert_close(p.grad, expected.grad)
+
+
+def test_ottt_frozen_projection_preserves_input_gradient():
+    conv = nn.Conv2d(2, 3, 3).requires_grad_(False)
+    x = torch.randn(2, 2, 5, 4, requires_grad=True)
+    net = layer.OTTTLIF(conv)
+    net(x).sum().backward()
+    ref = neuron.SLTTLIFNode(decay_input=False, v_reset=None)
+    (expected,) = torch.autograd.grad(ref(conv(x)).sum(), x)
+    torch.testing.assert_close(x.grad, expected)
+    assert conv.weight.grad is None and conv.bias.grad is None
+
+
+def test_ottt_explicit_steps_leave_caller_and_managed_state_unchanged():
+    net = layer.OTTTLIF(nn.Linear(3, 2), store_v_seq=True)
+    step = base.to_functional_forward(net)
+    initial = tuple(base.extract_memories(net))
+    x = torch.randn(4, 3)
+    (spike,), states = step((x,), initial)
+    assert tuple(net.memories()) == initial and net.v_seq is None
+    torch.testing.assert_close(spike, net(x))
+    managed = tuple(net.memories())
+    torch.testing.assert_close(managed, states)
+    before = tuple(s.detach().clone() for s in states)
+    next_x = torch.randn_like(x)
+    (next_spike,), updated = step((next_x,), states)
+    torch.testing.assert_close(states, before)
+    assert all(a is b for a, b in zip(managed, net.memories(), strict=True))
+    torch.testing.assert_close(net(next_x), next_spike)
+    torch.testing.assert_close(tuple(net.memories()), updated)
+    assert net.v_seq.shape == (2, 4, 2)
+    reset_net(net)
+    torch.testing.assert_close(states, before)
+
+
+def test_ottt_rejects_broadcastable_state_without_advancing():
+    net = layer.OTTTLIF(nn.Linear(3, 2))
+    x = torch.randn(1, 3)
+    net(x)
+    snapshot = net.trace.clone()
+    x.zero_()
+    torch.testing.assert_close(net.trace, snapshot)
+    with pytest.raises(ValueError, match="shape"):
+        net(torch.ones(4, 3))
+    torch.testing.assert_close(net.trace, snapshot)
+    net.v = torch.ones(1, 1)
+    with pytest.raises(ValueError, match="shape"):
+        net(torch.ones(1, 3))
+    torch.testing.assert_close(net.trace, snapshot)
+
+
+def test_ottt_rejects_unsupported_projections():
+    class Nonlinear(nn.Linear):
+        def forward(self, x):
+            return super().forward(x).square()
+
+    with pytest.raises(TypeError, match="Nonlinear"):
+        layer.OTTTLIF(Nonlinear(2, 2))
+    with pytest.raises(ValueError, match="step_mode"):
+        layer.OTTTLIF(layer.Linear(2, 2, step_mode="m"))
+    with pytest.raises(ValueError, match="padding_mode"):
+        layer.OTTTLIF(nn.Conv2d(1, 1, 3, padding=1, padding_mode="reflect"))
+    with pytest.raises(ValueError, match="padding"):
+        layer.OTTTLIF(nn.Conv2d(1, 1, 3, padding="same"))
 
 
 def test_ottt_spiking_vgg_applies_requested_dropout_rate():
-    model = OTTTSpikingVGG(
-        cfg=[4],
-        num_classes=2,
-        init_weights=False,
-        spiking_neuron=OTTTLIFNode,
-        drop_rate=0.25,
-    )
-
-    dropouts = [
-        module for module in model.features if isinstance(module, layer.Dropout)
-    ]
+    model = OTTTSpikingVGG(cfg=[4], num_classes=2, init_weights=False, drop_rate=0.25)
+    dropouts = [m for m in model.features if isinstance(m, layer.Dropout)]
     assert len(dropouts) == 1
     assert dropouts[0].p == 0.25
 
 
-@pytest.mark.parametrize("node_type", [OTTTLIFNode, SLTTLIFNode])
-def test_online_lif_nodes_support_functional_conversion(node_type):
-    node = node_type()
-    functional_forward = base.to_functional_forward(node)
-    states = tuple(node._memories.values())
-
-    outputs, updated_states = functional_forward((torch.zeros(1),), states)
-
-    assert len(outputs) == (2 if node_type is OTTTLIFNode else 1)
-    assert len(updated_states) == len(states)
-    assert tuple(node._memories.values()) == states
-
-
-@pytest.mark.parametrize("linear_type", [nn.Linear, layer.WSLinear])
-def test_grad_with_trace_uses_spikes_for_values_and_traces_for_gradients(linear_type):
-    linear = linear_type(2, 1, bias=False)
-    with torch.no_grad():
-        linear.weight.copy_(torch.tensor([[2.0, -1.0]]))
-    reference = copy.deepcopy(linear)
-    spike = torch.tensor([[1.0, 0.0]], requires_grad=True)
-    trace = torch.tensor([[0.25, 0.75]], requires_grad=True)
-    reference_trace = trace.detach().clone().requires_grad_()
-
-    output = GradwithTrace(linear)([spike, trace])
-    torch.testing.assert_close(output, reference(spike))
-    output.sum().backward()
-    reference(reference_trace).sum().backward()
-
-    for actual, expected in zip(linear.parameters(), reference.parameters()):
-        torch.testing.assert_close(actual.grad, expected.grad)
-    torch.testing.assert_close(spike.grad, reference_trace.grad)
-    torch.testing.assert_close(trace.grad, reference_trace.grad)
-
-
-def test_ottt_sequential_keeps_the_public_trace_gradient_behavior():
-    linear = nn.Linear(2, 1, bias=False)
-    linear.weight.data.copy_(torch.tensor([[1.5, -0.5]]))
-    model = OTTTSequential(nn.Identity(), linear)
-    spike = torch.tensor([[1.0, 2.0]], requires_grad=True)
-    trace = torch.tensor([[3.0, 4.0]], requires_grad=True)
-
-    output = model([spike, trace])
-    torch.testing.assert_close(output, linear(spike))
-    output.sum().backward()
-
-    torch.testing.assert_close(linear.weight.grad, trace)
+def test_ottt_vgg_plain_neurons_keep_separate_projections_and_legacy_keys():
+    torch.manual_seed(830)
+    kwargs = dict(cfg=[4, "M", 512], v_threshold=0.2, num_classes=5, fc_hw=2)
+    plain = OTTTSpikingVGG(
+        **kwargs, spiking_neuron=neuron.SLTTLIFNode, decay_input=False, v_reset=None
+    ).eval()
+    paired = OTTTSpikingVGG(**kwargs).eval()
+    assert isinstance(plain.features[0], layer.WSConv2d)
+    assert isinstance(plain.features[1], neuron.SLTTLIFNode)
+    weights = {
+        key.replace("features.0.", "features.0.projection.").replace(
+            "features.4.", "features.3.projection."
+        ): value
+        for key, value in plain.state_dict().items()
+    }
+    paired.load_state_dict(weights, strict=True)
+    for x in torch.randn(3, 2, 3, 8, 8):
+        expected = plain(x)
+        assert expected.count_nonzero()
+        torch.testing.assert_close(paired(x), expected)
+    with pytest.raises(ValueError, match="fc_hw"):
+        OTTTSpikingVGG(**kwargs, light_classifier=False)
 
 
 def test_fptt_does_not_silently_skip_parameters_missing_from_w_ra():
@@ -191,14 +317,10 @@ def test_fptt_running_average_starts_from_independent_parameter_snapshots():
 
 
 @pytest.mark.parametrize("online", [True, False])
-@pytest.mark.parametrize("node_type", [OTTTLIFNode, SLTTLIFNode, neuron.LIFNode])
-def test_online_training_matches_manual_updates(online, node_type):
+def test_online_training_matches_manual_updates(online):
     torch.manual_seed(780)
-    net = OTTTSequential(
-        layer.WSLinear(4, 3),
-        SLTTLIFNode() if node_type is SLTTLIFNode else OTTTLIFNode(),
-        layer.WSLinear(3, 2),
-        node_type(),
+    net = nn.Sequential(
+        layer.OTTTLIF(layer.WSLinear(4, 3)), layer.WSLinear(3, 2), neuron.LIFNode()
     )
     reference = copy.deepcopy(net)
     optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
@@ -211,8 +333,6 @@ def test_online_training_matches_manual_updates(online, node_type):
         reference_optimizer.zero_grad()
         for t in range(x_seq.shape[1]):
             output = reference(x_seq[:, t])
-            if isinstance(output, list):
-                output = output[0]
             loss = nn.functional.mse_loss(output, target_seq[:, t])
             loss.backward()
             expected_outputs.append(output.detach())
@@ -234,7 +354,7 @@ def test_online_training_matches_manual_updates(online, node_type):
         for actual, expected in zip(net.parameters(), reference.parameters()):
             torch.testing.assert_close(actual, expected)
         for actual, expected in zip(net.modules(), reference.modules()):
-            if isinstance(actual, neuron.LIFNode):
+            if isinstance(actual, neuron.BaseNode):
                 torch.testing.assert_close(actual.v, expected.v)
                 assert actual.v.grad_fn is None
         reset_net(net)
@@ -243,18 +363,18 @@ def test_online_training_matches_manual_updates(online, node_type):
 
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 @pytest.mark.parametrize("online", [False, True])
-@pytest.mark.parametrize("node_type", [SLTTLIFNode, OTTTLIFNode])
-def test_online_linear_updates_match_two_step_derivation(dtype, online, node_type):
+@pytest.mark.parametrize("rule", ["sltt", "ottt"])
+def test_online_linear_updates_match_two_step_derivation(dtype, online, rule):
     projection = nn.Linear(2, 1, dtype=dtype)
     with torch.no_grad():
         projection.weight.copy_(torch.tensor([[1.0, 0.0]]))
         projection.bias.zero_()
-    # Matching time constants make the hidden projection a migration baseline.
-    net = OTTTSequential(
-        node_type(tau=2.0, decay_input=False, v_reset=None),
-        projection,
-        node_type(tau=2.0, decay_input=False, v_reset=None),
-    )
+    if rule == "sltt":
+        net = nn.Sequential(
+            projection, neuron.SLTTLIFNode(decay_input=False, v_reset=None)
+        )
+    else:
+        net = layer.OTTTLIF(projection)
     optimizer = torch.optim.SGD(net.parameters(), lr=1.0)
     x = torch.zeros(2, 2, 2, dtype=dtype)
     x[:, 0] = torch.eye(2)
@@ -269,7 +389,7 @@ def test_online_linear_updates_match_two_step_derivation(dtype, online, node_typ
     slope_at_zero = 4 * math.exp(4) / (1 + math.exp(4)) ** 2
     delta = errors[:, 1] * (1.0 if online else slope_at_zero)
     expected_weight = x.new_tensor([[2.0, 0.0]])
-    if node_type is OTTTLIFNode:
+    if rule == "ottt":
         expected_weight -= 0.5 * delta.T
     torch.testing.assert_close(projection.weight, expected_weight)
     torch.testing.assert_close(projection.bias, 1.0 - delta.sum(dim=0))
@@ -278,50 +398,28 @@ def test_online_linear_updates_match_two_step_derivation(dtype, online, node_typ
     assert loss.item() == (-1.0 + float(online))
     torch.testing.assert_close(x.grad[:, 0], x.new_tensor([[-1.0, 0.0], [0.0, 0.0]]))
     step_two_weight = x.new_tensor([[2.0 if online else 1.0, 0.0]])
-    torch.testing.assert_close(x.grad[:, 1], slope_at_zero * (delta @ step_two_weight))
+    torch.testing.assert_close(x.grad[:, 1], delta @ step_two_weight)
 
 
-@pytest.mark.parametrize("use_subclass", [False, True])
-def test_ottt_sequential_calls_stacked_ottt_lif_once_on_spike(use_subclass):
-    class CustomOTTTLIFNode(OTTTLIFNode):
-        pass
-
-    torch.manual_seed(754)
-    net = OTTTSequential(
-        nn.Linear(8, 2),
-        OTTTLIFNode(),
-        CustomOTTTLIFNode() if use_subclass else OTTTLIFNode(),
-    )
-    reference = copy.deepcopy(net)
-    for x in torch.rand(4, 2, 8) * 3:
-        y = net(x)
-        expected = reference[2](reference[1](reference[0](x))[0])
-        torch.testing.assert_close(y, expected)
-        torch.testing.assert_close(net[2].v, reference[2].v)
-        torch.testing.assert_close(net[2].trace, reference[2].trace)
-        y[0].sum().backward()
-        expected[0].sum().backward()
-        torch.testing.assert_close(net[0].weight.grad, reference[0].weight.grad)
-        torch.testing.assert_close(net[0].bias.grad, reference[0].bias.grad)
-    reset_net(net)
+@pytest.mark.parametrize("shape", [(2,), (1, 3), (2, 1), (2, 4), (2, 0)])
+def test_online_training_rejects_mismatched_sequences_before_updating(shape):
+    net = nn.Linear(3, 1)
+    before = net.weight.detach().clone()
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+    x = torch.randn(2, 0 if shape == (2, 0) else 3, 3)
+    with pytest.raises(ValueError, match="B, T"):
+        ottt_online_training(
+            net, optimizer, x, torch.randn(*shape, 1), nn.functional.mse_loss, True
+        )
+    torch.testing.assert_close(net.weight, before)
 
 
-@pytest.mark.parametrize("node_type", [OTTTLIFNode, SLTTLIFNode])
-@pytest.mark.parametrize("v_reset", [None, 0.0])
-def test_online_lif_cuts_temporal_gradients(node_type, v_reset):
-    node = node_type(tau=2.0, decay_input=False, v_reset=v_reset)
-    x_previous = torch.tensor([1.2], requires_grad=True)
-    x_current = torch.tensor([0.3], requires_grad=True)
-    node(x_previous)
-    output = node(x_current)
-    spike = output[0] if isinstance(output, list) else output
-    spike.sum().backward()
-    assert x_previous.grad is None
-    voltage = 0.4 if v_reset is None else 0.3
-    sigmoid = torch.sigmoid(4 * torch.tensor([voltage - 1.0]))
-    torch.testing.assert_close(x_current.grad, 4 * sigmoid * (1 - sigmoid))
-    if node_type is OTTTLIFNode:
-        assert not node.trace.requires_grad
+def test_online_training_requires_a_single_output_tensor():
+    net = nn.GRU(2, 2, batch_first=True)
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+    x = torch.randn(2, 2, 2)
+    with pytest.raises(TypeError, match="one tensor"):
+        ottt_online_training(net, optimizer, x, x, nn.functional.mse_loss, False)
 
 
 def test_fptt_updates_parameters_and_running_average():
