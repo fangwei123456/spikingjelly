@@ -21,6 +21,9 @@ Transformers.
 - `Spikformer.forward` averages classifier logits over time to return
   `[N, num_classes]` for images and sequences. Its separate pipeline head keeps
   `[T, N, num_classes]` so pipeline training can merge microbatches along dimension 1.
+- [Online VGG](online-learning-migration.md) pairs each hidden projection with
+  its LIF by default and leaves the readout untraced. Plain neuron factories keep
+  the original separate projection and neuron layers.
 - `spikformer` and `sew_resnet` also provide `ModelBuilder`s, which own tensor
   parallelism and `memopt` for `distributed`. That import direction is debt; see
   `architecture`.

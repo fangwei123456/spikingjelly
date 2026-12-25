@@ -36,7 +36,7 @@ neurons, layers, and every capability built on them.
 | Module | Depends on |
 | --- | --- |
 | `neuron` | `base`, `functional`, `surrogate`, `ops` |
-| `layer` | `base`, `functional`, `neuron` |
+| `layer` | `base`, `functional`, `neuron`, `surrogate` |
 | `model` | `functional`, `layer`, `neuron`, `surrogate`, `memopt`; `distributed` is debt, see `architecture` |
 | `ann2snn` | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate` |
 | `learning` | `base`, `functional`, `monitor` |
@@ -120,8 +120,9 @@ optimization through model builders.
 ## Other modules
 
 - **`learning`** holds local plasticity learners and gradient-based online training
-  (FPTT, OTTT, SLTT). Learners consume `monitor` records, and OTTT layers stay in
-  `layer`.
+  (FPTT, SLTT, OTTT, DPET). Learners consume `monitor` records.
+  [Online layers](online-learning.md) in `layer` own the projection, voltage and
+  traces together. A wrapped step-aware projection stays in single-step mode.
 - **`monitor`** records values through hooks, and `profiler` measures memory and CUDA
   time.
 - **`rnn`, `encoding`, `quantize`** hold spiking RNNs, input encoders and quantization
