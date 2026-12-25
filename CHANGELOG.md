@@ -166,6 +166,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `create_sub_dataset(use_soft_link=True)` copies files when Windows denies the symlink privilege, like the dataset builders, and its debug summary counts copies separately from links.
 - **Breaking change:** SHD and SSC frame datasets now use HDF5 labels. Reuse existing frame caches and [remap old frame checkpoint outputs](https://spikingjelly.readthedocs.io/zh_CN/latest/APIs/spikingjelly.datasets.shd.html#shd-frame-labels) before evaluation.
 - `play_frame` and `save_as_pic` clip pixel values to `[0, 1]`, so large event counts no longer wrap around to dark pixels.
+- Fixed-duration integration returns one frame for simultaneous events in general and SHD/SSC datasets. `integrate_events_by_fixed_duration` rejects non-positive durations.
 
 #### spikingjelly.activation_based.model
 

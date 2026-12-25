@@ -184,3 +184,28 @@ def test_time_segmentation_partitions_float_events_on_boundaries(
         events, split_by="time", frames_num=3, H=1, W=1
     )
     assert frames.sum() == events_t.size
+
+
+@pytest.mark.parametrize("timestamps", [[7], [42, 42, 42]])
+def test_fixed_duration_keeps_events_with_equal_timestamps(
+    timestamps: list[int],
+) -> None:
+    """A zero time span still gives one frame instead of indexing an empty array."""
+    events = {
+        "t": np.array(timestamps),
+        "x": np.zeros(len(timestamps), dtype=int),
+        "y": np.zeros(len(timestamps), dtype=int),
+        "p": np.ones(len(timestamps), dtype=int),
+    }
+    frames = utils.integrate_events_by_fixed_duration(events, duration=10, H=1, W=1)
+
+    assert frames.shape == (1, 2, 1, 1)
+    assert frames[0, 1, 0, 0] == len(timestamps)
+
+    frames = shd._integrate_events_by_fixed_duration(
+        {"t": np.array(timestamps, dtype=np.float32), "x": events["x"]},
+        duration=10,
+        W=2,
+    )
+
+    np.testing.assert_array_equal(frames, [[len(timestamps), 0]])
