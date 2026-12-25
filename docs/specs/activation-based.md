@@ -64,7 +64,10 @@ optimization through model builders.
   queues ordered from oldest to newest. `extract_memories` snapshots each queue
   as a list of tensor references. Module transitions return updated histories
   as lists. The lower-level functional steps take and return tuples and decide
-  which inputs to retain. Managed queues detach tensors out of place and follow
+  which inputs to retain. Multi-step calls of `Delay` and `SlidingPSN` resume
+  from the queue and update it. `SlidingPSN` requires `k > 0` and retains at
+  most the last `k` inputs. Multi-step calls of `MaskedPSN` cover all `T` steps and
+  leave it unchanged. Managed queues detach tensors out of place and follow
   device and dtype conversions, including reset values.
   Loading state and replicating a module copy the queue container without
   severing gradients. Deep copies use independent leaf tensors, preserving

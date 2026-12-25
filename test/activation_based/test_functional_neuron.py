@@ -1106,6 +1106,12 @@ def test_activation_aware_if_step_matches_module():
     _assert_close(v_next, module.v)
 
 
+@pytest.mark.parametrize("k", [0, -1])
+def test_sliding_psn_rejects_nonpositive_order(k):
+    with pytest.raises(ValueError, match="k must be positive"):
+        neuron.SlidingPSN(k=k)
+
+
 def test_sliding_psn_step_matches_module():
     x_seq = torch.randn(5, 2, 3)
     module = neuron.SlidingPSN(k=3, surrogate_function=_surrogate())
@@ -1151,6 +1157,88 @@ def test_sliding_psn_multi_step_gemm_follows_parameter_dtype(dtype):
         module.reset()
         single_step = torch.stack([module(x) for x in x_seq])
         torch.testing.assert_close(single_step, multi_step)
+
+
+@pytest.mark.parametrize("k", [1, 3, 6])
+@pytest.mark.parametrize("split_size", [1, 2, 4])
+def test_sliding_psn_multi_step_resumes_from_queue(k, split_size):
+    # Regression: multi-step calls neither read nor updated the queue, so the
+    # first k - 1 outputs of every chunk ignored the previous inputs.
+    x_seq = torch.randn(9, 2, 3, dtype=torch.float64)
+
+    def run(step_mode, forward):
+        module = neuron.SlidingPSN(k=k, surrogate_function=_surrogate()).double()
+        module.step_mode = step_mode
+        x = x_seq.clone().requires_grad_()
+        y = forward(module, x)
+        (y * torch.arange(y.numel()).view_as(y)).sum().backward()
+        queue = torch.stack(list(module.queue))
+        return y, x.grad, module.weight.grad, module.bias.grad, queue
+
+    def step_by_step(module, x):
+        return torch.stack([module(x_t) for x_t in x])
+
+    def chunked(module, x):
+        return functional.chunk_multi_step_forward(split_size, x, module)
+
+    expected = run("s", step_by_step)
+    for actual in (run("m", lambda module, x: module(x)), run("m", chunked)):
+        for a, e in zip(actual, expected, strict=True):
+            _assert_close(a, e)
+
+
+def test_sliding_psn_switches_step_mode_within_a_sequence():
+    x_seq = torch.randn(9, 2, 3, dtype=torch.float64)
+    module = neuron.SlidingPSN(k=3, surrogate_function=_surrogate()).double()
+    expected = torch.stack([module(x) for x in x_seq])
+
+    module.reset()
+    outputs = [module(x_seq[0])[None]]
+    module.step_mode = "m"
+    outputs.append(module(x_seq[1:5]))
+    module.step_mode = "s"
+    outputs += [module(x)[None] for x in x_seq[5:]]
+    _assert_close(torch.cat(outputs), expected)
+
+    module.reset()
+    assert not module.queue
+    module.step_mode = "m"
+    _assert_close(module(x_seq), expected)
+
+
+@pytest.mark.parametrize("split_size", [1, 2, 4])
+def test_sliding_psn_queue_releases_expired_inputs(split_size):
+    module = neuron.SlidingPSN(k=3, surrogate_function=_surrogate(), step_mode="m")
+    chunks = [torch.randn(split_size, 2, 3, requires_grad=True) for _ in range(5)]
+    for x in chunks:
+        module(x)
+
+    module(chunks[0][:0])
+    assert len(module.queue) == 3
+    grads = torch.autograd.grad(
+        torch.stack(list(module.queue)).sum(), chunks, allow_unused=True
+    )
+    # Unused means that the queue no longer holds the graph of the chunk.
+    in_window = [5 - i <= math.ceil(3 / split_size) for i in range(5)]
+    assert [grad is not None for grad in grads] == in_window
+
+
+def test_sliding_psn_gradient_crosses_chunks_until_detach():
+    x = torch.randn(4, 2, 3, dtype=torch.float64, requires_grad=True)
+    module = neuron.SlidingPSN(
+        k=3, surrogate_function=_surrogate(), step_mode="m"
+    ).double()
+
+    module(x[:2])
+    (grad,) = torch.autograd.grad(module(x[2:]).sum(), x)
+    assert (grad[:2] != 0).all()
+
+    module.reset()
+    module(x[:2])
+    module.detach()
+    (grad,) = torch.autograd.grad(module(x[2:]).sum(), x)
+    assert (grad[:2] == 0).all()
+    assert (grad[2:] != 0).all()
 
 
 def test_masked_psn_step_matches_module_sequence():
