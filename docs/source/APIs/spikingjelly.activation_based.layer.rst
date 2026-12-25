@@ -303,6 +303,8 @@ Each online layer pairs a projection with its LIF and returns a single tensor.
 
    * - :class:`OTTTLIF <spikingjelly.activation_based.layer.online_learning.OTTTLIF>`
      - Train a projection using a fixed-decay input trace.
+   * - :class:`DPETLIF <spikingjelly.activation_based.layer.online_learning.DPETLIF>`
+     - Use the postsynaptic LIF dynamics to set each sample's trace decay.
 
 .. toctree::
    :hidden:

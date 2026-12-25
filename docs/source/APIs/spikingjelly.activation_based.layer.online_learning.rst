@@ -12,6 +12,97 @@ needed. Other layers can use ordinary PyTorch operations and
 A stateless readout uses only current spikes. For a training loop, see
 :func:`~spikingjelly.activation_based.learning.online_learning.ottt_online_training`.
 
+规则与更新时机 | Rules and update timing
+--------------------------------------------
+
+SLTT 仅保留当前步的空间梯度。OTTT 和 DPET 都用投影实际收到的输入更新迹，
+只在计算权重梯度时替换输入。记 :math:`h_t` 为放电前电压，:math:`g'` 为替代导数，
+:math:`\theta` 为阈值。DPET 对每个样本在所有输出通道和位置上取平均。
+偏置使用批内平均衰减，权重迹按样本保留各自的衰减。
+
+SLTT keeps only current-step spatial gradients. OTTT and DPET trace the actual
+input to the projection and substitute it only for the weight gradient. In DPET,
+:math:`h_t` is the pre-reset voltage, :math:`g'` the surrogate derivative and
+:math:`\theta` the threshold. The mean is over all output channels and positions
+of one sample. Only the bias trace uses a batch-averaged decay.
+
+.. math::
+
+    e_t = x_t + \phi_t e_{t-1}, \qquad
+    \phi_{t+1} =
+    \begin{cases}
+      0 & \text{SLTT},\\
+      1 - 1/\tau & \text{OTTT},\\
+      (1 - 1/\tau)(1 - \theta\,\mathrm{mean}(g'(h_t-\theta))) & \text{DPET}.
+    \end{cases}
+
+选中层直接接收一个已有的投影实例。下例保留第一层 BN 的位置，
+第二层在神经元之后做 BN。移动 BN 会改变前向计算，框架不会自动调整。
+``online=False`` 在序列内保持参数不变，每步反传平均损失的一项，最后只更新一次。
+``online=True`` 每步都更新。两者都截断时间梯度。
+
+Pass an existing projection to each selected layer. The first block below keeps
+BN before the neuron. The second places it after the pair. Moving BN changes the
+forward computation, so the framework leaves placement to the model author.
+With ``online=False``, the example holds weights fixed, backpropagates one term
+of the mean loss per step and updates once at the end. With ``online=True``,
+weights change every step. Both schedules truncate temporal gradients.
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import functional, layer, neuron
+    from spikingjelly.activation_based.learning.online_learning import ottt_online_training
+
+    net = nn.Sequential(
+        nn.Conv2d(1, 8, 3, padding=1),
+        nn.BatchNorm2d(8),
+        neuron.SLTTLIFNode(decay_input=False, v_reset=None),
+        layer.DPETLIF(nn.Conv2d(8, 16, 3)),
+        nn.BatchNorm2d(16),
+        nn.AdaptiveAvgPool2d(1),
+        nn.Flatten(),
+        layer.OTTTLIF(nn.Linear(16, 32)),
+        nn.Linear(32, 10),
+    )
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.01)
+    x = torch.randn(4, 3, 1, 8, 8)
+    labels = torch.randint(10, (4, 1)).expand(-1, x.size(1))
+    loss, logits = ottt_online_training(
+        net, optimizer, x, labels,
+        lambda y, target: nn.functional.cross_entropy(y, target) / x.size(1),
+        online=False,
+    )
+    assert logits.shape == (4, 3, 10)
+    functional.reset_net(net)
+
+查看 ``net[3].projection.weight.grad`` 获取第二个卷积的梯度。训练时投影的
+前向钩子不会触发。监控脉冲时把钩子挂在配对层上，电压从 ``v`` 读取。
+模型训练时即使跳过反传也会推进迹。评估前应重置网络，避免沿用训练样本的电压。
+保存的输入迹不随序列长度增长，返回的 ``logits`` 和可选的电压历史则会增长。
+
+Inspect ``net[3].projection.weight.grad`` for the second convolution's gradient.
+Training bypasses the inner projection's forward hooks. Monitor spikes on the
+pair and read its voltage from ``v``. Training advances traces even on steps
+without backward. Reset before evaluation to avoid carrying training voltages
+into new samples. The input trace has a fixed size as the sequence grows.
+The returned ``logits`` and optional voltage history grow with sequence length.
+
+在 MNIST 上逐步读取四段图像。可将 ``dpet`` 换成 ``sltt`` 或 ``ottt``。
+示例按需下载数据，先评估初始模型，再逐轮报告训练损失和测试准确率。
+
+Read each MNIST image in four strips. Substitute ``sltt`` or ``ottt`` for ``dpet``
+to change the rule. The example downloads missing data, evaluates the initial
+model, then reports training loss and test accuracy after each epoch.
+
+.. code-block:: bash
+
+    python -m spikingjelly.activation_based.examples.online_learning --data-dir ./data --rule dpet
+
+API
+---
+
 .. automodule:: spikingjelly.activation_based.layer.online_learning
    :members:
    :undoc-members:
@@ -43,7 +134,7 @@ unless you have verified the parameter groups and their order.
         for name in ("features", "classifier"):
             old_index = 0
             for index, module in enumerate(getattr(model, name)):
-                paired = isinstance(module, layer.OTTTLIF)
+                paired = isinstance(module, (layer.OTTTLIF, layer.DPETLIF))
                 source = module.projection if paired else module
                 for key in source.state_dict():
                     old = f"{name}.{old_index}.{key}"

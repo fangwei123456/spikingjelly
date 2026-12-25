@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 
 from ..layer.dropout import Dropout, Dropout2d
+from ..layer.online_learning import DPETLIF, OTTTLIF
 from ..layer.stateless_wrapper import Flatten
 from ..neuron.base_node import BaseNode
 from ..neuron.integrate_and_fire import IFNode
@@ -51,7 +52,8 @@ _SUPPORTED_LEMAIRE_MEMORY_MODULES = (
     nn.Conv2d,
     nn.Conv3d,
 )
-_SUPPORTED_LEMAIRE_NEURONS = (IFNode, LIFNode)
+_LEMAIRE_LIF_NEURONS = (LIFNode, OTTTLIF, DPETLIF)
+_SUPPORTED_LEMAIRE_NEURONS = (IFNode, *_LEMAIRE_LIF_NEURONS)
 # Leaves without arithmetic: they add no Lemaire energy and need no warning.
 # Exact types only, so a user subclass that adds arithmetic still fails validation.
 _ZERO_COST_LEMAIRE_MODULES = (
@@ -529,7 +531,7 @@ class _LemaireCounter(ModuleCounter):
             ):
                 output_spike_bytes = int(out.count_nonzero().item()) * word_bytes
             self.paper_ac += output_spike_bytes // word_bytes
-            if isinstance(module, LIFNode):
+            if isinstance(module, _LEMAIRE_LIF_NEURONS):
                 self.paper_mac += int(out.numel())
             self._record(
                 "write_out_bytes",

@@ -209,6 +209,10 @@ def _memory_scatter_src(args, kwargs, out):
     return _bytes(x) + _bytes(index) + _bytes(src) + _bytes(out)
 
 
+def _memory_addcmul(args, kwargs, out):
+    return sum(_bytes(x) for x in args[:3]) + _bytes(out)
+
+
 def _memory_element_wise_binary(args, kwargs, out):
     x, y = args[:2]
     return _bytes(x) + _bytes(y) + _bytes(out)
@@ -449,6 +453,7 @@ class MemoryAccessCounter(BaseCounter):
             aten.var.correction: _memory_read_write,
             aten.max.dim: _memory_read_write_tuple,
             aten.add.Tensor: _memory_element_wise_binary,
+            aten.addcmul.default: _memory_addcmul,
             aten.add_.Tensor: _memory_element_wise_binary,
             aten.add.Scalar: _memory_element_wise_binary,
             aten.add_.Scalar: _memory_element_wise_binary,
@@ -461,6 +466,7 @@ class MemoryAccessCounter(BaseCounter):
             aten.neg.default: _memory_read_write,
             aten.neg_.default: _memory_read_write,
             aten.abs.default: _memory_read_write,
+            aten.abs_.default: _memory_read_write,
             aten.relu.default: _memory_read_write,
             aten.pow.Tensor_Scalar: _memory_read_write,
             aten.pow_.Scalar: _memory_read_write,
@@ -510,6 +516,7 @@ class MemoryAccessCounter(BaseCounter):
             aten.zeros_like.default: _memory_full_like,
             aten.zeros.default: _memory_full_like,
             aten.new_zeros.default: _memory_full_like,
+            aten.new_ones.default: _memory_full_like,
             aten.bernoulli_.float: _memory_full_like,  # in-place random fill
             aten.empty_like.default: _memory_null,
             aten.new_empty_strided.default: _memory_null,

@@ -6,13 +6,13 @@ Learning method organization / 学习方法组织
 
 ``learning.plasticity`` owns local update records, traces and learner lifecycles.
 The three learner classes remain available directly through ``learning``. Tensor-only rules stay in
-``functional.learning``. Gradient-based FPTT and OTTT/SLTT training pipelines
+``functional.learning``. Gradient-based FPTT and OTTT/SLTT/DPET training pipelines
 live in ``learning.online_learning``; their neurons and layers remain in
 ``neuron.online_learning`` and ``layer.online_learning``.
 
 ``learning.plasticity`` 管理局部更新记录、trace 和学习器生命周期。
 三个学习器类继续通过 ``learning`` 直接导出同一实现；
-纯张量规则保留在 ``functional.learning``。FPTT、OTTT/SLTT 梯度训练流程位于
+纯张量规则保留在 ``functional.learning``。FPTT、OTTT/SLTT/DPET 梯度训练流程位于
 ``learning.online_learning``，对应神经元和层仍位于 ``neuron.online_learning``、
 ``layer.online_learning``。两类方法分别管理自己的更新流程。
 
@@ -201,7 +201,7 @@ Gradient-based online training functions that run forward, backward and optimize
    * - :func:`fptt_online_training <spikingjelly.activation_based.learning.online_learning.fptt_online_training>`
      - Online training with FPTT.
    * - :func:`ottt_online_training <spikingjelly.activation_based.learning.online_learning.ottt_online_training>`
-     - Online training with OTTT or SLTT.
+     - Stepwise backpropagation with SLTT, OTTT or DPET.
 
 .. toctree::
    :hidden:

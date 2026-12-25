@@ -117,7 +117,9 @@ def test_sequence_dynamics_are_independent_of_single_step(
             torch.testing.assert_close(gradients, expected_grads)
 
 
-@pytest.mark.parametrize("node_type", [neuron.SLTTLIFNode, layer.OTTTLIF])
+@pytest.mark.parametrize(
+    "node_type", [neuron.SLTTLIFNode, layer.OTTTLIF, layer.DPETLIF]
+)
 def test_online_lif_rejects_sequence_entry_points(node_type):
     args = () if node_type is neuron.SLTTLIFNode else (torch.nn.Linear(1, 1),)
     with pytest.raises(ValueError):

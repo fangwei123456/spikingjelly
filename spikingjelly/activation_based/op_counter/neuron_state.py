@@ -494,7 +494,13 @@ class NeuronStateCounter(BaseCounter):
         }
 
         writes_state = False
-        if func in _ADD_OPS:
+        if func is aten.addcmul.default:
+            metrics["state_adds"] += out_numel
+            metrics["state_muls"] += out_numel * (
+                1 if kwargs.get("value", 1) == 1 else 2
+            )
+            writes_state = True
+        elif func in _ADD_OPS:
             metrics["state_adds"] += out_numel
             writes_state = True
         elif func in _MUL_OPS:

@@ -7,6 +7,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ...layer.online_learning import DPETLIF, OTTTLIF
 from ...neuron.base_node import BaseNode, SimpleBaseNode
 from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
 from ...neuron.lif import LIFNode, SimpleLIFNode
@@ -32,6 +33,8 @@ _SUPPORTED_SPIKESIM_NEURONS = (
     LIFNode,
     SimpleIFNode,
     SimpleLIFNode,
+    OTTTLIF,
+    DPETLIF,
 )
 
 _SPIKESIM_SOURCE = (

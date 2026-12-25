@@ -6,7 +6,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import base, layer, neuron
+from spikingjelly.activation_based import base, layer, memopt, neuron, surrogate
 from spikingjelly.activation_based.functional.net_config import detach_net, reset_net
 from spikingjelly.activation_based.learning.online_learning import (
     fptt_online_training,
@@ -162,16 +162,22 @@ def test_ottt_voltage_loss_observes_detach_reset(detach):
         (nn.Conv3d(2, 4, 2), (2, 2, 4, 5, 3)),
     ],
 )
-def test_ottt_projection_gradients(projection, shape):
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_online_projection_gradients(projection, shape, pair):
     torch.manual_seed(830)
     projection = copy.deepcopy(projection).double()
-    net = layer.OTTTLIF(projection, tau=4.0)
+    net = pair(projection, tau=4.0)
     ref = copy.deepcopy(projection)
     previous = torch.randn(shape, dtype=torch.float64)
     x = torch.randn_like(previous, requires_grad=True)
     with torch.no_grad():
         net(previous)
         old_v = ref(previous)
+        decay = 0.75
+        if pair is layer.DPETLIF:
+            s = torch.sigmoid(4.0 * (old_v - 1.0))
+            slope = (4.0 * s * (1.0 - s)).flatten(1).mean(1)
+            decay = 0.75 * (1.0 - slope).reshape(-1, *([1] * (x.ndim - 1)))
         old_v -= (old_v >= 1.0).double()
     current = ref(x)
     h = 0.75 * old_v + current
@@ -185,15 +191,18 @@ def test_ottt_projection_gradients(projection, shape):
         delta = grad * (4.0 * s * (1.0 - s))
     (expected_dx,) = torch.autograd.grad(current, x, delta)
     torch.testing.assert_close(x.grad, expected_dx)
-    ref(x.detach() + 0.75 * previous).backward(delta)
+    ref(x.detach() + decay * previous).backward(delta)
+    if pair is layer.DPETLIF and ref.bias is not None:
+        ref.bias.grad *= 1.0 + decay.mean()
     for p, expected in zip(projection.parameters(), ref.parameters(), strict=True):
         torch.testing.assert_close(p.grad, expected.grad)
 
 
-def test_ottt_frozen_projection_preserves_input_gradient():
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_frozen_projection_preserves_input_gradient(pair):
     conv = nn.Conv2d(2, 3, 3).requires_grad_(False)
     x = torch.randn(2, 2, 5, 4, requires_grad=True)
-    net = layer.OTTTLIF(conv)
+    net = pair(conv)
     net(x).sum().backward()
     ref = neuron.SLTTLIFNode(decay_input=False, v_reset=None)
     (expected,) = torch.autograd.grad(ref(conv(x)).sum(), x)
@@ -201,8 +210,9 @@ def test_ottt_frozen_projection_preserves_input_gradient():
     assert conv.weight.grad is None and conv.bias.grad is None
 
 
-def test_ottt_explicit_steps_leave_caller_and_managed_state_unchanged():
-    net = layer.OTTTLIF(nn.Linear(3, 2), store_v_seq=True)
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_explicit_steps_leave_caller_and_managed_state_unchanged(pair):
+    net = pair(nn.Linear(3, 2), store_v_seq=True)
     step = base.to_functional_forward(net)
     initial = tuple(base.extract_memories(net))
     x = torch.randn(4, 3)
@@ -223,8 +233,9 @@ def test_ottt_explicit_steps_leave_caller_and_managed_state_unchanged():
     torch.testing.assert_close(states, before)
 
 
-def test_ottt_rejects_broadcastable_state_without_advancing():
-    net = layer.OTTTLIF(nn.Linear(3, 2))
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_online_layer_rejects_broadcastable_state_without_advancing(pair):
+    net = pair(nn.Linear(3, 2))
     x = torch.randn(1, 3)
     net(x)
     snapshot = net.trace.clone()
@@ -254,6 +265,160 @@ def test_ottt_rejects_unsupported_projections():
         layer.OTTTLIF(nn.Conv2d(1, 1, 3, padding="same"))
 
 
+def test_dpet_single_output_matches_local_bptt_without_sending_gradients_back_in_time():
+    torch.manual_seed(830)
+    # For one output per sample the scalar projection is exact.
+    projection = nn.Linear(3, 1, bias=False, dtype=torch.float64)
+    net = layer.DPETLIF(
+        projection,
+        tau=3.0,
+        v_threshold=1.25,
+        surrogate_function=surrogate.Sigmoid(alpha=5.0),
+    )
+    ref = nn.Sequential(
+        copy.deepcopy(projection),
+        neuron.LIFNode(
+            tau=3.0,
+            v_threshold=1.25,
+            decay_input=False,
+            v_reset=None,
+            surrogate_function=surrogate.Sigmoid(alpha=5.0),
+            detach_reset=False,
+        ),
+    )
+    for x in torch.randn(7, 4, 3, dtype=torch.float64) * 3:
+        x.requires_grad_()
+        y = net(x)
+        expected = ref(x.detach())
+        torch.testing.assert_close(y, expected)
+        assert not net.phi_next.requires_grad
+        assert not net.trace.requires_grad
+    y.sum().backward()
+    expected.sum().backward()
+    torch.testing.assert_close(projection.weight.grad, ref[0].weight.grad)
+
+
+def test_dpet_shared_inputs_keep_separate_postsynaptic_decay_and_bias_history():
+    projection = nn.Linear(2, 1, dtype=torch.float64)
+    with torch.no_grad():
+        projection.weight.copy_(torch.tensor([[1.0, 0.0]]))
+        projection.bias.zero_()
+    left = layer.DPETLIF(projection)
+    right = layer.DPETLIF(projection)
+    right.v = torch.tensor([[-2.0], [2.0]], dtype=torch.float64)
+    x = torch.eye(2, dtype=torch.float64, requires_grad=True)
+    left(x)
+    right(x)
+    decay = 0.5 * (1.0 - 4.0 * math.exp(4) / (1 + math.exp(4)) ** 2)
+    torch.testing.assert_close(left.phi_next, x.new_tensor([0.0, decay]))
+    torch.testing.assert_close(right.phi_next, x.new_tensor([decay, 0.0]))
+    zeros = torch.zeros_like(x)
+    spike = left(zeros)
+    right(zeros)
+    torch.testing.assert_close(left.trace, x.new_tensor([[0.0, 0.0], [0.0, decay]]))
+    torch.testing.assert_close(right.trace, x.new_tensor([[decay, 0.0], [0.0, 0.0]]))
+    assert left.bias_trace.item() == pytest.approx(1.0 + decay / 2)
+    left(zeros)
+    assert left.bias_trace.item() == pytest.approx(1.0 + decay * (1.0 + decay / 2))
+    spike.backward(x.new_tensor([[2.0], [-1.0]]) / (1.0 - 2.0 * decay))
+    assert x.grad is None
+    torch.testing.assert_close(projection.weight.grad, x.new_tensor([[0.0, -decay]]))
+    assert projection.bias.grad.item() == pytest.approx(1.0 + decay / 2)
+
+
+def test_dpet_checkpoint_commits_one_transition_and_one_batch_norm_update():
+    torch.manual_seed(830)
+    ref = nn.Sequential(layer.DPETLIF(nn.Linear(3, 4)), nn.BatchNorm1d(4))
+    net = copy.deepcopy(ref)
+    wrapped = memopt.checkpoint_module(net)
+    for x in torch.randn(3, 5, 3) * 2:
+        x.requires_grad_()
+        actual = wrapped(x)
+        expected = ref(x.detach())
+        torch.testing.assert_close(actual, expected)
+        error = torch.randn_like(actual)
+        actual.backward(error)
+        expected.backward(error)
+        torch.testing.assert_close(tuple(net[0].memories()), tuple(ref[0].memories()))
+        torch.testing.assert_close(net.state_dict(), ref.state_dict())
+        for p, q in zip(net.parameters(), ref.parameters(), strict=True):
+            torch.testing.assert_close(p.grad, q.grad)
+
+
+def test_dpet_eval_only_advances_voltage():
+    net = layer.DPETLIF(nn.Linear(3, 4))
+    x = torch.ones(2, 3)
+    net(x)
+    history = tuple(net.memories())[1:]
+    net.eval()
+    net(x)
+    assert all(a is b for a, b in zip(tuple(net.memories())[1:], history, strict=True))
+    reset_net(net)
+    net(x)
+    assert tuple(net.memories())[1:] == (None, None, None)
+    assert net.v.shape == (2, 4)
+
+
+def test_dpet_requires_the_spiking_sigmoid_used_by_the_decay():
+    with pytest.raises(TypeError, match="Sigmoid"):
+        layer.DPETLIF(nn.Linear(2, 3), surrogate_function=surrogate.ATan())
+    net = layer.DPETLIF(nn.Linear(2, 3))
+    net.surrogate_function.set_spiking_mode(False)
+    with pytest.raises(ValueError, match="spiking"):
+        net(torch.ones(2, 2))
+
+
+def test_dpet_rejects_inconsistent_explicit_history():
+    net = layer.DPETLIF(nn.Linear(3, 2))
+    step = base.to_functional_forward(net)
+    x = torch.ones(2, 3)
+    _, (v, trace, phi, bias) = step((x,), tuple(net.memories()))
+    for invalid in (
+        (v, trace, None, bias),
+        (v, trace, phi, None),
+        (v, trace, phi[:, None], bias),
+        (v, trace, phi, bias.expand(2)),
+    ):
+        with pytest.raises(ValueError):
+            step((x,), invalid)
+    assert tuple(net.memories()) == (0.0, None, None, None)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_online_cuda_autocast_uses_the_same_pre_reset_threshold(dtype):
+    if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 unavailable")
+    # The exact second charge is just below 1 but rounds to 1 in the input dtype.
+    eps = torch.finfo(dtype).eps
+    projection = nn.Linear(1, 1, bias=False, device="cuda")
+    with torch.no_grad():
+        projection.weight.fill_(1.0)
+    sltt = neuron.SLTTLIFNode(decay_input=False, v_reset=None)
+    ottt = layer.OTTTLIF(projection)
+    dpet = layer.DPETLIF(projection)
+    for value in (0.75 * eps, 1.0 - 0.5 * eps):
+        x = torch.tensor([[value]], device="cuda", requires_grad=True)
+        with torch.autocast("cuda", dtype=dtype):
+            expected = sltt(projection(x))
+            fixed = ottt(x)
+            adaptive = dpet(x)
+        for actual in (fixed, adaptive):
+            torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+        torch.testing.assert_close(dpet.v, sltt.v, atol=0, rtol=0)
+        assert dpet.phi_next.dtype == torch.float32
+        assert dpet.trace.dtype == x.dtype
+    adaptive.sum().backward()
+    assert torch.isfinite(projection.weight.grad).all()
+
+
+def test_dpet_convolution_can_infer_bias_gradient_shape_on_meta():
+    with torch.device("meta"):
+        net = layer.DPETLIF(layer.WSConv2d(2, 4, 3))
+        net(torch.empty(3, 2, 8, 8)).sum().backward()
+    assert net.projection.bias.grad.shape == (4,)
+
+
 def test_ottt_spiking_vgg_applies_requested_dropout_rate():
     model = OTTTSpikingVGG(cfg=[4], num_classes=2, init_weights=False, drop_rate=0.25)
     dropouts = [m for m in model.features if isinstance(m, layer.Dropout)]
@@ -261,13 +426,14 @@ def test_ottt_spiking_vgg_applies_requested_dropout_rate():
     assert dropouts[0].p == 0.25
 
 
-def test_ottt_vgg_plain_neurons_keep_separate_projections_and_legacy_keys():
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_ottt_vgg_plain_neurons_keep_separate_projections_and_legacy_keys(pair):
     torch.manual_seed(830)
     kwargs = dict(cfg=[4, "M", 512], v_threshold=0.2, num_classes=5, fc_hw=2)
     plain = OTTTSpikingVGG(
         **kwargs, spiking_neuron=neuron.SLTTLIFNode, decay_input=False, v_reset=None
     ).eval()
-    paired = OTTTSpikingVGG(**kwargs).eval()
+    paired = OTTTSpikingVGG(**kwargs, spiking_neuron=pair).eval()
     assert isinstance(plain.features[0], layer.WSConv2d)
     assert isinstance(plain.features[1], neuron.SLTTLIFNode)
     weights = {
@@ -363,7 +529,7 @@ def test_online_training_matches_manual_updates(online):
 
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
 @pytest.mark.parametrize("online", [False, True])
-@pytest.mark.parametrize("rule", ["sltt", "ottt"])
+@pytest.mark.parametrize("rule", ["sltt", "ottt", "dpet"])
 def test_online_linear_updates_match_two_step_derivation(dtype, online, rule):
     projection = nn.Linear(2, 1, dtype=dtype)
     with torch.no_grad():
@@ -374,7 +540,7 @@ def test_online_linear_updates_match_two_step_derivation(dtype, online, rule):
             projection, neuron.SLTTLIFNode(decay_input=False, v_reset=None)
         )
     else:
-        net = layer.OTTTLIF(projection)
+        net = (layer.OTTTLIF if rule == "ottt" else layer.DPETLIF)(projection)
     optimizer = torch.optim.SGD(net.parameters(), lr=1.0)
     x = torch.zeros(2, 2, 2, dtype=dtype)
     x[:, 0] = torch.eye(2)
@@ -389,10 +555,15 @@ def test_online_linear_updates_match_two_step_derivation(dtype, online, rule):
     slope_at_zero = 4 * math.exp(4) / (1 + math.exp(4)) ** 2
     delta = errors[:, 1] * (1.0 if online else slope_at_zero)
     expected_weight = x.new_tensor([[2.0, 0.0]])
+    bias_trace = 1.0
     if rule == "ottt":
         expected_weight -= 0.5 * delta.T
+    elif rule == "dpet":
+        decay = 0.5 * (1.0 - slope_at_zero)
+        expected_weight[0, 1] -= decay * delta[1, 0]
+        bias_trace += decay / 2
     torch.testing.assert_close(projection.weight, expected_weight)
-    torch.testing.assert_close(projection.bias, 1.0 - delta.sum(dim=0))
+    torch.testing.assert_close(projection.bias, 1.0 - bias_trace * delta.sum(dim=0))
     torch.testing.assert_close(spikes[:, 0], x.new_tensor([[1.0], [0.0]]))
     torch.testing.assert_close(spikes[:, 1], torch.full_like(delta, float(online)))
     assert loss.item() == (-1.0 + float(online))

@@ -23,6 +23,10 @@ depends-on: [neuron]
 ## Boundary
 
 - Attaches through Torch dispatch and function modes plus module hooks.
+- In evaluation, [OTTT and DPET pairs](online-learning.md) execute the original
+  projection once. Lemaire and SpikeSim treat the remaining dynamics as one LIF.
+  Reset the model before profiling an independent sequence. The inference models
+  do not estimate the cost of training traces.
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
 

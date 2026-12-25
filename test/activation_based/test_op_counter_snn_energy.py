@@ -7,6 +7,27 @@ import torch.nn as nn
 from spikingjelly.activation_based import functional, layer, neuron, op_counter
 
 
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_online_pair_has_the_inference_cost_of_its_projection_and_lif(pair):
+    conv = nn.Conv2d(2, 4, 3, padding=1)
+    paired = pair(conv).eval()
+    plain = nn.Sequential(
+        conv, neuron.SLTTLIFNode(decay_input=False, v_reset=None)
+    ).eval()
+    x = torch.randint(2, (2, 2, 6, 6)).float()
+    assert (
+        op_counter.estimate_lemaire_energy(paired, x).counts
+        == op_counter.estimate_lemaire_energy(plain, x).counts
+    )
+    functional.reset_net(paired)
+    functional.reset_net(plain)
+    assert op_counter.estimate_spikesim_energy(
+        paired, x
+    ).energy_total_pj == pytest.approx(
+        op_counter.estimate_spikesim_energy(plain, x).energy_total_pj
+    )
+
+
 def test_lemaire_energy_report_uses_single_authoritative_total():
     model = nn.Sequential(nn.Linear(8, 8, bias=False), neuron.IFNode())
     x = torch.rand(4, 8)

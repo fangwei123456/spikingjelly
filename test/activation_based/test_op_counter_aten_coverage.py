@@ -240,6 +240,20 @@ def _bytes(*tensors):
     return sum(t.numel() * t.element_size() for t in tensors)
 
 
+def test_dpet_training_counts_trace_updates_in_strict_mode():
+    pair = layer.DPETLIF(nn.Conv2d(2, 4, 3))
+    x = torch.randn(3, 2, 6, 6)
+    flops = op_counter.FlopCounter()
+    memory = op_counter.MemoryAccessCounter()
+    with op_counter.DispatchCounterMode([flops, memory], strict=True):
+        pair(x)
+        pair(x).sum().backward()
+    decay = torch.randn(3, 1, 1, 1)
+    operations, accesses, _ = _count_flops_and_memory(torch.addcmul, x, x, decay)
+    assert operations == 2 * x.numel()
+    assert accesses == _bytes(x, x, decay, x)
+
+
 DEVICES = [
     "cpu",
     pytest.param(

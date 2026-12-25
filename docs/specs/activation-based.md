@@ -43,7 +43,7 @@ neurons, layers, and every capability built on them.
 | `memopt` | `base` |
 | `precision` | `functional`, `layer`, `neuron`, `ops` |
 | `distributed` | `base`, `functional`, `neuron`, `surrogate`, `precision`, `_cuda_graph` |
-| `op_counter` | `neuron` |
+| `op_counter` | `neuron`, `layer` |
 | exchange modules | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate` |
 
 `memopt` and `precision` do not import `distributed`. `distributed` gets memory

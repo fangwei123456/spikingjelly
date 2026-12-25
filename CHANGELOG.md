@@ -50,6 +50,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.layer
 
 - **Breaking change** — Replace `OTTTSequential`, `OTTTLIFNode` and spike/trace helpers with `nn.Sequential` and `layer.OTTTLIF(projection)`. Each projection traces its own input, so BatchNorm and dropout run once per step.
+- Added `layer.DPETLIF` for soft-reset LIF projections with per-sample trace decay and a batch-shared bias trace.
 
 #### spikingjelly.activation_based.learning
 
