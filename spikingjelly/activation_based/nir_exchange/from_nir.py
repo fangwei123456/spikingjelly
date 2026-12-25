@@ -183,8 +183,10 @@ class _NodeMapper:
 
     def map_delay(self, node: nir.Delay) -> nn.Module:
         delay_ms = _uniform_scalar(node.delay, "nir.Delay.delay")
-        dt_ms = self.dt * 1000.0
-        steps = np.rint(delay_ms / dt_ms)
+        dt_ms = float(self.dt) * 1000.0
+        if not np.isfinite(dt_ms):
+            raise ValueError("nir.Delay.delay requires a finite step duration in ms.")
+        steps = float(np.rint(delay_ms / dt_ms))
         # Allow storage rounding only when adjacent steps can be distinguished.
         encoded_ms = steps * dt_ms
         if node.delay.dtype.kind == "f" and np.spacing(node.delay.flat[0]) < dt_ms:
@@ -192,8 +194,9 @@ class _NodeMapper:
         # External writers may round the step duration before multiplication.
         tolerance = min(2 * np.spacing(encoded_ms), dt_ms * 1e-4)
         if (
-            not np.isfinite(steps)
+            not np.isfinite(encoded_ms)
             or delay_ms < 0
+            or (steps == 0 and delay_ms > 0)
             or abs(delay_ms - encoded_ms) > tolerance
         ):
             raise ValueError(
@@ -308,6 +311,7 @@ def import_from_nir(
 
     :param dt: 有限正时间步长，单位为秒，默认 ``1e-4``。神经元时间常量按秒解释。
         ``nir.Delay.delay`` 按毫秒解释，必须处处相同且为 ``dt * 1000`` 的非负整数倍。
+        换算后的步长和延迟须为有限值，只有零延迟可映射到零步。
     :type dt: float
 
     :param device: 模型运行设备，如 ``'cpu'`` （默认）或 ``'cuda'``。
@@ -360,7 +364,8 @@ def import_from_nir(
     :param dt: finite positive step duration in seconds, default ``1e-4``. Neuron
         time constants are interpreted in seconds. ``nir.Delay.delay`` is in
         milliseconds and must be a uniform non-negative integer multiple of
-        ``dt * 1000``.
+        ``dt * 1000``. Both durations must be finite in milliseconds.
+        Only a zero delay maps to zero steps.
     :type dt: float
 
     :param device: model device, e.g., ``'cpu'`` (default) or ``'cuda'``.

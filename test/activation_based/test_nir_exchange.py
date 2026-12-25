@@ -453,6 +453,7 @@ def test_import_nir_delay(dt: float, delay_ms: float, steps: int):
         [0.1, 0.2],
         [-0.1],
         [0.15],
+        [np.float16(1e-7)],
         [np.float16(256.25)],
         [np.float16(100.0625)],
         [np.nan],
@@ -463,6 +464,13 @@ def test_rejects_unrepresentable_delay(values):
     graph = nir.NIRGraph.from_list(nir.Delay(np.array(values)))
     with pytest.raises(ValueError, match="nir.Delay.delay"):
         nir_exchange.import_from_nir(graph, dt=0.0001)
+
+
+@pytest.mark.parametrize("dt,delay_ms", [(1e308, 1.0), (1e305, 1.7e308)])
+def test_import_rejects_delay_conversion_overflow(dt: float, delay_ms: float):
+    node = nir.Delay(np.array([delay_ms]))
+    with pytest.raises(ValueError, match="nir.Delay.delay"):
+        nir_exchange.import_from_nir(node, dt=dt)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])

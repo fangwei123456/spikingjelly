@@ -470,7 +470,8 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
-    导出成功或失败后均恢复原有记忆对象和神经元的 ``v_seq``，并清理形状推导时 FX 新增的张量常量。
+    导出成功或失败后均恢复已注册的记忆对象和神经元的 ``v_seq`` 引用，并清理形状推导时 FX 新增的张量常量。
+    请自行保护其他可变属性，例如自定义 ``forward`` 中的计数器。
     追踪和形状推导会临时替换模型的记忆。导出期间请暂停对同一实例的推理与训练，或使用独立实例。
     导出结果保存权重副本和连接，不包含运行中的膜电位或延迟队列。
     ``VoltageScaler`` 和 ``ChannelVoltageScaler`` 按示例特征形状导出为
@@ -530,8 +531,9 @@ def export_to_nir(
     propagate unchanged. Unused modules do not prevent export; these diagnostics
     do not validate support for arbitrary FX operations.
 
-    On success or failure, export restores the original memory objects and neuron
-    ``v_seq`` traces and removes FX tensor constants from shape inference. The graph
+    On success or failure, export restores registered memories and neuron ``v_seq``
+    references and removes FX tensor constants from shape inference. Protect other
+    mutable attributes such as counters in custom ``forward`` methods yourself. The graph
     stores copies of weights and connections, excluding live voltages and delay queues.
     Tracing and shape inference temporarily replace the model's memories. Pause
     inference and training on the same instance during export or use a separate instance.
