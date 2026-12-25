@@ -20,6 +20,16 @@ neurons, layers, and every capability built on them.
   `functional/neuron.py` lazily imports `lava_exchange`.
 - Only `examples/` may import `datasets`.
 - `examples/` holds runnable demonstrations and recipes.
+  The `rl` extra supplies Gymnasium. Both termination and truncation end an
+  episode, but only termination disables value bootstrapping. The subprocess
+  environment returns the reset observation and keeps the final observation
+  in `info["terminal_observation"]`. Only truncation without termination may
+  set `info["TimeLimit.truncated"]` to true. The worker group checks batch length
+  before dispatching any action. DSQN stores tuples of shared frames in replay
+  and assembles width-first arrays when the agent or trainer consumes them.
+  ILC-SAN and Noisy-SAN publish weights and observation statistics in a single
+  atomic checkpoint. The final checkpoint precedes any final best update.
+  Evaluation also accepts the previous weight and statistics file pair.
 
 ## Dependency edges
 
@@ -54,7 +64,10 @@ optimization through model builders.
   queues ordered from oldest to newest. `extract_memories` snapshots each queue
   as a list of tensor references. Module transitions return updated histories
   as lists. The lower-level functional steps take and return tuples and decide
-  which inputs to retain. Managed queues detach tensors out of place and follow
+  which inputs to retain. Multi-step calls of `Delay` and `SlidingPSN` resume
+  from the queue and update it. `SlidingPSN` requires `k > 0` and retains at
+  most the last `k` inputs. Multi-step calls of `MaskedPSN` cover all `T` steps and
+  leave it unchanged. Managed queues detach tensors out of place and follow
   device and dtype conversions, including reset values.
   Loading state and replicating a module copy the queue container without
   severing gradients. Deep copies use independent leaf tensors, preserving

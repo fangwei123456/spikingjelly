@@ -156,7 +156,8 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
 
 神经元的动态如下图所示（图片来自 `Incorporating Learnable Membrane Time Constant to Enhance Learning of Spiking Neural Networks <https://arxiv.org/abs/2007.05785>`_）：
 
-.. image:: ../../_static/tutorials/neuron/neuron.*
+.. image:: ../../_static/tutorials/neuron/neuron.png
+    :alt: 相邻两个时间步的充电、放电和重置过程。重置后的膜电位传递到下一步。
     :width: 100%
 
 

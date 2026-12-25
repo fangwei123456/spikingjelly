@@ -17,19 +17,19 @@ spikingjelly.activation_based.functional package
 
    .. code:: python
 
-      from spikingjelly.activation_based.functional import reset_net # 推荐 ✅
-      from spikingjelly.activation_based.functional.net_config import reset_net # 不推荐 ❌
+      from spikingjelly.activation_based.functional import reset_net  # 推荐
+      from spikingjelly.activation_based.functional.net_config import reset_net  # 不推荐
 
    **API Stability Notice**
 
    We have refactored the internal implementation of the ``functional`` module. The original ``functional.py`` file has been reorganized into a package ( ``functional/`` ) for better modularity and maintainability.
 
-   **This change does not affect the public API.** Users are strongly encouraged to continue accessing layers directly from the ``functional`` namespace, rather than importing from specific internal submodules. Import paths under ``functional`` are considered part of the stable public API, while deeper submodule paths are treated as implementation details and may change in future releases.
+   **This change does not affect the public API.** Users are strongly encouraged to continue accessing functions directly from the ``functional`` namespace, rather than importing from specific internal submodules. Import paths under ``functional`` are considered part of the stable public API, while deeper submodule paths are treated as implementation details and may change in future releases.
 
    .. code:: python
 
-      from spikingjelly.activation_based.functional import reset_net # recommended ✅
-      from spikingjelly.activation_based.functional.net_config import reset_net # not recommended ❌
+      from spikingjelly.activation_based.functional import reset_net  # recommended
+      from spikingjelly.activation_based.functional.net_config import reset_net  # not recommended
 
 Network Configuration Functions
 +++++++++++++++++++++++++++++++++++

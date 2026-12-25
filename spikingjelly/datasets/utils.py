@@ -69,6 +69,7 @@ def save_as_pic(
 
     将事件帧 ``x`` 保存为一组图片。函数会将 ``x[:, 0]`` 写入绿色通道、``x[:, 1]`` 写入蓝色通道，
     并按 ``{pic_first_name}_{t}.png`` 的格式逐帧保存。
+    保存前像素值被裁剪到 ``[0, 1]``，因此大于 1 的事件计数按最大亮度显示。
 
     :param x: 形状为 ``[T, 2, H, W]`` 的帧序列
     :type x: Union[torch.Tensor, np.ndarray]
@@ -88,7 +89,8 @@ def save_as_pic(
 
     Save event frames in ``x`` as images. The function writes ``x[:, 0]`` to the
     green channel, ``x[:, 1]`` to the blue channel, and stores each frame as
-    ``{pic_first_name}_{t}.png``.
+    ``{pic_first_name}_{t}.png``. Pixel values are clipped to ``[0, 1]`` before
+    saving, so event counts above 1 are shown at full intensity.
 
     :param x: frames with ``shape=[T, 2, H, W]``
     :type x: Union[torch.Tensor, np.ndarray]
@@ -116,6 +118,7 @@ def save_as_pic(
     img_tensor = torch.zeros([x.shape[0], 3, x.shape[2], x.shape[3]])
     img_tensor[:, 1] = x[:, 0]
     img_tensor[:, 2] = x[:, 1]
+    img_tensor.clamp_(0, 1)
 
     for t in range(img_tensor.shape[0]):
         plt.imshow(to_img(img_tensor[t]))
@@ -135,6 +138,9 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
 
     * **中文**
 
+    播放事件帧或将其保存为 gif。显示前像素值被裁剪到 ``[0, 1]``，
+    因此大于 1 的事件计数按最大亮度显示。
+
     :param x: 形状为 ``shape=[T, 2, H, W]`` 的帧
     :type x: Union[torch.Tensor, np.ndarray]
 
@@ -147,6 +153,9 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
     .. _play_frame-en:
 
     * **English**
+
+    Play event frames or save them as a gif. Pixel values are clipped to
+    ``[0, 1]``, so event counts above 1 are shown at full intensity.
 
     :param x: frames with ``shape=[T, 2, H, W]``
     :type x: Union[torch.Tensor, np.ndarray]
@@ -162,6 +171,7 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
     img_tensor = torch.zeros([x.shape[0], 3, x.shape[2], x.shape[3]])
     img_tensor[:, 1] = x[:, 0]
     img_tensor[:, 2] = x[:, 1]
+    img_tensor.clamp_(0, 1)
     if save_gif_to is None:
         while True:
             for t in range(img_tensor.shape[0]):
@@ -752,7 +762,7 @@ def integrate_events_by_fixed_duration(
     :param events: 一个字典，其键为 ``['t', 'x', 'y', 'p']``，值为 ``numpy.ndarray``
     :type events: dict
 
-    :param duration: 每帧的时间时长
+    :param duration: 每帧的时长，必须为正，单位与事件时间戳相同
     :type duration: int
 
     :param H: 帧的高度
@@ -761,8 +771,10 @@ def integrate_events_by_fixed_duration(
     :param W: 帧的宽度
     :type W: int
 
-    :return: 帧
+    :return: 帧，形状为 ``[T, 2, H, W]``。``T`` 至少为 1：若所有事件的时间戳相同，
+        则全部事件积分到同一帧中。
     :rtype: np.ndarray
+    :raises ValueError: 若 ``duration <= 0``。
 
     ----
 
@@ -775,7 +787,7 @@ def integrate_events_by_fixed_duration(
     :param events: a dict whose keys are ``['t', 'x', 'y', 'p']`` and values are ``numpy.ndarray``
     :type events: dict
 
-    :param duration: the time duration of each frame
+    :param duration: Positive frame duration in the same units as event timestamps.
     :type duration: int
 
     :param H: the height of frame
@@ -784,9 +796,14 @@ def integrate_events_by_fixed_duration(
     :param W: the width of frame
     :type W: int
 
-    :return: frames
+    :return: frames with shape ``[T, 2, H, W]``. ``T`` is at least 1: if all
+        events share one timestamp, they are integrated into a single frame.
     :rtype: np.ndarray
+    :raises ValueError: If ``duration <= 0``.
     """
+    if duration <= 0:
+        raise ValueError("duration must be positive")
+
     x = events["x"]
     y = events["y"]
     t = events["t"]
@@ -795,7 +812,8 @@ def integrate_events_by_fixed_duration(
 
     t = t - t.min()
 
-    frames_num = math.ceil(t[-1] / duration)
+    # equal timestamps span no time, but the events still need one frame
+    frames_num = max(1, math.ceil(t[-1] / duration))
     frames = np.zeros([frames_num, 2, H, W])
     frame_index = t // duration
     left = 0
@@ -838,7 +856,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
     :param output_dir: 保存帧的输出目录
     :type output_dir: str
 
-    :param duration: 每帧的时间时长
+    :param duration: 每帧的时长，必须为正，单位与事件时间戳相同
     :type duration: int
 
     :param H: 帧的高度
@@ -853,6 +871,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
 
     :return: 帧的数量
     :rtype: int
+    :raises ValueError: 若 ``duration <= 0``。
 
     ----
 
@@ -871,7 +890,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
     :param output_dir: output directory for saving the frames
     :type output_dir: str
 
-    :param duration: the time duration of each frame
+    :param duration: Positive frame duration in the same units as event timestamps.
     :type duration: int
 
     :param H: the height of frame
@@ -886,6 +905,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
 
     :return: number of frames saved
     :rtype: int
+    :raises ValueError: If ``duration <= 0``.
     """
     frames = integrate_events_by_fixed_duration(loader(events_np_file), duration, H, W)
     fname, _ = os.path.splitext(os.path.basename(events_np_file))

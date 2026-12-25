@@ -1,10 +1,11 @@
-from spikingjelly.logger import logger
 import os
-from pathlib import Path
 import time
+from pathlib import Path
 from typing import Callable, Optional, Tuple, Union
 
 import numpy as np
+
+from spikingjelly.logger import logger
 
 from . import utils
 from .base import (
@@ -75,6 +76,10 @@ class ESImageNet(NeuromorphicDatasetFolder):
         Dataset for Spiking Neural Networks
         <https://www.frontiersin.org/articles/10.3389/fnins.2021.726582/full>`__。
 
+        默认安装的 ``rars`` 可直接解压 25 个 RAR 分卷。若已手动解压，请保留
+        ``root/download/`` 中的分卷，并确保 ``root/extract/ES-imagenet-0.18/``
+        中有完整的 ``train/``、``val/`` 和 ``vallabel.txt``。
+
         时间戳 ``t`` 是 1 到 8 的步号，跨度最多为 7。按时间分成 8 帧或更多帧时，
         帧宽会向下取整为零。若要保留原始 8 步（包括空步），可用
         ``custom_integrate_function`` 以 ``t.astype(int) - 1`` 为帧索引。其他约束见
@@ -82,9 +87,9 @@ class ESImageNet(NeuromorphicDatasetFolder):
 
         :param root: 数据集的根路径
         :type root: Union[str, Path]
-        :param train: ``True``（默认）使用训练集，``False`` 使用测试集。
+        :param train: ``True`` （默认）使用训练集，``False`` 使用测试集。
         :type train: bool
-        :param data_type: ``"event"``（默认）返回事件，``"frame"`` 返回帧。
+        :param data_type: ``"event"`` （默认）返回事件，``"frame"`` 返回帧。
         :type data_type: str
         :param frames_number: 固定帧数。默认 ``None`` 表示不指定帧数。
         :type frames_number: Optional[int]
@@ -113,6 +118,11 @@ class ESImageNet(NeuromorphicDatasetFolder):
         The ES-ImageNet dataset was introduced in `ES-ImageNet: A Million Event-Stream
         Classification Dataset for Spiking Neural Networks
         <https://www.frontiersin.org/articles/10.3389/fnins.2021.726582/full>`__.
+
+        SpikingJelly installs ``rars`` to extract the 25 RAR volumes automatically.
+        For manual extraction, keep the volumes in ``root/download/`` and place the
+        complete ``train/`` and ``val/`` directories and ``vallabel.txt`` under
+        ``root/extract/ES-imagenet-0.18/``.
 
         Timestamps ``t`` are step indices from 1 to 8, so the span is at most 7.
         Splitting by time into eight or more frames would round the frame width
@@ -334,19 +344,47 @@ class ESImageNet(NeuromorphicDatasetFolder):
         return True
 
     @classmethod
-    def extract_downloaded_files(cls, download_root: Path, extract_root: Path):
-        """
-        .. warning::
+    def extract_downloaded_files(cls, download_root: Path, extract_root: Path) -> None:
+        r"""
+        **API Language** - :ref:`中文 <ESImageNet-extract-cn>` | :ref:`English <ESImageNet-extract-en>`
 
-            Require ``rarfile`` package.
-        """
-        import rarfile
+        ----
 
-        rar_file = download_root / "ES-imagenet-0.18.part01.rar"
-        logger.info("Extract [{}] to [{}].", rar_file, extract_root)
-        rar_file = rarfile.RarFile(rar_file)
-        rar_file.extractall(extract_root)
-        rar_file.close()
+        .. _ESImageNet-extract-cn:
+
+        * **中文**
+
+        用 ``rars`` 从第一卷开始解压 ES-ImageNet，保留压缩包中的目录结构。
+
+        :param download_root: 包含全部 25 个 RAR 分卷的目录。
+        :type download_root: pathlib.Path
+        :param extract_root: 解压目标目录。
+        :type extract_root: pathlib.Path
+        :raises rars.Error: 分卷损坏或缺少后续分卷。
+        :raises OSError: 无法打开第一卷或写入文件。
+
+        ----
+
+        .. _ESImageNet-extract-en:
+
+        * **English**
+
+        Extract ES-ImageNet from the first volume with ``rars``, preserving
+        the directory structure inside the archive.
+
+        :param download_root: Directory containing all 25 RAR volumes.
+        :type download_root: pathlib.Path
+        :param extract_root: Destination directory.
+        :type extract_root: pathlib.Path
+        :raises rars.Error: If a volume is damaged or a later volume is missing.
+        :raises OSError: If the first volume cannot be opened or a file cannot be written.
+        """
+        import rars
+
+        first_volume = download_root / "ES-imagenet-0.18.part01.rar"
+        logger.info("Extract [{}] to [{}].", first_volume, extract_root)
+        with rars.RarFile(first_volume) as archive:
+            archive.extractall(extract_root)
 
     @classmethod
     def create_raw_from_extracted(cls, extract_root: Path, raw_root: Path):

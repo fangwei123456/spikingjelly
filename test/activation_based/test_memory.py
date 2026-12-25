@@ -692,8 +692,9 @@ def test_queue_conversion_and_detach_preserve_caller_graph(queue_module):
     assert not queue_module.queue
 
 
-def test_multi_step_advances_only_delay_queue(queue_module):
-    queue_module(torch.randn(2, 3))
+def test_multi_step_advances_delay_and_sliding_psn_queues(queue_module):
+    first = torch.randn(2, 3)
+    queue_module(first)
     queue = queue_module.queue
     states = tuple(base.extract_memories(queue_module))
     x = torch.randn(4, 2, 3)
@@ -704,6 +705,12 @@ def test_multi_step_advances_only_delay_queue(queue_module):
     torch.testing.assert_close(tuple(base.extract_memories(queue_module)), updated)
     if isinstance(queue_module, layer.Delay):
         torch.testing.assert_close(updated[-1], tuple(x[-queue_module.delay_steps :]))
+    elif isinstance(queue_module, neuron.SlidingPSN):
+        torch.testing.assert_close(updated[-1], list(x[-queue_module.k :].flatten(1)))
+        queue_module.reset()
+        queue_module.step_mode = "s"
+        steps = [queue_module(step) for step in (first, *x)]
+        torch.testing.assert_close(expected, torch.stack(steps[1:]))
     else:
         assert queue_module.queue is queue
         torch.testing.assert_close(updated, states)

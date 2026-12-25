@@ -384,14 +384,15 @@ class SlidingPSN(base.MemoryModule):
             S[t] &= \Theta(H[t] - B)
             \end{align*}
 
-        其中 :math:`W = [W_0, W_1, ..., W_{k-1}] \in \mathbb{R}^{T}` 是可学习权重，:math:`B` 是可学习阈值。
+        其中 :math:`W = [W_0, W_1, ..., W_{k-1}] \in \mathbb{R}^{k}` 是可学习权重，:math:`B` 是可学习阈值。
 
         .. admonition:: 注意
             :class: note
 
-            Sliding PSN 支持单步模式和多步模式，但多步模式比单步模式快得多。
+            Sliding PSN 支持单步模式和多步模式，但多步模式比单步模式快得多。两种模式都使用并更新
+            ``queue`` 中最近的 ``k`` 个输入，因此长序列可以分段输入；处理新的序列前需要调用 ``reset()``。
 
-        :param k: Sliding PSN 的阶数
+        :param k: Sliding PSN 的阶数，必须为正整数
         :type k: int
 
         :param exp_init: 如果为 ``True``，权重初始化为 ``(..., 1/4, 1/2, 1)``；如果为 ``False``，权重使用 Kaiming uniform 初始化
@@ -403,7 +404,7 @@ class SlidingPSN(base.MemoryModule):
 
         :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
         :type step_mode: str
-
+        :raises ValueError: 当 ``k <= 0`` 时。
 
         ----
 
@@ -421,14 +422,16 @@ class SlidingPSN(base.MemoryModule):
             S[t] &= \Theta(H[t] - B)
             \end{align*}
 
-        where :math:`W = [W_0, W_1, ..., W_{k-1}] \in \mathbb{R}^{T}` is the learnable weight, and :math:`B` is the learnable threshold.
+        where :math:`W = [W_0, W_1, ..., W_{k-1}] \in \mathbb{R}^{k}` is the learnable weight, and :math:`B` is the learnable threshold.
 
         .. admonition:: Note
             :class: note
 
             Sliding PSN supports both single-step and multi-step mode. Multi-step mode is much faster than single-step mode.
+            Both modes use and update the last ``k`` inputs in ``queue``, so a long sequence can be passed in chunks.
+            Call ``reset()`` before a new sequence.
 
-        :param k: the order of the Sliding PSN
+        :param k: the order of the Sliding PSN, a positive integer
         :type k: int
 
         :param exp_init: if ``True``, the weight will be initialized as ``(..., 1/4, 1/2, 1)``; if ``False``, the weight will be initialized by Kaiming uniform
@@ -440,10 +443,12 @@ class SlidingPSN(base.MemoryModule):
 
         :param step_mode: the step mode, which can be `s` (single-step) or `m` (multi-step)
         :type step_mode: str
-
-"""
+        :raises ValueError: If ``k <= 0``.
+        """
 
         super().__init__()
+        if k <= 0:
+            raise ValueError(f"k must be positive, got {k}")
         self.register_memory("queue", base.TensorQueue())
         self.step_mode = step_mode
         self.k = k
@@ -463,13 +468,48 @@ class SlidingPSN(base.MemoryModule):
         self.weight = nn.Parameter(weight)
         self.bias = nn.Parameter(torch.as_tensor(-1.0))
 
-    def gen_gemm_weight(self, T: int):
-        weight = torch.zeros([T, T], device=self.weight.device, dtype=self.weight.dtype)
+    def gen_gemm_weight(self, T: int, history: int = 0) -> torch.Tensor:
+        r"""
+        **API Language** - :ref:`中文 <SlidingPSN.gen_gemm_weight-cn>` | :ref:`English <SlidingPSN.gen_gemm_weight-en>`
+
+        ----
+
+        .. _SlidingPSN.gen_gemm_weight-cn:
+
+        * **中文**
+
+        生成多步模式的权重矩阵。矩阵乘以按时间排列的 ``history + T`` 个输入，得到最后 ``T`` 步的加权和。
+
+        :param T: 输出的时间步数，必须为非负整数
+        :type T: int
+        :param history: 位于这 ``T`` 步之前的输入数量，必须为非负整数，默认为 ``0``
+        :type history: int
+        :return: shape 为 ``[T, history + T]`` 的矩阵，device 和 dtype 与 ``weight`` 相同
+        :rtype: torch.Tensor
+
+        ----
+
+        .. _SlidingPSN.gen_gemm_weight-en:
+
+        * **English**
+
+        Build the weight matrix of the multi-step mode. Its product with ``history + T`` inputs in time order
+        gives the weighted sums of the last ``T`` steps.
+
+        :param T: the nonnegative number of output time-steps
+        :type T: int
+        :param history: the nonnegative number of inputs before these ``T`` steps, ``0`` by default
+        :type history: int
+        :return: a matrix shaped ``[T, history + T]``, with the device and dtype of ``weight``
+        :rtype: torch.Tensor
+        """
+        weight = torch.zeros(
+            [T, history + T], device=self.weight.device, dtype=self.weight.dtype
+        )
         for i in range(T):
-            end = i + 1
-            start = max(0, i + 1 - self.k)
-            length = min(end - start, self.k)
-            weight[i][start:end] = self.weight[self.k - length : self.k]
+            end = history + i + 1
+            length = min(end, self.k)
+            weight[i, end - length : end] = self.weight[-length:]
 
         return weight
 
@@ -495,10 +535,19 @@ class SlidingPSN(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         x_seq = inputs[0]
-        weight = self.gen_gemm_weight(x_seq.shape[0])
-        h_seq = torch.addmm(self.bias, weight, x_seq.flatten(1)).view(x_seq.shape)
+        queue = list(states[0])
+        x_flat = x_seq.flatten(1)
+        # Queue the inputs themselves: rows of the concatenation below would keep
+        # the graphs of all earlier calls alive.
+        queue_next = (queue + list(x_flat[-self.k :]))[-self.k :]
+        # The first outputs also depend on the last k - 1 inputs of earlier calls.
+        history = queue[max(0, len(queue) - self.k + 1) :]
+        if history:
+            x_flat = torch.cat((torch.stack(history), x_flat))
+        weight = self.gen_gemm_weight(x_seq.shape[0], len(history))
+        h_seq = torch.addmm(self.bias, weight, x_flat).view(x_seq.shape)
         output = self.surrogate_function(h_seq)
-        return (output,), (list(states[0]),)
+        return (output,), (queue_next,)
 
     def extra_repr(self):
         return super().extra_repr() + f", order={self.k}"

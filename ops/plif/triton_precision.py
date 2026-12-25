@@ -60,6 +60,7 @@ __all__ = ["multistep_plif"]
         "compute_dtype",
         "soft_reset",
         "save_intermediates",
+        "store_v_seq",
     ],
 )
 @triton.jit
@@ -79,6 +80,7 @@ def _multistep_plif_forward_kernel_static(
     decay_input: tl.constexpr,
     soft_reset: tl.constexpr,
     save_intermediates: tl.constexpr,
+    store_v_seq: tl.constexpr,
     BLOCK_MINOR: tl.constexpr,
     SIZES: tl.constexpr,
     STRIDES: tl.constexpr,
@@ -112,11 +114,16 @@ def _multistep_plif_forward_kernel_static(
 
         s_ptrs = s_seq_ptr + s_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 2)
         tl.store(s_ptrs, s, mask=mask)
-        v_ptrs = v_seq_ptr + v_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 4)
-        tl.store(v_ptrs, v, mask=mask)
+        if store_v_seq:
+            v_ptrs = v_seq_ptr + v_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 4)
+            tl.store(v_ptrs, v, mask=mask)
         if save_intermediates:
             h_ptrs = h_seq_ptr + h_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 3)
             tl.store(h_ptrs, h, mask=mask)
+
+    if not store_v_seq:
+        v_last_ptrs = v_seq_ptr + v_seq_ptr_offsets
+        tl.store(v_last_ptrs, v, mask=mask)
 
 
 @triton.autotune(
@@ -126,7 +133,16 @@ def _multistep_plif_forward_kernel_static(
         for f in [1, 2]
         for w in [4, 8]
     ],
-    key=["BLOCK_MINOR", "NCL", "compute_dtype", "soft_reset", "save_intermediates"],
+    key=[
+        "BLOCK_MINOR",
+        "SIZES",
+        "STRIDES",
+        "NCL",
+        "compute_dtype",
+        "soft_reset",
+        "save_intermediates",
+        "store_v_seq",
+    ],
 )
 @triton.jit
 def _multistep_plif_forward_kernel_dynamic(
@@ -145,6 +161,7 @@ def _multistep_plif_forward_kernel_dynamic(
     decay_input: tl.constexpr,
     soft_reset: tl.constexpr,
     save_intermediates: tl.constexpr,
+    store_v_seq: tl.constexpr,
     BLOCK_MINOR: tl.constexpr,
     SIZES: tl.constexpr,
     STRIDES: tl.constexpr,
@@ -178,11 +195,16 @@ def _multistep_plif_forward_kernel_dynamic(
 
         s_ptrs = s_seq_ptr + s_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 2)
         tl.store(s_ptrs, s, mask=mask)
-        v_ptrs = v_seq_ptr + v_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 4)
-        tl.store(v_ptrs, v, mask=mask)
+        if store_v_seq:
+            v_ptrs = v_seq_ptr + v_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 4)
+            tl.store(v_ptrs, v, mask=mask)
         if save_intermediates:
             h_ptrs = h_seq_ptr + h_seq_ptr_offsets + _time_offset(t, NCL, STRIDES, 3)
             tl.store(h_ptrs, h, mask=mask)
+
+    if not store_v_seq:
+        v_last_ptrs = v_seq_ptr + v_seq_ptr_offsets
+        tl.store(v_last_ptrs, v, mask=mask)
 
 
 @triton.autotune(
@@ -192,7 +214,16 @@ def _multistep_plif_forward_kernel_dynamic(
         for f in [1, 2]
         for w in [4, 8]
     ],
-    key=["BLOCK_MINOR", "T", "NCL", "compute_dtype", "soft_reset", "detach_reset"],
+    key=[
+        "BLOCK_MINOR",
+        "SIZES",
+        "STRIDES",
+        "T",
+        "NCL",
+        "compute_dtype",
+        "soft_reset",
+        "detach_reset",
+    ],
 )
 @triton.jit
 def _multistep_plif_backward_kernel_static(
@@ -304,7 +335,15 @@ def _multistep_plif_backward_kernel_static(
         for f in [1, 2]
         for w in [4, 8]
     ],
-    key=["BLOCK_MINOR", "NCL", "compute_dtype", "soft_reset", "detach_reset"],
+    key=[
+        "BLOCK_MINOR",
+        "SIZES",
+        "STRIDES",
+        "NCL",
+        "compute_dtype",
+        "soft_reset",
+        "detach_reset",
+    ],
 )
 @triton.jit
 def _multistep_plif_backward_kernel_dynamic(
@@ -433,6 +472,7 @@ def _launch_plif_forward_kernel(
     soft_reset: bool,
     compute_dtype,
     save_intermediates: bool,
+    store_v_seq: bool,
     use_torch_wrap: bool,
 ) -> None:
     sizes, strides = _triton_layout_args(x_seq, x_seq, v_init, s_seq, h_seq, v_seq)
@@ -469,6 +509,7 @@ def _launch_plif_forward_kernel(
             decay_input=decay_input,
             soft_reset=soft_reset,
             save_intermediates=save_intermediates,
+            store_v_seq=store_v_seq,
         )
 
 
@@ -559,6 +600,7 @@ def multistep_plif_inference(
         soft_reset=soft_reset,
         compute_dtype=type_dict[dtype],
         save_intermediates=False,
+        store_v_seq=True,
         use_torch_wrap=True,
     )
     return s_seq, v_seq
@@ -610,6 +652,7 @@ def multistep_plif_forward(
         soft_reset=soft_reset,
         compute_dtype=type_dict[dtype],
         save_intermediates=True,
+        store_v_seq=True,
         use_torch_wrap=True,
     )
     return s_seq, v_seq, h_seq
@@ -648,6 +691,7 @@ def multistep_plif_mp_inference(
     forward_compute_dtype_id: int,
     spike_dtype_id: int,
     save_intermediates: bool,
+    store_v_seq: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     _check_mp_cuda_inputs(x_seq, v_init, "PLIF")
     storage_dtype = triton_neuron_dtype_id_to_torch_dtype(storage_dtype_id)
@@ -658,7 +702,9 @@ def multistep_plif_mp_inference(
     x_storage = x_seq.detach().to(dtype=storage_dtype)
     v_storage = v_init.detach().to(dtype=storage_dtype)
     s_seq = _empty_like(x_seq, dtype=spike_dtype)
-    v_seq = _empty_like(x_seq, dtype=storage_dtype)
+    v_seq = _empty_like(
+        x_seq if store_v_seq else v_init, dtype=storage_dtype, sequence=store_v_seq
+    )
     if save_intermediates:
         h_seq = _empty_like(x_seq, dtype=storage_dtype)
         h_buffer = h_seq
@@ -679,6 +725,7 @@ def multistep_plif_mp_inference(
         soft_reset=soft_reset,
         compute_dtype=compute_tl_dtype,
         save_intermediates=save_intermediates,
+        store_v_seq=store_v_seq,
         use_torch_wrap=True,
     )
     return s_seq, v_seq, h_seq
@@ -697,9 +744,9 @@ def _multistep_plif_mp_inference_fake(
     forward_compute_dtype_id: int,
     spike_dtype_id: int,
     save_intermediates: bool,
+    store_v_seq: bool,
 ):
     del (
-        v_init,
         r_tau,
         decay_input,
         v_threshold,
@@ -711,7 +758,9 @@ def _multistep_plif_mp_inference_fake(
     spike_dtype = triton_neuron_dtype_id_to_torch_dtype(spike_dtype_id)
     return (
         _empty_like(x_seq, dtype=spike_dtype),
-        _empty_like(x_seq, dtype=storage_dtype),
+        _empty_like(
+            x_seq if store_v_seq else v_init, dtype=storage_dtype, sequence=store_v_seq
+        ),
         _empty_like(x_seq, dtype=storage_dtype)
         if save_intermediates
         else torch.empty((0,), dtype=storage_dtype, device=x_seq.device),
@@ -761,6 +810,7 @@ def multistep_plif_mp_forward(
         soft_reset=soft_reset,
         compute_dtype=compute_tl_dtype,
         save_intermediates=True,
+        store_v_seq=True,
         use_torch_wrap=True,
     )
     return s_seq, v_seq, h_seq
@@ -815,6 +865,7 @@ def _multistep_plif_mp_with_plan(
     v_threshold: float,
     v_reset: Optional[float],
     detach_reset: bool = False,
+    store_v_seq: bool = True,
     surrogate_function=None,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     if plan.neuron_type != "plif":
@@ -846,6 +897,10 @@ def _multistep_plif_mp_with_plan(
             plan.backward_compute_dtype_id,
             plan.spike_dtype_id,
         )
+        # The backward pass needs every previous voltage for the r_tau gradient, so
+        # training keeps the full sequence and only the returned value is reduced.
+        if not store_v_seq:
+            v_seq = v_seq[-1].clone()
         return s_seq, v_seq, (h_seq if plan.save_intermediates else None)
     s_seq, v_seq, h_seq = multistep_plif_mp_inference(
         x_seq,
@@ -859,6 +914,7 @@ def _multistep_plif_mp_with_plan(
         plan.forward_compute_dtype_id,
         plan.spike_dtype_id,
         plan.save_intermediates,
+        store_v_seq,
     )
     return s_seq, v_seq, (h_seq if plan.save_intermediates else None)
 
@@ -876,6 +932,7 @@ def _multistep_plif_mp(
     backward_compute_dtype="fp32",
     spike_dtype: torch.dtype = torch.float32,
     save_intermediates: bool = True,
+    store_v_seq: bool = True,
     detach_reset: bool = False,
     surrogate_function=None,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
@@ -911,6 +968,7 @@ def _multistep_plif_mp(
         v_threshold=v_threshold,
         v_reset=v_reset,
         detach_reset=detach_reset,
+        store_v_seq=store_v_seq,
         surrogate_function=surrogate_function,
     )
 

@@ -100,7 +100,7 @@ def set_threshold_margin(
 
 
 def redundant_one_hot(labels: Tensor, num_classes: int, n: int):
-    """
+    r"""
     **API Language** - :ref:`中文 <redundant_one_hot-cn>` | :ref:`English <redundant_one_hot-en>`
 
     ----
@@ -153,17 +153,14 @@ def redundant_one_hot(labels: Tensor, num_classes: int, n: int):
 
     .. code-block:: python
 
-        >>> num_classes = 3
-        >>> n = 2
-        >>> labels = torch.randint(0, num_classes, [4])
-        >>> labels
-        tensor([0, 1, 1, 0])
-        >>> codes = functional.redundant_one_hot(labels, num_classes, n)
-        >>> codes
-        tensor([[1., 1., 0., 0., 0., 0.],
-                [0., 0., 1., 1., 0., 0.],
-                [0., 0., 1., 1., 0., 0.],
-                [1., 1., 0., 0., 0., 0.]])
+        import torch
+        from spikingjelly.activation_based import functional
+
+        labels = torch.tensor([0, 2])
+        codes = functional.redundant_one_hot(labels, num_classes=3, n=2)
+        print(codes)
+        # tensor([[1., 1., 0., 0., 0., 0.],
+        #         [0., 0., 0., 0., 1., 1.]])
     """
     return (
         F.one_hot(labels, num_classes)
@@ -173,7 +170,7 @@ def redundant_one_hot(labels: Tensor, num_classes: int, n: int):
 
 
 def first_spike_index(spikes: Tensor):
-    """
+    r"""
     **API Language** - :ref:`中文 <first_spike_index-cn>` | :ref:`English <first_spike_index-en>`
 
     ----
@@ -215,23 +212,13 @@ def first_spike_index(spikes: Tensor):
 
     .. code-block:: python
 
-        >>> spikes = (torch.rand(size=[2, 3, 8]) >= 0.8).float()
-        >>> spikes
-        tensor([[[0., 0., 0., 0., 0., 0., 0., 0.],
-         [1., 0., 0., 0., 0., 0., 1., 0.],
-         [0., 1., 0., 0., 0., 1., 0., 1.]],
+        import torch
+        from spikingjelly.activation_based import functional
 
-        [[0., 0., 1., 1., 0., 0., 0., 1.],
-         [1., 1., 0., 0., 1., 0., 0., 0.],
-         [0., 0., 0., 1., 0., 0., 0., 0.]]])
-        >>> first_spike_index(spikes)
-        tensor([[[False, False, False, False, False, False, False, False],
-         [ True, False, False, False, False, False, False, False],
-         [False,  True, False, False, False, False, False, False]],
-
-        [[False, False,  True, False, False, False, False, False],
-         [ True, False, False, False, False, False, False, False],
-         [False, False, False,  True, False, False, False, False]]])
+        spikes = torch.tensor([[0, 1, 0, 1], [0, 0, 0, 0]])
+        print(functional.first_spike_index(spikes))
+        # tensor([[False,  True, False, False],
+        #         [False, False, False, False]])
     """
     return (spikes != 0) & (spikes.cumsum(dim=-1) == 1)
 

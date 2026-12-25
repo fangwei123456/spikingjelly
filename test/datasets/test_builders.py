@@ -4,6 +4,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
+import rars
 import torch
 from torch.utils.data import DataLoader
 
@@ -259,6 +260,21 @@ def test_interrupted_raw_preparation_is_not_reused(tmp_path):
     assert (tmp_path / "events_np.building").exists()
     with pytest.raises(RuntimeError, match="unfinished"):
         FailingDataset(tmp_path)
+
+
+def test_es_imagenet_extracts_multipart_rar(tmp_path):
+    member = "ES-imagenet-0.18/train/class0/sample.npz"
+    payload = bytes(range(256)) * 384
+    archive = rars.RarBuilder(level=0, volume_size=4096)
+    archive.add_bytes(payload, member)
+    volumes = archive.write(tmp_path / "ES-imagenet-0.18.part01.rar")
+
+    ESImageNet.extract_downloaded_files(tmp_path, tmp_path / "extract")
+    assert (tmp_path / "extract" / member).read_bytes() == payload
+
+    volumes[1].unlink()
+    with pytest.raises(rars.MissingVolume):
+        ESImageNet.extract_downloaded_files(tmp_path, tmp_path / "incomplete")
 
 
 @pytest.mark.parametrize(("frames_number", "cached"), [(8, True), (9, False)])

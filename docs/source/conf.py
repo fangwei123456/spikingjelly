@@ -11,13 +11,12 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 #
-import os
-import sys
-import logging
 import dataclasses
 import inspect
+import logging
+import os
+import sys
 import typing
-import sys as _sys
 
 
 class _DocsBuildLogFilter(logging.Filter):
@@ -40,10 +39,7 @@ for _logger_name in (
 ):
     logging.getLogger(_logger_name).addFilter(_docs_build_log_filter)
 
-# sys.path.insert(0, os.path.abspath('../../spikingjelly/'))
 sys.path.insert(0, os.path.abspath("../../"))
-print("sys.path", sys.path)
-print("list dir", os.listdir(sys.path[0]))
 # -- Project information -----------------------------------------------------
 
 project = "spikingjelly"
@@ -63,6 +59,7 @@ extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
     "sphinx.ext.viewcode",
+    "sphinx.ext.imgconverter",
     "sphinx.ext.intersphinx",
     "sphinx.ext.napoleon",
     "sphinx.ext.mathjax",
@@ -76,6 +73,36 @@ templates_path = ["_templates"]
 # This is also used if you do content translation via gettext catalogs.
 # Usually you set "language" from the command line for these cases.
 language = "zh_CN"
+
+# Sphinx 8's alternating row colors recurse with recent versions of colortbl.
+latex_table_style = ["booktabs"]
+
+# Let long Python names and signatures wrap within the PDF text area.
+latex_elements = {
+    "extraclassoptions": "openany",
+    "cmappkg": "",  # The Chinese manual uses XeLaTeX.
+    "sphinxsetup": "verbatimforcewraps=true,iconpackage=none",
+    "preamble": r"""
+\defaultCJKfontfeatures{AutoFakeSlant}
+\usepackage[scheme=plain]{ctex}
+\usepackage[strings,nohyphen]{underscore}
+\setcounter{tocdepth}{3}
+\makeatletter
+\renewcommand{\@pnumwidth}{2.25em}
+\makeatother
+\setlength{\tabcolsep}{4pt}
+\setlength{\tymin}{2.5em}
+\renewcommand{\sphinxstyleabbreviation}[1]{\textnormal{#1}}
+\renewcommand{\sphinxstyleindexentry}[1]{\raggedright\sphinxcode{\sphinxupquote{#1}}}
+\renewcommand{\pysiglinewithargsret}[3]{
+    \pysigline{#1\pysigarglistopen#2\pysigarglistclose#3}}
+% fancyvrb 5 repeats the same link target on wrapped lines of unnumbered code.
+\ifdefined\LinkTargetOff
+    \AddToHook{env/sphinxVerbatim/begin}{\LinkTargetOff}
+\fi
+\AtBeginDocument{\special{pdf:minorversion 7}}
+""",
+}
 
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
@@ -186,7 +213,7 @@ def _owner_class_for_method(method):
     if "." not in qualname:
         return None
     owner_name = qualname.rsplit(".", 1)[0].split(".")[-1]
-    module = _sys.modules.get(getattr(method, "__module__", ""))
+    module = sys.modules.get(getattr(method, "__module__", ""))
     owner = getattr(module, owner_name, None) if module is not None else None
     return owner if inspect.isclass(owner) else None
 
@@ -195,7 +222,7 @@ def _class_from_fullname(name):
     module_name, _, class_name = name.rpartition(".")
     if not module_name:
         return None
-    module = _sys.modules.get(module_name)
+    module = sys.modules.get(module_name)
     if module is None:
         try:
             module = __import__(module_name, fromlist=[class_name])
@@ -263,7 +290,6 @@ html_css_files = ["css/custom.css"]
 html_favicon = "_static/logo/sj-logo.png"
 
 autodoc_mock_imports = [
-    "tensorboardX",
     "loris",
     "readline",
     "_C_gemm",
@@ -271,13 +297,10 @@ autodoc_mock_imports = [
     "torchaudio",
     "onnx",
     "onnxruntime",
-    "gym",
     "cloudpickle",
-    "rarfile",
     "lava",
     "lyngor",
     "lynpy",
-    "sklearn",
     "h5py",
     # Project modules provide a Triton fallback; mocking it breaks
     # torch.library's Triton type checks during autodoc imports.
@@ -290,6 +313,7 @@ autodoc_mock_imports = [
 ]
 autoclass_content = "both"
 autodoc_member_order = "bysource"
+autodoc_preserve_defaults = True
 autodoc_inherit_docstrings = False
 autodoc_typehints = "description"
 autodoc_typehints_description_target = "all"

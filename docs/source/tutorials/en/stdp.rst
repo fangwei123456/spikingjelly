@@ -42,7 +42,7 @@ We can use the following equation to describe STDP:
 
 where :math:`A, B` are the maximum of weight variation, and :math:`\tau_{+}, \tau_{-}` are time constants.
 
-However, the above equation is seldom used in practice because it needs to record all firing times of pre and post neurons.\
+However, the above equation is seldom used in practice because it needs to record all firing times of pre and post neurons.
 The trace method [#Trace]_  is a more popular method to implement STDP.
 
 For the pre neuron :math:`i` and the post neuron :math:`j`, we use the traces :math:`tr_{pre}[i]` and :math:`tr_{post}[j]` to track their firing. The update of \

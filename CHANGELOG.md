@@ -8,6 +8,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Changes
 
+#### Installation
+
+- Removed the root `requirements.txt`. Run `uv pip install -e .` from the repository root to install the dependencies declared in `pyproject.toml`.
+
 #### spikingjelly.activation_based.base
 
 - `MemoryModule` rejects ordinary container memories. Register independent states separately or store a tensor history in `base.TensorQueue`.
@@ -21,10 +25,18 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.datasets
 
+- SpikingJelly now installs `rars` by default so `ESImageNet` can extract multipart archives without a system unpacker.
 - Added `I2EDataset` for loading and decoding Hugging Face I2E datasets.
 - Hugging Face `datasets` (`>=5,<6`) is now a required dependency.
 - `ESImageNet` rejects `split_by="time"` with eight or more frames, even for cached data. Use `custom_integrate_function` to preserve the eight original steps.
 - For multiple frames, `cal_fixed_frames_number_segment_index` emits a `RuntimeWarning` when the time interval rounds down to zero and all events go to the last frame.
+
+#### spikingjelly.activation_based.examples
+
+- The `rl` extra installs Gymnasium and the dependencies for CartPole, Atari, MuJoCo and Box2D examples. Use MuJoCo v5 environment IDs for SAN training and evaluation.
+- Reinforcement learning examples bootstrap from the final observation on timeouts and stop bootstrapping on termination.
+- The `speech` extra installs audio decoders for the Google Speech Commands example, which now computes its confusion matrix with NumPy.
+- DSQN shares frames between replay entries. Use `np.asarray(obs)` to convert the environment's four-frame tuple to a `(4, 84, 84)` array.
 
 #### spikingjelly.activation_based.encoding
 
@@ -68,6 +80,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.learning
 
 - `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
+- `fptt_online_training` now sums squared differences across all parameter elements, removing the dependence of each element's regularization strength on tensor size. Retune `alpha` if you used the previous per-tensor mean.
 
 #### spikingjelly.activation_based.functional
 
@@ -118,6 +131,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Multi-step CUDA `FlexSN` calls use Torch/HOP for input dtypes unsupported by the Triton runtime, including `torch.float64`.
 - `GatedLIFNode` draws its initial gates from Torch's generator, so `torch.manual_seed` makes them reproducible; seeded values differ from earlier releases.
 - `SimpleLIFNode` accepts `v_reset=None` (soft reset) like `LIFNode` instead of raising `TypeError`.
+- `SlidingPSN` requires `k > 0` and now preserves input history across multi-step calls, so chunked execution matches a full sequence. Call `reset()` between independent sequences.
 - `DSRIFNode`, `DSRLIFNode` and `PSN` print their settings without stray commas; the DSR nodes also show `step_mode`.
 
 #### spikingjelly.activation_based.rnn
@@ -130,6 +144,14 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.examples
 
+- A2C and spiking A2C now weight each action by its own advantage in the policy loss.
+- Importing CartPole examples preserves the caller's random seeds and cuDNN settings.
+- `SubprocVecEnv` rejects mismatched action counts before any worker advances, preventing hangs.
+- ILC-SAN and Noisy-SAN save a best checkpoint even for short or negative-reward runs, and support CPU evaluation with `--start_model_idx`.
+- ILC-SAN and Noisy-SAN save actor weights and normalization statistics together in each `.pt` checkpoint. For direct loading, read `state_dict`, `mean` and `var` from the file.
+- ILC-SAN training honors `--device_id`, and Noisy-SAN resets its reward-based noise penalty for each model.
+- DSQN computes the mean maximum Q value over exactly `EVAL_LEN` steps, even when the last episode ends later.
+- DSQN stops at `--frame_num` even mid-episode and replaces checkpoints only after a successful write.
 - `common.train_classify.Trainer` stores `args` as a dict and reloads its dataset cache, so `--resume` and `--cache-dataset` work with PyTorch's `weights_only` default.
 - Resumed `Trainer` runs keep the best test accuracy and can extend `--epochs`, following the learning-rate schedule of the new horizon instead of failing after the first epoch.
 - `common.train_classify.Trainer` rejects unknown `--lr-scheduler` and `--lr-warmup-method` names with a clear error instead of a later `TypeError`.
@@ -153,6 +175,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 - NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Check that `navgesture-walk.zip` or `navgesture-sit.zip`, which SpikingJelly cannot download, is in `download/`, then delete `events_np/` and frame directories to rebuild them.
 - `create_sub_dataset(use_soft_link=True)` copies files when Windows denies the symlink privilege, like the dataset builders, and its debug summary counts copies separately from links.
 - **Breaking change:** SHD and SSC frame datasets now use HDF5 labels. Reuse existing frame caches and [remap old frame checkpoint outputs](https://spikingjelly.readthedocs.io/zh_CN/latest/APIs/spikingjelly.datasets.shd.html#shd-frame-labels) before evaluation.
+- `play_frame` and `save_as_pic` clip pixel values to `[0, 1]`, so large event counts no longer wrap around to dark pixels.
+- Fixed-duration integration returns one frame for simultaneous events in general and SHD/SSC datasets. `integrate_events_by_fixed_duration` rejects non-positive durations.
 
 #### spikingjelly.activation_based.model
 
@@ -163,6 +187,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.functional
 
 - `kernel_dot_product(kernel="gaussian")` accepts `x` and `y` with different numbers of rows, like the other kernels.
+- With explicit neuron precision, `if_multi_step` and PLIF inference no longer allocate the full voltage sequence when `store_v_seq=False`, like `lif_multi_step`.
 - `kernel_dot_product(kernel="gaussian")` computes float32 distances in float64 on CPU and CUDA, which reduces cancellation for large, close inputs.
 
 #### spikingjelly.activation_based.lava_exchange

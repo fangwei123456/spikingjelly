@@ -5,7 +5,7 @@
 
 English version: :doc:`../en/surrogate`
 
-神经元放电方程（见 :doc:`./neuron`）:math:`S[t] = \Theta(H[t] - V_{threshold})`，使用了 Heaviside 阶跃函数：
+神经元的放电方程（见 :doc:`./neuron`） :math:`S[t] = \Theta(H[t] - V_{threshold})`，使用了 Heaviside 阶跃函数：
 
 .. math::
     \Theta(x) =

@@ -1,16 +1,13 @@
---find-links https://download.pytorch.org/whl/torch_stable.html
+# Use CPU wheels for the docs without changing the index for other packages.
+--find-links https://download.pytorch.org/whl/cpu/torch/
+--find-links https://download.pytorch.org/whl/cpu/torchvision/
+--find-links https://download.pytorch.org/whl/cpu/torchaudio/
 torch>=2.7.0,<2.8.0
-torchvision
+torchvision>=0.22.0,<0.23.0
 torchaudio>=2.7.0,<2.8.0
-matplotlib
-packaging
-requests
-scipy
-tensorboard
-tqdm
+
 pydata-sphinx-theme>=0.16.1
 sphinx>=8.0.0,<9
-# SpikingJelly itself, editable like in CI: autodoc needs its runtime dependencies and
-# the ops/ -> spikingjelly._ops mapping. The path is relative to the working directory,
-# so install this file from the repository root.
+
+# Install from the repo root for runtime dependencies and the spikingjelly._ops mapping.
 -e .

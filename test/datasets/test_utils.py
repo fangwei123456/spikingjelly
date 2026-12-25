@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from PIL import Image
 
 from spikingjelly.datasets import transform, utils
 from spikingjelly.logger import logger
@@ -86,6 +87,12 @@ def test_fixed_duration_preserves_all_events():
     assert frames.shape == (2, 2, 2, 2)
     assert frames.sum() == 4
     assert np.array_equal(frames.sum(axis=(1, 2, 3)), np.array([2, 2]))
+
+
+@pytest.mark.parametrize("duration", [0, -1])
+def test_fixed_duration_rejects_nonpositive_duration(duration: int) -> None:
+    with pytest.raises(ValueError, match="duration must be positive"):
+        utils.integrate_events_by_fixed_duration(_events(), duration, H=2, W=2)
 
 
 def test_event_file_integration_writes_frames_archive(tmp_path):
@@ -271,3 +278,19 @@ def test_random_temporal_delete_module_uses_configured_time_layout(monkeypatch):
     )
 
     assert torch.equal(actual, torch.tensor([[2, 3], [6, 7]]))
+
+
+def test_play_frame_and_save_as_pic_saturate_large_event_counts(tmp_path, monkeypatch):
+    frames = np.zeros((1, 2, 1, 4), dtype=np.float32)
+    frames[0, 0, 0] = [0, 1, 200, 256]
+    expected = [0, 255, 255, 255]
+
+    utils.play_frame(frames, save_gif_to=str(tmp_path / "frames.gif"))
+    with Image.open(tmp_path / "frames.gif") as gif:
+        assert np.asarray(gif.convert("RGB"))[0, :, 1].tolist() == expected
+
+    images = []
+    monkeypatch.setattr(utils.plt, "imshow", images.append)
+    monkeypatch.setattr(utils.plt, "savefig", lambda *args, **kwargs: None)
+    utils.save_as_pic(frames, str(tmp_path))
+    assert np.asarray(images[0])[0, :, 1].tolist() == expected
