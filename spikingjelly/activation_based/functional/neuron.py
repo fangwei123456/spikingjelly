@@ -2553,12 +2553,12 @@ def _lif_step_with_charge(x, v, tau, v_threshold, surrogate_function):
         x.unsqueeze(0),
         v,
         tau,
-        False,
-        v_threshold,
-        None,
-        False,
-        _surrogate_spec(surrogate_function),
-        False,
+        decay_input=False,
+        v_threshold=v_threshold,
+        v_reset=None,
+        detach_reset=False,
+        spec=_surrogate_spec(surrogate_function),
+        store_v_seq=False,
     )
     if result is None:
         from ..._ops.lif.reference import step

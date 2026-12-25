@@ -408,7 +408,7 @@ class FlopCounter(BaseCounter):
         self,
         extra_rules: dict[Any, Callable] | None = None,
         extra_ignore_modules: list[type[nn.Module]] | None = None,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <FlopCounter.__init__-cn>` | :ref:`English <FlopCounter.__init__-en>`
 

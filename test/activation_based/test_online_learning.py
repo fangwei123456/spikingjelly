@@ -52,21 +52,32 @@ def test_learning_public_locations_preserve_plasticity_and_remove_old_training_p
 @pytest.mark.parametrize("decay_input", [False, True])
 @pytest.mark.parametrize("v_reset", [None, 0.2])
 def test_ottt_matches_sltt_forward_and_truncates_time(decay_input, v_reset):
+    torch.manual_seed(830)
     projection = nn.Linear(3, 2)
     kwargs = dict(tau=4.0, decay_input=decay_input, v_reset=v_reset, store_v_seq=True)
     net = layer.OTTTLIF(projection, **kwargs)
     ref = neuron.SLTTLIFNode(**kwargs)
-    x1, x2 = (torch.randn(4, 3, requires_grad=True) for _ in range(2))
+    x1 = (8 * torch.randn(4, 3)).requires_grad_()
+    x2 = torch.randn(4, 3, requires_grad=True)
     for x in (x1, x2):
         spike = net(x)
-        torch.testing.assert_close(spike, ref(projection(x)))
+        current = projection(x)
+        torch.testing.assert_close(spike, ref(current))
         torch.testing.assert_close(net.v, ref.v)
     torch.testing.assert_close(net.v_seq, ref.v_seq)
     torch.testing.assert_close(net.trace, 0.75 * x1 + x2)
     assert not net.trace.requires_grad
     spike.sum().backward()
     assert x1.grad is None
-    assert x2.grad is not None
+    # The current gradient already includes the charging scale when input decays.
+    scale = 0.25 if decay_input else 1.0
+    previous_v = ref.v_seq[0].detach()
+    h = 0.75 * previous_v + 0.25 * (v_reset or 0.0) + scale * current
+    s = torch.sigmoid(4 * (h - 1))
+    delta = scale * 4 * s * (1 - s)
+    torch.testing.assert_close(x2.grad, delta @ projection.weight)
+    torch.testing.assert_close(projection.weight.grad, delta.T @ (x2 + 0.75 * x1))
+    torch.testing.assert_close(projection.bias.grad, delta.sum(0))
 
     net.reset()
     ref.reset()
@@ -265,7 +276,7 @@ def test_ottt_rejects_unsupported_projections():
         layer.OTTTLIF(nn.Conv2d(1, 1, 3, padding="same"))
 
 
-def test_dpet_single_output_matches_local_bptt_without_sending_gradients_back_in_time():
+def test_dpet_matches_local_bptt_for_one_output_per_sample():
     torch.manual_seed(830)
     # For one output per sample the scalar projection is exact.
     projection = nn.Linear(3, 1, bias=False, dtype=torch.float64)
@@ -382,6 +393,17 @@ def test_dpet_rejects_inconsistent_explicit_history():
         with pytest.raises(ValueError):
             step((x,), invalid)
     assert tuple(net.memories()) == (0.0, None, None, None)
+
+
+def test_dpet_reference_reduces_the_surrogate_input_in_float32():
+    projection = nn.Linear(1, 1, bias=False, dtype=torch.bfloat16)
+    with torch.no_grad():
+        projection.weight.fill_(1)
+    net = layer.DPETLIF(projection)
+    # Subtracting the threshold rounds to -1 before the Torch surrogate sees it.
+    net(torch.tensor([[-1 / 256]], dtype=torch.bfloat16))
+    slope = 4 * math.exp(4) / (1 + math.exp(4)) ** 2
+    torch.testing.assert_close(net.phi_next, torch.tensor([0.5 * (1 - slope)]))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -580,7 +602,7 @@ def test_online_training_rejects_mismatched_sequences_before_updating(shape):
     x = torch.randn(2, 0 if shape == (2, 0) else 3, 3)
     with pytest.raises(ValueError, match="B, T"):
         ottt_online_training(
-            net, optimizer, x, torch.randn(*shape, 1), nn.functional.mse_loss, True
+            net, optimizer, x, torch.randn(*shape), nn.functional.mse_loss, True
         )
     torch.testing.assert_close(net.weight, before)
 

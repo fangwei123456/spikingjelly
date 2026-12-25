@@ -2,13 +2,13 @@ from typing import Optional
 
 import torch
 
-from .. import functional, surrogate
+from .. import base, functional, surrogate
 from .lif import LIFNode
 
 __all__ = ["SLTTLIFNode"]
 
 
-class SLTTLIFNode(LIFNode):
+class SLTTLIFNode(LIFNode, base.SingleStepModule):
     def __init__(
         self,
         tau: float = 2.0,
@@ -133,10 +133,6 @@ class SLTTLIFNode(LIFNode):
             store_v_seq,
         )
 
-    def supported_step_mode(self) -> tuple[str, ...]:
-        r"""仅支持单步模式 / Only single-step mode is supported."""
-        return ("s",)
-
     def _multi_step(self, inputs, states, store_v_seq, **kwargs):
         raise ValueError(f"{self._get_name()} only supports single-step execution.")
 
@@ -146,6 +142,47 @@ class SLTTLIFNode(LIFNode):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <sltt-step-cn>` | :ref:`English <sltt-step-en>`
+
+        ----
+
+        .. _sltt-step-cn:
+
+        * **中文**
+
+        从显式电压计算一步，不写入托管状态或电压历史。训练时分离传入电压，
+        保留当前输入的梯度。评估时按硬阈值发放。
+
+        :param inputs: 单步电流张量元组，形状为 ``[N, ...]``。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 首项为与电流同形、同类型和同设备的电压。
+        :type states: tuple[object, ...]
+        :param kwargs: 保留的关键字参数，本转移不使用。
+        :type kwargs: object
+        :return: 脉冲元组与更新后的状态元组。脉冲和电压的形状与电流一致。
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+
+        ----
+
+        .. _sltt-step-en:
+
+        * **English**
+
+        Advance the explicit voltage without writing managed state or history.
+        Training detaches the incoming voltage and retains current input gradients.
+        Evaluation uses a hard threshold.
+
+        :param inputs: Tuple containing the step current of shape ``[N, ...]``.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Voltage matching the current's shape, dtype and device first.
+        :type states: tuple[object, ...]
+        :param kwargs: Additional keywords, unused by this transition.
+        :type kwargs: object
+        :return: Spike tuple and updated state tuple. Spikes and voltage have
+            the same shape as the current.
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        """
         x = inputs[0]
         v = states[0]
         spike, v = functional.lif_step(

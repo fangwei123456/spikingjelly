@@ -54,10 +54,8 @@ class _TraceProjection(torch.autograd.Function):
 
 class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
     def __init__(self, projection, tau, decay_input, v_threshold, v_reset, **kwargs):
-        if type(projection) not in (
-            nn.Linear,
-            Linear,
-            WSLinear,
+        # A subclass can change the forward map and invalidate the trace Jacobian.
+        if type(projection) in (
             nn.Conv1d,
             Conv1d,
             nn.Conv2d,
@@ -66,19 +64,20 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
             nn.Conv3d,
             Conv3d,
         ):
-            raise TypeError(
-                f"Unsupported online projection: {type(projection).__name__}"
-            )
-        if getattr(projection, "step_mode", "s") != "s":
-            raise ValueError("projection.step_mode must be 's'")
-        if not isinstance(projection, nn.Linear):
             if projection.padding_mode != "zeros" or isinstance(
                 projection.padding, str
             ):
                 raise ValueError(
                     f"Expected numeric padding and padding_mode='zeros', got "
-                    f"padding={projection.padding!r}, padding_mode={projection.padding_mode!r}"
+                    f"padding={projection.padding!r}, "
+                    f"padding_mode={projection.padding_mode!r}"
                 )
+        elif type(projection) not in (nn.Linear, Linear, WSLinear):
+            raise TypeError(
+                f"Unsupported online projection: {type(projection).__name__}"
+            )
+        if getattr(projection, "step_mode", "s") != "s":
+            raise ValueError("projection.step_mode must be 's'")
         if not math.isfinite(tau) or tau <= 1:
             raise ValueError(f"tau must be finite and greater than 1, got {tau}")
         if not math.isfinite(v_threshold) or v_threshold <= 0:
@@ -129,28 +128,27 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         (x,) = inputs
-        trace = states[1]
-        if (
-            x.ndim < 2
-            or x.numel() == 0
-            or (
-                not isinstance(self.projection, nn.Linear)
-                and x.ndim != self.projection.weight.ndim
-            )
-        ):
+        p = self.projection
+        if x.ndim < 2 or x.numel() == 0:
             raise ValueError(
                 f"Expected a nonempty batched projection input, got {tuple(x.shape)}"
             )
-        if getattr(self.projection, "step_mode", "s") != "s":
+        if not isinstance(p, nn.Linear) and x.ndim != p.weight.ndim:
+            raise ValueError(
+                f"Expected {p.weight.ndim}D convolution input, got {x.ndim}D"
+            )
+        if getattr(p, "step_mode", "s") != "s":
             raise ValueError("projection.step_mode must be 's'")
         if self.training:
+            trace = states[1]
             if trace is not None and trace.shape != x.shape:
                 raise ValueError(
-                    f"Trace shape {tuple(trace.shape)} does not match input {tuple(x.shape)}. "
+                    f"Trace shape {tuple(trace.shape)} does not match "
+                    f"input {tuple(x.shape)}. "
                     "Call reset_net before changing input shape."
                 )
             return self._training_step(x, *states)
-        return self._lif_step(self.projection(x), *states)
+        return self._lif_step(p(x), *states)
 
     def _voltage(self, current, v):
         (v,) = super().materialize_states((current,), (v,), "s")
@@ -220,7 +218,7 @@ class OTTTLIF(_ProjectedLIF):
         :type detach_reset: bool
         :param step_mode: 仅支持默认的单步模式 ``"s"``。
         :type step_mode: str
-        :param store_v_seq: 是否追加重置后电压到 ``v_seq``，默认 False。开启时每步复制历史。
+        :param store_v_seq: 记录重置后电压，默认 False。开启时每步复制 ``v_seq``。
         :type store_v_seq: bool
         :raises TypeError: 投影类型不受支持。
         :raises ValueError: 步进模式、填充、时间常数、阈值或状态形状不符合要求。
@@ -231,7 +229,7 @@ class OTTTLIF(_ProjectedLIF):
 
         * **English**
 
-        Pair a projection with the LIF it drives for one OTTT step. Nonempty floating inputs
+        Pair a projection with its LIF for one OTTT step. Nonempty floating inputs
         have shape ``[N, ..., in_features]`` for Linear or ``[N, C, *spatial]`` for
         convolutions. The spike tensor matches the current's shape, device and dtype.
         This layer schedules the single-step projection.
@@ -241,7 +239,7 @@ class OTTTLIF(_ProjectedLIF):
         gradients are instantaneous. Training detaches the incoming voltage.
         Evaluation advances only voltage. Call
         :func:`~spikingjelly.activation_based.functional.reset_net` between independent
-        sequences to restore the initial voltage and clear ``trace`` and voltage history.
+        sequences to restore voltage and clear ``trace`` and voltage history.
         Training uses effective weights directly, bypassing projection forward hooks.
 
         :param projection: A single-step PyTorch or SpikingJelly Linear, Conv1d/2d/3d,
@@ -268,7 +266,7 @@ class OTTTLIF(_ProjectedLIF):
             Enabling this copies the history every step.
         :type store_v_seq: bool
         :raises TypeError: The projection type is unsupported.
-        :raises ValueError: Invalid step mode, padding, time constant, threshold or state shape.
+        :raises ValueError: Invalid step mode, padding, tau, voltage or state shape.
         """
         super().__init__(
             projection,
@@ -313,7 +311,7 @@ class DPETLIF(_ProjectedLIF):
         * **中文**
 
         将投影与软重置 LIF 配对，执行一步动态投影资格迹（DPET）学习。
-        非空浮点输入为 Linear 的 ``[N, ..., in_features]`` 或卷积的 ``[N, C, *spatial]``。
+        非空浮点输入形状为 ``[N, ..., in_features]`` 或 ``[N, C, *spatial]``。
         电流直接参与充电，不除以 ``tau``。输出脉冲与电流同形、同设备、同类型。
 
         训练时从本步放电前电压计算下一步的每样本衰减 ``phi_next``。
@@ -321,7 +319,7 @@ class DPETLIF(_ProjectedLIF):
         平均衰减更新，因此梯度可能随分批方式变化。输入梯度只经过当前步。
         迹始终断图，训练时直接使用有效权重，跳过投影前向钩子。
         评估只更新电压。独立序列间调用
-        :func:`~spikingjelly.activation_based.functional.reset_net` 将电压置零并清空迹和历史。
+        :func:`~spikingjelly.activation_based.functional.reset_net` 清零电压并清空迹和历史。
 
         :param projection: 单步 PyTorch 或 SpikingJelly Linear、Conv1d/2d/3d，
             或 WSLinear、WSConv2d。保留原参数。卷积限数值零填充。
@@ -335,10 +333,10 @@ class DPETLIF(_ProjectedLIF):
         :type surrogate_function: Optional[surrogate.Sigmoid]
         :param step_mode: 仅支持默认的单步模式 ``"s"``。
         :type step_mode: str
-        :param store_v_seq: 是否追加重置后电压到 ``v_seq``，默认 False。开启时每步复制历史。
+        :param store_v_seq: 记录重置后电压，默认 False。开启时每步复制 ``v_seq``。
         :type store_v_seq: bool
         :raises TypeError: 投影或替代函数类型不受支持。
-        :raises ValueError: 非脉冲模式，或步进模式、填充、时间常数、阈值、状态形状不符合要求。
+        :raises ValueError: 步进模式、填充、时间常数、阈值、状态形状或替代函数配置无效。
 
         ----
 
@@ -347,9 +345,10 @@ class DPETLIF(_ProjectedLIF):
         * **English**
 
         Pair a projection with a soft-reset LIF for one step of Dynamics-Projected
-        Eligibility Traces (DPET). Nonempty floating inputs have shape ``[N, ..., in_features]``
-        for Linear or ``[N, C, *spatial]`` for convolutions. Charging adds the current
-        without dividing it by ``tau``. Spikes match the current's shape, device and dtype.
+        Eligibility Traces (DPET). Nonempty floating inputs have shape
+        ``[N, ..., in_features]`` for Linear or ``[N, C, *spatial]`` for convolutions.
+        Charging adds the current without dividing by ``tau``. Spikes match the
+        current's shape, device and dtype.
 
         Training computes the next per-sample decay ``phi_next`` from the voltage
         before firing. The weight gradient uses the input trace ``trace``. A bias, if
@@ -368,8 +367,8 @@ class DPETLIF(_ProjectedLIF):
         :type tau: float
         :param v_threshold: Finite positive firing threshold. Default 1.
         :type v_threshold: float
-        :param surrogate_function: Spiking Sigmoid with the same finite positive slope for gradients
-            and decay. ``None`` (default) creates a fresh instance with slope 4.
+        :param surrogate_function: Spiking Sigmoid. Gradients and decay use the same
+            finite positive slope. ``None`` (default) creates a fresh instance with slope 4.
         :type surrogate_function: Optional[surrogate.Sigmoid]
         :param step_mode: Only single-step ``"s"`` (default) is supported.
         :type step_mode: str
@@ -377,7 +376,7 @@ class DPETLIF(_ProjectedLIF):
             Enabling this copies the history every step.
         :type store_v_seq: bool
         :raises TypeError: Unsupported projection or surrogate type.
-        :raises ValueError: Non-spiking mode or invalid step mode, padding,
+        :raises ValueError: Invalid surrogate settings, step mode, padding,
             time constant, threshold or state shape.
         """
         super().__init__(
@@ -407,35 +406,31 @@ class DPETLIF(_ProjectedLIF):
                 f"Sigmoid alpha must be finite and positive, got {sg.alpha}"
             )
 
+    @torch.no_grad()
+    def _update_traces(self, x, trace, phi, bias_trace):
+        biased = self.projection.bias is not None
+        if trace is None:
+            if phi is not None or bias_trace is not None:
+                raise ValueError(
+                    "DPET traces and phi_next must be initialized together"
+                )
+            if biased:
+                dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+                bias_trace = x.new_ones((), dtype=dtype)
+            return x.clone(), bias_trace
+
+        if not isinstance(phi, torch.Tensor) or phi.shape != (x.size(0),):
+            raise ValueError(f"phi_next must have shape {(x.size(0),)}")
+        if biased:
+            if not isinstance(bias_trace, torch.Tensor) or bias_trace.ndim != 0:
+                raise ValueError("bias_trace must be a scalar tensor")
+            bias_trace = 1.0 + phi.mean() * bias_trace
+        decay = phi.to(x).view(-1, *([1] * (x.ndim - 1)))
+        return torch.addcmul(x, trace.to(x), decay), bias_trace
+
     def _training_step(self, x, v, trace, phi, bias_trace=None):
         self._check_surrogate()
-        biased = self.projection.bias is not None
-        if (trace is None) != (phi is None) or (
-            biased and (trace is None) != (bias_trace is None)
-        ):
-            raise ValueError("DPET traces and phi_next must be initialized together")
-        with torch.no_grad():
-            if trace is None:
-                trace = x.clone()
-                if biased:
-                    bias_trace = x.new_ones(
-                        (),
-                        dtype=torch.float64
-                        if x.dtype == torch.float64
-                        else torch.float32,
-                    )
-            else:
-                if phi.shape != (x.shape[0],):
-                    raise ValueError(
-                        f"Expected phi_next of shape {(x.shape[0],)}, got {tuple(phi.shape)}"
-                    )
-                decay = phi.to(x).view(-1, *([1] * (x.ndim - 1)))
-                trace = torch.addcmul(x, trace.to(x), decay)
-                if biased:
-                    if bias_trace.ndim != 0:
-                        raise ValueError("bias_trace must be a scalar")
-                    bias_trace = 1.0 + phi.mean() * bias_trace
-
+        trace, bias_trace = self._update_traces(x, trace, phi, bias_trace)
         current = self._project(x, trace, bias_trace)
         spike, v, h = _lif_step_with_charge(
             current,
@@ -446,15 +441,15 @@ class DPETLIF(_ProjectedLIF):
         )
         with torch.no_grad():
             # Reduce over output neurons and positions, never over samples.
-            if h.dtype in (torch.float16, torch.bfloat16):
-                h = h.float()
             over = h - self.v_threshold
+            if over.dtype in (torch.float16, torch.bfloat16):
+                over = over.float()
             sg = self.surrogate_function.backward(
                 1.0, over, self.surrogate_function.alpha
             )
             mean_sg = sg.flatten(1).mean(1)
             phi_next = (1.0 - 1.0 / self.tau) * (1.0 - self.v_threshold * mean_sg)
         states = (v, trace, phi_next)
-        if biased:
+        if bias_trace is not None:
             states += (bias_trace,)
         return (spike,), states

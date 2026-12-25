@@ -4,6 +4,7 @@
 """
 
 import argparse
+from typing import Iterator
 
 import torch
 import torch.nn as nn
@@ -31,6 +32,13 @@ def _loader(root: str, train: bool) -> DataLoader:
     return DataLoader(TensorDataset(rows, data.targets), batch_size=256, shuffle=train)
 
 
+def _batches(
+    loader: DataLoader, device: str
+) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+    for pixels, labels in loader:
+        yield (pixels.to(device) / 255 - 0.1307) / 0.3081, labels.to(device)
+
+
 def _main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", required=True)
@@ -40,6 +48,8 @@ def _main() -> None:
     )
     parser.add_argument("--epochs", type=int, default=3)
     args = parser.parse_args()
+    if args.epochs < 1:
+        parser.error("--epochs must be positive")
 
     torch.manual_seed(830)
     net = _model(args.rule).to(args.device)
@@ -51,10 +61,9 @@ def _main() -> None:
         if epoch:
             net.train()
             total = 0.0
-            for x, label in train:
+            for x, label in _batches(train, args.device):
                 functional.reset_net(net)
-                x = (x.to(args.device) / 255 - 0.1307) / 0.3081
-                targets = label.to(args.device)[:, None].expand(-1, x.size(1))
+                targets = label[:, None].expand(-1, x.size(1))
                 loss, _ = ottt_online_training(
                     net,
                     optimizer,
@@ -69,11 +78,10 @@ def _main() -> None:
         net.eval()
         correct = 0
         with torch.no_grad():
-            for x, label in test:
+            for x, label in _batches(test, args.device):
                 functional.reset_net(net)
-                x = (x.to(args.device) / 255 - 0.1307) / 0.3081
                 logits = sum(net(step) for step in x.unbind(1))
-                correct += (logits.argmax(1) == label.to(args.device)).sum()
+                correct += (logits.argmax(1) == label).sum()
         accuracy = correct.item() / len(test.dataset)
         print(f"{args.rule} epoch {epoch} test accuracy {accuracy:.2%}")
 

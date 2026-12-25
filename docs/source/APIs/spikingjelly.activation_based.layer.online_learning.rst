@@ -89,6 +89,14 @@ without backward. Reset before evaluation to avoid carrying training voltages
 into new samples. The input trace has a fixed size as the sequence grows.
 The returned ``logits`` and optional voltage history grow with sequence length.
 
+单步评估和 SLTT 一样使用硬阈值。CUDA 上默认训练内核按 FP32 充电后判阈，
+评估的 Torch 参考路径使用当前数据类型。半精度下，阈值附近的脉冲可能随模式改变。
+
+Single-step evaluation uses a hard threshold as in SLTT. On CUDA, the default
+training kernel charges in FP32 before thresholding. The Torch evaluation path
+uses the current dtype. With half precision, spikes near threshold can differ
+between training and evaluation.
+
 在 MNIST 上逐步读取四段图像。可将 ``dpet`` 换成 ``sltt`` 或 ``ottt``。
 示例按需下载数据，先评估初始模型，再逐轮报告训练损失和测试准确率。
 
@@ -99,6 +107,13 @@ model, then reports training loss and test accuracy after each epoch.
 .. code-block:: bash
 
     python -m spikingjelly.activation_based.examples.online_learning --data-dir ./data --rule dpet
+
+参考文献 | References
+---------------------
+
+* `Spatial Learning Through Time <https://arxiv.org/abs/2302.14311>`_
+* `Online Training Through Time for Spiking Neural Networks <https://openreview.net/forum?id=Siv3nHYHheI>`_
+* *Dynamics-Projected Eligibility Traces for Online Training of Spiking Neural Networks*
 
 API
 ---
