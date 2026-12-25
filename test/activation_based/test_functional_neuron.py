@@ -1106,6 +1106,12 @@ def test_activation_aware_if_step_matches_module():
     _assert_close(v_next, module.v)
 
 
+@pytest.mark.parametrize("k", [0, -1])
+def test_sliding_psn_rejects_nonpositive_order(k):
+    with pytest.raises(ValueError, match="k must be positive"):
+        neuron.SlidingPSN(k=k)
+
+
 def test_sliding_psn_step_matches_module():
     x_seq = torch.randn(5, 2, 3)
     module = neuron.SlidingPSN(k=3, surrogate_function=_surrogate())
@@ -1166,7 +1172,8 @@ def test_sliding_psn_multi_step_resumes_from_queue(k, split_size):
         x = x_seq.clone().requires_grad_()
         y = forward(module, x)
         (y * torch.arange(y.numel()).view_as(y)).sum().backward()
-        return y, x.grad, module.weight.grad, torch.stack(list(module.queue))
+        queue = torch.stack(list(module.queue))
+        return y, x.grad, module.weight.grad, module.bias.grad, queue
 
     def step_by_step(module, x):
         return torch.stack([module(x_t) for x_t in x])

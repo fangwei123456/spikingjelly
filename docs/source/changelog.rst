@@ -150,7 +150,7 @@ spikingjelly.activation_based.neuron
 - Multi-step CUDA ``FlexSN`` calls use Torch/HOP for input dtypes unsupported by the Triton runtime, including ``torch.float64``.
 - ``GatedLIFNode`` draws its initial gates from Torch's generator, so ``torch.manual_seed`` makes them reproducible; seeded values differ from earlier releases.
 - ``SimpleLIFNode`` accepts ``v_reset=None`` (soft reset) like ``LIFNode`` instead of raising ``TypeError``.
-- ``SlidingPSN`` in multi-step mode reads and updates its ``queue``, so consecutive calls such as ``chunk_multi_step_forward`` match one call on the whole sequence. Call ``reset()`` between independent sequences.
+- ``SlidingPSN`` requires ``k > 0`` and now preserves input history across multi-step calls, so chunked execution matches a full sequence. Call ``reset()`` between independent sequences.
 - ``DSRIFNode``, ``DSRLIFNode`` and ``PSN`` print their settings without stray commas; the DSR nodes also show ``step_mode``.
 
 spikingjelly.activation_based.rnn
