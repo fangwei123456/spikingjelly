@@ -328,7 +328,7 @@ class CubaLIFNode(neuron.BaseNode):
         :param v_reset: 重置电压，默认为0
         :type v_reset: float, None
         :param scale: 量化参数，控制神经元的量化精度（参考了lava-dl的cuba.Neuron）。默认为 ``1<<6`` 。
-            等效于``w_scale=int(scale)``, ``s_scale=int(scale * (1<<6))``, ``p_scale=1<<12``。
+            等效于 ``w_scale=int(scale)``, ``s_scale=int(scale * (1<<6))``, ``p_scale=1<<12``。
         :type scale: float
         :param requires_grad: 指明 ``current_decay`` 和 ``voltage_decay`` 两个神经元参数是否可学习（是否需要梯度），默认为 ``False`` 。
         :type requires_grad: bool

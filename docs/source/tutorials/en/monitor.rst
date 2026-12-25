@@ -268,9 +268,15 @@ One run may produce:
 
             [[0.4966, 0.6030]]])]
 
-Record the output gradients :math:`\frac{\partial L}{\partial Y}`
+.. _record-the-output-gradients-frac-partial-l-partial-y:
+
+Record the output gradients
 --------------------------------------------------------------------------------------
-We can use :class:`spikingjelly.activation_based.monitor.GradOutputMonitor` to record the output gradients :math:`\frac{\partial L}{\partial S}` of each module:
+
+:class:`spikingjelly.activation_based.monitor.GradOutputMonitor` records the gradient
+:math:`\frac{\partial L}{\partial Y}` of the loss :math:`L` with respect to a module's
+output :math:`Y`. For a spiking neuron, the output is the spike :math:`S`, so the
+monitor records :math:`\frac{\partial L}{\partial S}`.
 
 .. code-block:: python
 
@@ -301,9 +307,14 @@ One run may produce:
 
 Note that the output gradients of the last layer's output spikes are all ``1`` because we use ``.sum().backward()``.
 
-Record the input gradients :math:`\frac{\partial L}{\partial X}`
+.. _record-the-input-gradients-frac-partial-l-partial-x:
+
+Record the input gradients
 --------------------------------------------------------------------------------------
-We can use :class:`spikingjelly.activation_based.monitor.GradInputMonitor` to record the input gradients :math:`\frac{\partial L}{\partial X}` of each module.
+
+:class:`spikingjelly.activation_based.monitor.GradInputMonitor` records the gradient
+:math:`\frac{\partial L}{\partial X}` of the loss :math:`L` with respect to a module's
+input :math:`X`.
 
 Build a deeper SNN, change the surrogate function's ``alpha``, and compare the input-gradient magnitudes:
 

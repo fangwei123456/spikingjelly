@@ -1,12 +1,18 @@
-**Language:**
-:ref:`中文 <index>` | :ref:`English <index_en>`
+SpikingJelly 文档 | Documentation
+************************************
 
+.. only:: html
+
+   :ref:`中文 <index>` | :ref:`English <index_en>` | :ref:`参考资料 / Reference <reference>`
+
+.. _spikingjelly:
 .. _index:
 
-欢迎来到惊蜇(SpikingJelly)的文档
+中文文档
 ###################################
 
-`SpikingJelly <https://github.com/fangwei123456/spikingjelly>`_ 是一个基于 `PyTorch <https://pytorch.org/>`_ ，使用脉冲神经网络(Spiking Neural Network, SNN)进行深度学习的框架。
+惊蜇（`SpikingJelly <https://github.com/fangwei123456/spikingjelly>`__）是一个基于
+`PyTorch <https://pytorch.org/>`_ 的脉冲神经网络（SNN）深度学习框架。
 
 版本说明
 ----------------
@@ -128,21 +134,25 @@ SpikingJelly主要由以下开发者开发维护：
 * `神经形态计算软件框架LAVA相关博客 <https://www.cnblogs.com/lucifer1997/p/16286303.html>`_
 * `btorch <https://github.com/Criticality-Cognitive-Computation-Lab/btorch>`_
 
+.. _welcome-to-spikingjelly-s-documentation:
 .. _index_en:
 
-Welcome to SpikingJelly's documentation
+English documentation
 ############################################
 
-`SpikingJelly <https://github.com/fangwei123456/spikingjelly>`_ is a deep learning framework for Spiking Neural Network (SNN) based on `PyTorch <https://pytorch.org/>`_.
+`SpikingJelly <https://github.com/fangwei123456/spikingjelly>`__ is a deep learning
+framework for spiking neural networks (SNNs) built on `PyTorch <https://pytorch.org/>`_.
 
-Notification
+.. _notification:
+
+Version notes
 ----------------
-From the version ``0.0.0.0.14``, modules including ``clock_driven`` and ``event_driven`` are renamed. \
-Please refer to the tutorial :doc:`./tutorials/en/migrate_from_legacy`.
+Version ``0.0.0.0.14`` renamed several modules, including ``clock_driven`` and
+``event_driven``. See :doc:`./tutorials/en/migrate_from_legacy`.
 
 See :doc:`./changelog` for the V2 release changelog.
 
-Docs for different versions (`latest` is the developing version):
+Documentation by version (``latest`` tracks development builds):
 
 - `zero <https://spikingjelly.readthedocs.io/zh_CN/zero/>`__
 
@@ -256,8 +266,13 @@ Related projects
 -------------------------
 * `btorch <https://github.com/Criticality-Cognitive-Computation-Lab/btorch>`_
 
+.. _reference:
+
+参考资料 | Reference
+###################################
+
 .. toctree::
-   :hidden:
+   :maxdepth: 1
 
    /APIs/spikingjelly
    changelog

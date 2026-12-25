@@ -16,9 +16,11 @@ live in ``learning.online_learning``; their neurons and layers remain in
 ``learning.online_learning``，对应神经元和层仍位于 ``neuron.online_learning``、
 ``layer.online_learning``。两类方法分别管理自己的更新流程。
 
-Migration / 迁移： replace ``functional.ottt_online_training(...)`` and
-``functional.fptt_online_training(...)`` with calls from
-``from spikingjelly.activation_based.learning import online_learning``.
+**Migration / 迁移**
+
+Import ``online_learning`` with ``from spikingjelly.activation_based.learning import online_learning``.
+Call ``online_learning.ottt_online_training(...)`` and
+``online_learning.fptt_online_training(...)`` in place of the former ``functional`` calls.
 Move direct imports from ``functional.online_learning`` to
 ``learning.online_learning``. The old module and functional exports are removed;
 there are no forwarding modules. ``fptt_online_training_init_w_ra`` moves likewise.

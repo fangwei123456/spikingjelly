@@ -19,6 +19,8 @@ select a builder, build, then hand the result to torchvision's `DatasetFolder`.
 - New datasets subclass `NeuromorphicDatasetFolder` and supply download, extraction and
   raw-format steps. `SpeechCommands` and `I2EDataset` are plain `Dataset` instances
   outside this pipeline.
+- `rars` is a required dependency. `ESImageNet` imports it only when extracting
+  the multipart RAR archive.
 - `I2EDataset` reads pre-converted I2E events from the Hugging Face Hub into the
   Hugging Face cache, not `root/`. It imports `datasets` inside its constructor, so
   importing the package stays fast.

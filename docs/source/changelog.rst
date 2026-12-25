@@ -15,6 +15,11 @@ Unreleased
 Changes
 ~~~~~~~
 
+Installation
+^^^^^^^^^^^^
+
+- Removed the root ``requirements.txt``. Run ``uv pip install -e .`` from the repository root to install the dependencies declared in ``pyproject.toml``.
+
 spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -31,10 +36,19 @@ spikingjelly.activation_based.ann2snn
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^
 
+- SpikingJelly now installs ``rars`` by default so ``ESImageNet`` can extract multipart archives without a system unpacker.
 - Added ``I2EDataset`` for loading and decoding Hugging Face I2E datasets.
 - Hugging Face ``datasets`` (``>=5,<6``) is now a required dependency.
 - ``ESImageNet`` rejects ``split_by="time"`` with eight or more frames, even for cached data. Use ``custom_integrate_function`` to preserve the eight original steps.
 - For multiple frames, ``cal_fixed_frames_number_segment_index`` emits a ``RuntimeWarning`` when the time interval rounds down to zero and all events go to the last frame.
+
+spikingjelly.activation_based.examples
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- The ``rl`` extra installs Gymnasium and the dependencies for CartPole, Atari, MuJoCo and Box2D examples. Use MuJoCo v5 environment IDs for SAN training and evaluation.
+- Reinforcement learning examples bootstrap from the final observation on timeouts and stop bootstrapping on termination.
+- The ``speech`` extra installs audio decoders for the Google Speech Commands example, which now computes its confusion matrix with NumPy.
+- DSQN shares frames between replay entries. Use ``np.asarray(obs)`` to convert the environment's four-frame tuple to a ``(4, 84, 84)`` array.
 
 spikingjelly.activation_based.encoding
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -150,6 +164,14 @@ spikingjelly.activation_based.layer
 spikingjelly.activation_based.examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- A2C and spiking A2C now weight each action by its own advantage in the policy loss.
+- Importing CartPole examples preserves the caller's random seeds and cuDNN settings.
+- ``SubprocVecEnv`` rejects mismatched action counts before any worker advances, preventing hangs.
+- ILC-SAN and Noisy-SAN save a best checkpoint even for short or negative-reward runs, and support CPU evaluation with ``--start_model_idx``.
+- ILC-SAN and Noisy-SAN save actor weights and normalization statistics together in each ``.pt`` checkpoint. For direct loading, read ``state_dict``, ``mean`` and ``var`` from the file.
+- ILC-SAN training honors ``--device_id``, and Noisy-SAN resets its reward-based noise penalty for each model.
+- DSQN computes the mean maximum Q value over exactly ``EVAL_LEN`` steps, even when the last episode ends later.
+- DSQN stops at ``--frame_num`` even mid-episode and replaces checkpoints only after a successful write.
 - ``common.train_classify.Trainer`` stores ``args`` as a dict and reloads its dataset cache, so ``--resume`` and ``--cache-dataset`` work with PyTorch's ``weights_only`` default.
 - Resumed ``Trainer`` runs keep the best test accuracy and can extend ``--epochs``, following the learning-rate schedule of the new horizon instead of failing after the first epoch.
 - ``common.train_classify.Trainer`` rejects unknown ``--lr-scheduler`` and ``--lr-warmup-method`` names with a clear error instead of a later ``TypeError``.

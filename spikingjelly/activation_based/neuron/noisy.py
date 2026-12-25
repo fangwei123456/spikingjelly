@@ -108,7 +108,7 @@ def powerlaw_psd_gaussian(
     On generating power law noise.
     Astron. Astrophys. 300, 707-710 (1995).
 
-    :param exponent: the power spectrum exponent $\beta$.
+    :param exponent: The power spectrum exponent :math:`\beta`.
     :type exponent: float
 
     :param size: shape of the output samples. The last axis is taken as time,
@@ -131,13 +131,14 @@ def powerlaw_psd_gaussian(
 
     ----
 
-    **Examples:**
+    * **代码示例 | Example**
 
     .. code-block:: python
 
-        # generate 1/f noise == pink noise == flicker noise
-        >>> import colorednoise as cn
-        >>> y = cn.powerlaw_psd_gaussian(1, 5)
+        from spikingjelly.activation_based import neuron
+
+        pink_noise = neuron.powerlaw_psd_gaussian(1, 5, random_state=0)
+        assert pink_noise.shape == (5,)
     """
     # Make sure size is a list so we can iterate it and assign to it.
     if isinstance(size, (integer, int)):
