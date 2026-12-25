@@ -45,6 +45,8 @@ def _is_close_finite(value: float, expected: float) -> bool:
 
 def _validate_graph(graph: nir.NIRGraph, step_mode: str) -> bool:
     """Check NIRTorch's execution constraints and report delays to the parent graph."""
+    if len(graph.inputs) != 1:
+        raise NotImplementedError("NIR exchange requires a single input node.")
     delayed = set()
     for name, node in graph.nodes.items():
         if isinstance(node, nir.Delay):
@@ -187,10 +189,12 @@ class _NodeMapper:
         encoded_ms = steps * dt_ms
         if node.delay.dtype.kind == "f" and np.spacing(node.delay.flat[0]) < dt_ms:
             encoded_ms = node.delay.dtype.type(encoded_ms)
+        # External writers may round the step duration before multiplication.
+        tolerance = min(2 * np.spacing(encoded_ms), dt_ms * 1e-4)
         if (
             not np.isfinite(steps)
             or delay_ms < 0
-            or not np.isclose(delay_ms, encoded_ms, rtol=np.finfo(float).eps, atol=0)
+            or abs(delay_ms - encoded_ms) > tolerance
         ):
             raise ValueError(
                 "nir.Delay.delay must be a finite, non-negative integer multiple "
@@ -322,7 +326,7 @@ def import_from_nir(
     :raises ValueError: ``dt`` 非有限或非正、``step_mode`` 非法、展平维度越界，或延迟、神经元参数
         不均匀或不符合 SpikingJelly 离散化约束。
     :raises NotImplementedError: 使用分组卷积、多步循环图、反馈路径上的延迟，
-        或图没有唯一且只有一条入边的输出节点。
+        或图没有唯一输入、唯一输出，或输出节点入边数不为一。
 
     ----
 
@@ -377,8 +381,8 @@ def import_from_nir(
         invalid, flatten dimensions are out of range, or delays or neuron parameters
         are non-uniform or incompatible with SpikingJelly discretization.
     :raises NotImplementedError: For grouped convolution, multi-step recurrent
-        graphs, delays on feedback paths, or graphs without a single output node
-        with exactly one incoming edge.
+        graphs, delays on feedback paths, or graphs without a single input and
+        a single output with exactly one incoming edge.
     """
     if nir is None or nirtorch is None:
         raise ImportError(

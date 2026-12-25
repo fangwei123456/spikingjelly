@@ -59,7 +59,6 @@ def _sum_sources(node: fx.Node, sums: dict[fx.Node, set[fx.Node]]) -> set[fx.Nod
     inputs = node.all_input_nodes
     if (
         len(inputs) != 2
-        or any(source.op == "get_attr" for source in inputs)
         or node.kwargs.get("alpha", 1) != 1
         or node.kwargs.get("out") is not None
     ):
@@ -167,6 +166,12 @@ class _ModuleMapper:
     ) -> fx.GraphModule:
         with base._temporary_memories(net):
             gm = _trace_graph_module(net, tracer)
+            # NIRTorch drops secondary placeholders and tensor constants.
+            inputs = [n for n in gm.graph.nodes if n.op == "placeholder"]
+            if any(n.users for n in inputs[1:]):
+                raise NotImplementedError(
+                    "NIR exchange requires a single tensor input."
+                )
             # Voltage traces are monitoring data outside the registered memories.
             traces = [
                 (m, m.v_seq)
@@ -185,6 +190,10 @@ class _ModuleMapper:
         changed = False
         sums = {}
         for node in gm.graph.nodes:
+            if node.op == "get_attr" and node.users:
+                raise NotImplementedError(
+                    f"NIR cannot preserve tensor constant '{node.target}' as a graph input."
+                )
             if node.op == "output" and node.args[0] in sums:
                 raise NotImplementedError(
                     "NIRTorch cannot sum inputs directly at the graph output."
@@ -349,9 +358,9 @@ class _ModuleMapper:
             )
         pool = nir.SumPool2d if module.divisor_override == 1 else nir.AvgPool2d
         node = pool(
-            kernel_size=_pair(module.kernel_size),
-            stride=_pair(module.stride),
-            padding=_pair(module.padding),
+            kernel_size=np.asarray(_pair(module.kernel_size)),
+            stride=np.asarray(_pair(module.stride)),
+            padding=np.asarray(_pair(module.padding)),
         )
         # A leading pool has no preceding layer for NIRTorch to infer shapes from.
         node.input_type = {"input": np.asarray(input_shape[-3:])}
@@ -499,7 +508,7 @@ def export_to_nir(
         CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
         ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
     :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
-        展平批量维、产生多个输出或重复调用同一有状态层。
+        展平批量维、使用额外输入或常量张量分支、产生多个输出或重复调用同一有状态层。
 
     ----
 
@@ -567,7 +576,8 @@ def export_to_nir(
         mode or a matched ``BatchNorm`` does not track running statistics
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
         unsupported layers, pooling or addition, flattens the batch axis, produces
-        multiple outputs or calls the same stateful layer more than once.
+        multiple outputs, uses extra inputs or constant tensor branches, or calls
+        the same stateful layer more than once.
     """
     if nir is None or nirtorch is None:
         raise ImportError(

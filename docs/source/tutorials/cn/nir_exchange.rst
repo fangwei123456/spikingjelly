@@ -97,7 +97,7 @@ SpikingJelly 的 ``nir_exchange`` 包提供了两个转换接口：
 
             '_1': IF(r=array(...), v_threshold=array(...), v_reset=array(...), input_type={'input': array([16, 32, 32])}, output_type={'output': array([16, 32, 32])}, metadata={}),
 
-            '_2': AvgPool2d(kernel_size=(2, 2), stride=(2, 2), padding=(0, 0), metadata={}),
+            '_2': AvgPool2d(kernel_size=array([2, 2]), stride=array([2, 2]), padding=array([0, 0]), metadata={}),
 
             '_3': Flatten(input_type={'input': array([16, 16, 16])}, start_dim=0, end_dim=-1, output_type={'output': array([4096])}, metadata={}),
 
@@ -137,7 +137,8 @@ NIR 图由节点 ``nodes`` 和边 ``edges`` 组成。节点对应 SNN 模块，�
     不支持分组卷积。若 NIR 推导的 Conv2d 输出形状与 PyTorch 实际输出不符，导出会在写文件前停止。
     对于非方形卷积核，请在两端使用包含 `上游形状修复 <https://github.com/neuromorphs/NIR/pull/201>`_ 的版本并重新导出。
 
-    每个有状态层须使用独立实例。展平仅限特征维。每个图需要一个输出节点且该节点只有一条入边。
+    每个有状态层须使用独立实例。展平仅限特征维。每个图只允许一个输入和一个输出，输出节点只有一条入边。
+    导出时拒绝参与计算的额外参数和作为独立输入的常量张量。
     加法需要两个不同的、未缩放的张量来源，并由后续层对传入的边求和。
     导出会跳过 ``nn.Identity`` 以及处于评估模式的 ``nn.Dropout``、``nn.Dropout1d``、
     ``nn.Dropout2d`` 和 ``nn.Dropout3d``。

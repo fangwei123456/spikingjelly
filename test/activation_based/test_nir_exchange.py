@@ -429,10 +429,18 @@ def test_delay_round_trip(tmp_path: Path, step_mode: str):
     assert torch.count_nonzero(fresh) == 0
 
 
-@pytest.mark.parametrize("delay_ms, steps", [(0.0, 0), (10.1, 101)])
-def test_import_nir_delay(delay_ms: float, steps: int):
-    graph = nir.NIRGraph.from_list(nir.Delay(np.full((2, 2), delay_ms, np.float32)))
-    model = nir_exchange.import_from_nir(graph, dt=0.0001, step_mode="m")
+@pytest.mark.parametrize(
+    "dt, delay_ms, steps",
+    [
+        (1e-4, 0.0, 0),
+        (1e-4, np.float32(10.1), 101),
+        (1e-4, np.float32(9) * np.float32(0.1), 9),
+        (1 / 7000, 55 * 1000 / 7000, 55),
+    ],
+)
+def test_import_nir_delay(dt: float, delay_ms: float, steps: int):
+    graph = nir.NIRGraph.from_list(nir.Delay(np.full((2, 2), delay_ms)))
+    model = nir_exchange.import_from_nir(graph, dt=dt, step_mode="m")
     x = torch.zeros(steps + 2, 1, 2, 2)
     x[0] = 1
     y, _ = model(x)
@@ -441,7 +449,15 @@ def test_import_nir_delay(delay_ms: float, steps: int):
 
 @pytest.mark.parametrize(
     "values",
-    [[0.1, 0.2], [-0.1], [0.15], [np.float16(256.25)], [np.nan], [np.inf]],
+    [
+        [0.1, 0.2],
+        [-0.1],
+        [0.15],
+        [np.float16(256.25)],
+        [np.float16(100.0625)],
+        [np.nan],
+        [np.inf],
+    ],
 )
 def test_rejects_unrepresentable_delay(values):
     graph = nir.NIRGraph.from_list(nir.Delay(np.array(values)))
@@ -583,12 +599,14 @@ def test_rejects_shared_stateful_layer(shared: nn.Module):
         nir_exchange.export_to_nir(nn.Sequential(shared, shared), torch.ones(1, 2))
 
 
-def test_delay_cannot_be_on_a_feedback_path():
+@pytest.mark.parametrize("nested", [False, True])
+def test_delay_cannot_be_on_a_feedback_path(nested: bool):
+    delay = nir.Delay(np.ones(1))
     graph = nir.NIRGraph(
         nodes={
             "input": nir.Input(np.array([1])),
             "linear": nir.Linear(np.ones((1, 1))),
-            "delay": nir.Delay(np.ones(1)),
+            "delay": nir.NIRGraph.from_list(delay) if nested else delay,
             "output": nir.Output(np.array([1])),
         },
         edges=[
@@ -646,6 +664,33 @@ def test_rejects_external_graph_with_multiple_outputs():
     )
     with pytest.raises(NotImplementedError, match="output"):
         nir_exchange.import_from_nir(graph)
+
+
+def test_rejects_external_graph_with_multiple_inputs():
+    graph = nir.NIRGraph.from_list(nir.Linear(np.eye(2)))
+    graph.nodes["extra"] = nir.Input(np.array([2]))
+    graph.edges.append(("extra", "linear"))
+    with pytest.raises(NotImplementedError, match="single input"):
+        nir_exchange.import_from_nir(graph)
+
+
+@pytest.mark.parametrize("buffered", [False, True])
+def test_export_never_drops_an_offset_branch(tmp_path: Path, buffered: bool):
+    class Offset(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("bias", torch.ones(1, 2))
+            self.branch = layer.Delay(0)
+            self.output_layer = layer.Delay(0)
+
+        def forward(self, x, offset=1.0):
+            extra = self.branch(self.bias) if buffered else offset
+            return self.output_layer(x + extra)
+
+    path = tmp_path / "offset.nir"
+    with pytest.raises(NotImplementedError, match="input"):
+        nir_exchange.export_to_nir(Offset(), torch.zeros(1, 2), path)
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("kernel", [(3, 3), (3, 1), (1, 3), (2, 5)])
@@ -795,7 +840,7 @@ def test_export_isolates_queue_history_and_releases_shape_constants():
     queue = net.queue
     queue.append(history)
 
-    with pytest.raises(NotImplementedError, match="addition"):
+    with pytest.raises(NotImplementedError, match="tensor constant"):
         nir_exchange.export_to_nir(net, torch.zeros(1, 2))
 
     assert all(value is not traced_history[0] for value in vars(net).values())
@@ -1315,11 +1360,8 @@ def test_rejects_recurrent_multistep():
         v_threshold=np.ones(2),
         v_reset=np.zeros(2),
     )
-    recurrent = nir.NIRGraph(
-        nodes={"if": node},
-        edges=[("if", "if")],
-        type_check=False,
-    )
+    recurrent = nir.NIRGraph.from_list(node)
+    recurrent.edges.append(("if", "if"))
     with pytest.raises(NotImplementedError, match="step_mode='s'"):
         nir_exchange.import_from_nir(recurrent, step_mode="m")
 

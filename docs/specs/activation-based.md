@@ -138,8 +138,8 @@ optimization through model builders.
   factors use the example feature shape. Shape inference restores neuron voltage
   traces. The source, NIR graph and imported module own independent weights.
   Repeated calls to one stateful layer cannot be split into independent nodes.
-  Each graph has one output node with one incoming edge. NIRTorch already delays
-  feedback, so explicit delays can appear only outside cycles.
+  Each graph has one input and one output with a single incoming edge.
+  NIRTorch already delays feedback, so explicit delays can appear only outside cycles.
 - **`lava_exchange`** exports to Lava-DL slayer blocks.
 - **`lynxi_exchange`** builds through Lyngor and runs through lynpy.
 

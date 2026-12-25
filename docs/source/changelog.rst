@@ -129,7 +129,7 @@ spikingjelly.activation_based.nir_exchange
 - In-memory NIR exchange keeps model and graph weights independent.
 - NIR import preserves input decay near one-step LIF time constants and accepts rounded one-step CubaLIF time constants.
 - NIR export rejects incorrect Conv2d output shapes, shared stateful layers, flattening across the batch and additions that would change results.
-- NIR exchange rejects ambiguous outputs, and import rejects explicit delays on feedback paths to avoid an extra time step.
+- NIR exchange rejects ambiguous inputs and outputs, and import rejects explicit delays on feedback paths to avoid an extra time step.
 
 spikingjelly.activation_based.profiler
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

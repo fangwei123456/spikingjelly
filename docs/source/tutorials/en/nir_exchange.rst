@@ -97,7 +97,7 @@ After execution, a file named ``example.nir`` will appear in the current directo
 
             '_1': IF(r=array(...), v_threshold=array(...), v_reset=array(...), input_type={'input': array([16, 32, 32])}, output_type={'output': array([16, 32, 32])}, metadata={}),
 
-            '_2': AvgPool2d(kernel_size=(2, 2), stride=(2, 2), padding=(0, 0), metadata={}),
+            '_2': AvgPool2d(kernel_size=array([2, 2]), stride=array([2, 2]), padding=array([0, 0]), metadata={}),
 
             '_3': Flatten(input_type={'input': array([16, 16, 16])}, start_dim=0, end_dim=-1, output_type={'output': array([4096])}, metadata={}),
 
@@ -139,7 +139,9 @@ An NIR graph contains nodes (``nodes``) and edges (``edges``). Nodes correspond 
     `the upstream shape fix <https://github.com/neuromorphs/NIR/pull/201>`_ on both ends and re-export the model.
 
     Use a separate instance for each stateful layer. Flatten only feature axes.
-    Each graph must have one output node with one incoming edge. An addition needs two distinct, unscaled
+    Each graph must have a single input and a single output with one incoming edge.
+    Export rejects additional arguments used in computation and constant tensors used as graph inputs.
+    An addition needs two distinct, unscaled
     tensor sources and a downstream layer to sum the incoming edges. Export skips
     ``nn.Identity`` and evaluation-mode ``nn.Dropout``, ``nn.Dropout1d``, ``nn.Dropout2d`` and ``nn.Dropout3d``.
 
