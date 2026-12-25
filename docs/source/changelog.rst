@@ -175,6 +175,7 @@ spikingjelly.datasets
 - NAV Gesture keeps every accepted event instead of dropping one trailing event per out-of-order timestamp. Check that ``navgesture-walk.zip`` or ``navgesture-sit.zip``, which SpikingJelly cannot download, is in ``download/``, then delete ``events_np/`` and frame directories to rebuild them.
 - ``create_sub_dataset(use_soft_link=True)`` copies files when Windows denies the symlink privilege, like the dataset builders, and its debug summary counts copies separately from links.
 - **Breaking change:** SHD and SSC frame datasets now use HDF5 labels. Reuse existing frame caches and `remap old frame checkpoint outputs <https://spikingjelly.readthedocs.io/zh_CN/latest/APIs/spikingjelly.datasets.shd.html#shd-frame-labels>`__ before evaluation.
+- ``play_frame`` and ``save_as_pic`` clip pixel values to ``[0, 1]``, so large event counts no longer wrap around to dark pixels.
 
 spikingjelly.activation_based.model
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -69,6 +69,7 @@ def save_as_pic(
 
     将事件帧 ``x`` 保存为一组图片。函数会将 ``x[:, 0]`` 写入绿色通道、``x[:, 1]`` 写入蓝色通道，
     并按 ``{pic_first_name}_{t}.png`` 的格式逐帧保存。
+    保存前像素值被裁剪到 ``[0, 1]``，因此大于 1 的事件计数按最大亮度显示。
 
     :param x: 形状为 ``[T, 2, H, W]`` 的帧序列
     :type x: Union[torch.Tensor, np.ndarray]
@@ -88,7 +89,8 @@ def save_as_pic(
 
     Save event frames in ``x`` as images. The function writes ``x[:, 0]`` to the
     green channel, ``x[:, 1]`` to the blue channel, and stores each frame as
-    ``{pic_first_name}_{t}.png``.
+    ``{pic_first_name}_{t}.png``. Pixel values are clipped to ``[0, 1]`` before
+    saving, so event counts above 1 are shown at full intensity.
 
     :param x: frames with ``shape=[T, 2, H, W]``
     :type x: Union[torch.Tensor, np.ndarray]
@@ -116,6 +118,7 @@ def save_as_pic(
     img_tensor = torch.zeros([x.shape[0], 3, x.shape[2], x.shape[3]])
     img_tensor[:, 1] = x[:, 0]
     img_tensor[:, 2] = x[:, 1]
+    img_tensor.clamp_(0, 1)
 
     for t in range(img_tensor.shape[0]):
         plt.imshow(to_img(img_tensor[t]))
@@ -135,6 +138,9 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
 
     * **中文**
 
+    播放事件帧或将其保存为 gif。显示前像素值被裁剪到 ``[0, 1]``，
+    因此大于 1 的事件计数按最大亮度显示。
+
     :param x: 形状为 ``shape=[T, 2, H, W]`` 的帧
     :type x: Union[torch.Tensor, np.ndarray]
 
@@ -147,6 +153,9 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
     .. _play_frame-en:
 
     * **English**
+
+    Play event frames or save them as a gif. Pixel values are clipped to
+    ``[0, 1]``, so event counts above 1 are shown at full intensity.
 
     :param x: frames with ``shape=[T, 2, H, W]``
     :type x: Union[torch.Tensor, np.ndarray]
@@ -162,6 +171,7 @@ def play_frame(x: Union[torch.Tensor, np.ndarray], save_gif_to: str = None) -> N
     img_tensor = torch.zeros([x.shape[0], 3, x.shape[2], x.shape[3]])
     img_tensor[:, 1] = x[:, 0]
     img_tensor[:, 2] = x[:, 1]
+    img_tensor.clamp_(0, 1)
     if save_gif_to is None:
         while True:
             for t in range(img_tensor.shape[0]):

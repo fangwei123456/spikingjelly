@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from PIL import Image
 
 from spikingjelly.datasets import transform, utils
 from spikingjelly.logger import logger
@@ -271,3 +272,19 @@ def test_random_temporal_delete_module_uses_configured_time_layout(monkeypatch):
     )
 
     assert torch.equal(actual, torch.tensor([[2, 3], [6, 7]]))
+
+
+def test_play_frame_and_save_as_pic_saturate_large_event_counts(tmp_path, monkeypatch):
+    frames = np.zeros((1, 2, 1, 4), dtype=np.float32)
+    frames[0, 0, 0] = [0, 1, 200, 256]
+    expected = [0, 255, 255, 255]
+
+    utils.play_frame(frames, save_gif_to=str(tmp_path / "frames.gif"))
+    with Image.open(tmp_path / "frames.gif") as gif:
+        assert np.asarray(gif.convert("RGB"))[0, :, 1].tolist() == expected
+
+    images = []
+    monkeypatch.setattr(utils.plt, "imshow", images.append)
+    monkeypatch.setattr(utils.plt, "savefig", lambda *args, **kwargs: None)
+    utils.save_as_pic(frames, str(tmp_path))
+    assert np.asarray(images[0])[0, :, 1].tolist() == expected
