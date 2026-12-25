@@ -187,6 +187,7 @@ spikingjelly.activation_based.functional
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``kernel_dot_product(kernel="gaussian")`` accepts ``x`` and ``y`` with different numbers of rows, like the other kernels.
+- With explicit neuron precision, ``if_multi_step`` and PLIF inference no longer allocate the full voltage sequence when ``store_v_seq=False``, like ``lif_multi_step``.
 - ``kernel_dot_product(kernel="gaussian")`` computes float32 distances in float64 on CPU and CUDA, which reduces cancellation for large, close inputs.
 
 spikingjelly.activation_based.lava_exchange

@@ -625,6 +625,7 @@ def multistep_if_mp_inference(
     forward_compute_dtype_id: int,
     spike_dtype_id: int,
     save_intermediates: bool,
+    store_v_seq: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     _check_mp_cuda_inputs(x_seq, v_init, "IF")
     storage_dtype = triton_neuron_dtype_id_to_torch_dtype(storage_dtype_id)
@@ -635,7 +636,9 @@ def multistep_if_mp_inference(
     x_storage = x_seq.detach().to(dtype=storage_dtype)
     v_storage = v_init.detach().to(dtype=storage_dtype)
     s_seq = _empty_like(x_seq, dtype=spike_dtype)
-    v_seq = _empty_like(x_seq, dtype=storage_dtype)
+    v_seq = _empty_like(
+        x_seq if store_v_seq else v_init, dtype=storage_dtype, sequence=store_v_seq
+    )
     if save_intermediates:
         h_seq = _empty_like(x_seq, dtype=storage_dtype)
         h_buffer = h_seq
@@ -654,7 +657,7 @@ def multistep_if_mp_inference(
         soft_reset=soft_reset,
         compute_dtype=compute_tl_dtype,
         save_intermediates=save_intermediates,
-        store_v_seq=True,
+        store_v_seq=store_v_seq,
         use_torch_wrap=True,
     )
     return s_seq, v_seq, h_seq
@@ -671,13 +674,16 @@ def _multistep_if_mp_inference_fake(
     forward_compute_dtype_id: int,
     spike_dtype_id: int,
     save_intermediates: bool,
+    store_v_seq: bool,
 ):
-    del v_init, v_threshold, v_reset, soft_reset, forward_compute_dtype_id
+    del v_threshold, v_reset, soft_reset, forward_compute_dtype_id
     storage_dtype = triton_neuron_dtype_id_to_torch_dtype(storage_dtype_id)
     spike_dtype = triton_neuron_dtype_id_to_torch_dtype(spike_dtype_id)
     return (
         _empty_like(x_seq, dtype=spike_dtype),
-        _empty_like(x_seq, dtype=storage_dtype),
+        _empty_like(
+            x_seq if store_v_seq else v_init, dtype=storage_dtype, sequence=store_v_seq
+        ),
         _empty_like(x_seq, dtype=storage_dtype)
         if save_intermediates
         else torch.empty((0,), dtype=storage_dtype, device=x_seq.device),
@@ -698,6 +704,7 @@ def multistep_if_mp_forward(
     forward_compute_dtype_id: int,
     backward_compute_dtype_id: int,
     spike_dtype_id: int,
+    store_v_seq: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     del detach_reset, backward_compute_dtype_id
     _check_mp_cuda_inputs(x_seq, v_init, "IF")
@@ -709,7 +716,9 @@ def multistep_if_mp_forward(
     x_storage = x_seq.to(dtype=storage_dtype)
     v_storage = v_init.to(dtype=storage_dtype)
     s_seq = _empty_like(x_seq, dtype=spike_dtype)
-    v_seq = _empty_like(x_seq, dtype=storage_dtype)
+    v_seq = _empty_like(
+        x_seq if store_v_seq else v_init, dtype=storage_dtype, sequence=store_v_seq
+    )
     h_seq = _empty_like(x_seq, dtype=storage_dtype)
 
     _launch_if_forward_kernel(
@@ -723,7 +732,7 @@ def multistep_if_mp_forward(
         soft_reset=soft_reset,
         compute_dtype=compute_tl_dtype,
         save_intermediates=True,
-        store_v_seq=True,
+        store_v_seq=store_v_seq,
         use_torch_wrap=True,
     )
     return s_seq, v_seq, h_seq
@@ -743,9 +752,9 @@ def _multistep_if_mp_forward_fake(
     forward_compute_dtype_id: int,
     backward_compute_dtype_id: int,
     spike_dtype_id: int,
+    store_v_seq: bool,
 ):
     del (
-        v_init,
         v_threshold,
         v_reset,
         soft_reset,
@@ -759,7 +768,9 @@ def _multistep_if_mp_forward_fake(
     spike_dtype = triton_neuron_dtype_id_to_torch_dtype(spike_dtype_id)
     return (
         _empty_like(x_seq, dtype=spike_dtype),
-        _empty_like(x_seq, dtype=storage_dtype),
+        _empty_like(
+            x_seq if store_v_seq else v_init, dtype=storage_dtype, sequence=store_v_seq
+        ),
         _empty_like(x_seq, dtype=storage_dtype),
     )
 
@@ -772,6 +783,7 @@ def _multistep_if_mp_with_plan(
     v_threshold: float,
     v_reset: Optional[float],
     detach_reset: bool = False,
+    store_v_seq: bool = True,
     surrogate_function=None,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     if plan.neuron_type != "if":
@@ -796,6 +808,7 @@ def _multistep_if_mp_with_plan(
             plan.forward_compute_dtype_id,
             plan.backward_compute_dtype_id,
             plan.spike_dtype_id,
+            store_v_seq,
         )
         return s_seq, v_seq, (h_seq if plan.save_intermediates else None)
     s_seq, v_seq, h_seq = multistep_if_mp_inference(
@@ -808,6 +821,7 @@ def _multistep_if_mp_with_plan(
         plan.forward_compute_dtype_id,
         plan.spike_dtype_id,
         plan.save_intermediates,
+        store_v_seq,
     )
     return s_seq, v_seq, (h_seq if plan.save_intermediates else None)
 
@@ -823,6 +837,7 @@ def _multistep_if_mp(
     backward_compute_dtype="fp32",
     spike_dtype: torch.dtype = torch.float32,
     save_intermediates: bool = True,
+    store_v_seq: bool = True,
     detach_reset: bool = False,
     surrogate_function=None,
 ) -> tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
@@ -856,6 +871,7 @@ def _multistep_if_mp(
         v_threshold=v_threshold,
         v_reset=v_reset,
         detach_reset=detach_reset,
+        store_v_seq=store_v_seq,
         surrogate_function=surrogate_function,
     )
 
@@ -874,6 +890,7 @@ def _setup_mp_if_context(ctx, inputs, output):
         forward_compute_dtype_id,
         backward_compute_dtype_id,
         spike_dtype_id,
+        store_v_seq,
     ) = inputs
     del forward_compute_dtype_id
     h_seq = output[2]
@@ -889,6 +906,7 @@ def _setup_mp_if_context(ctx, inputs, output):
     ctx.storage_dtype_id = storage_dtype_id
     ctx.backward_compute_dtype_id = backward_compute_dtype_id
     ctx.spike_dtype_id = spike_dtype_id
+    ctx.store_v_seq = store_v_seq
 
 
 def _multistep_if_mp_backward(ctx, grad_s_seq, grad_v_seq, grad_h_seq):
@@ -899,7 +917,11 @@ def _multistep_if_mp_backward(ctx, grad_s_seq, grad_v_seq, grad_h_seq):
     if grad_s_seq is None:
         grad_s_seq = torch.zeros(h_seq.shape, dtype=spike_dtype, device=h_seq.device)
     if grad_v_seq is None:
-        grad_v_seq = torch.zeros(h_seq.shape, dtype=storage_dtype, device=h_seq.device)
+        grad_v_seq = torch.zeros(
+            h_seq.shape if ctx.store_v_seq else h_seq[0].shape,
+            dtype=storage_dtype,
+            device=h_seq.device,
+        )
     grad_x_seq = _empty_like(h_seq, dtype=ctx.x_dtype)
     grad_v_init = _empty_like(h_seq[0], dtype=ctx.v_init_dtype, sequence=False)
 
@@ -918,12 +940,13 @@ def _multistep_if_mp_backward(ctx, grad_s_seq, grad_v_seq, grad_h_seq):
         sg_triton_id=ctx.sg_triton_id,
         soft_reset=ctx.soft_reset,
         detach_reset=ctx.detach_reset,
-        store_v_seq=True,
+        store_v_seq=ctx.store_v_seq,
         use_torch_wrap=True,
     )
     return (
         grad_x_seq,
         grad_v_init,
+        None,
         None,
         None,
         None,
