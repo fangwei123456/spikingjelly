@@ -85,7 +85,7 @@ spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``fptt_online_training`` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so ``zero_grad(set_to_none=False)`` no longer changes later updates.
-- ``fptt_online_training`` sums the dynamic regularizer over the elements of each parameter, as the reference implementation does, instead of averaging them. Training results change for parameters with more than one element, so tune ``alpha`` again if you chose it with an earlier version.
+- ``fptt_online_training`` now sums squared differences across all parameter elements, removing the dependence of each element's regularization strength on tensor size. Retune ``alpha`` if you used the previous per-tensor mean.
 
 spikingjelly.activation_based.functional
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

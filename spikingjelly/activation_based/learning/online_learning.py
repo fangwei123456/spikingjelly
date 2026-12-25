@@ -119,7 +119,7 @@ def fptt_online_training(
     alpha: float,
     w_ra: list,
 ) -> None:
-    """
+    r"""
     **API Language** - :ref:`中文 <fptt_online_training-cn>` | :ref:`English <fptt_online_training-en>`
 
     ----
@@ -167,11 +167,15 @@ def fptt_online_training(
     :param f_loss_t: 单个时间步的损失函数，调用形式应为 ``f_loss_t(y_t, target_t) -> torch.Tensor``
     :type f_loss_t: Callable
 
-    :param alpha: 动态正则项的系数。每个时间步的损失加上 ``alpha / 2`` 乘以各参数与其滑动目标之差的平方在所有元素上的和
+    :param alpha: Kag 和 Saligrama 算法 2 中动态正则项的正系数。每步将
+        ``w - w_ra - g / (2 * alpha)`` 在所有参数元素上的平方和乘以
+        ``alpha / 2`` 后加入损失。 ``g`` 为上一步重放得到的梯度，每次调用的首步取零。
+        若曾按旧版的逐张量均值调节 ``alpha``，请重新调参。
     :type alpha: float
 
     :param w_ra: 由 :func:`fptt_online_training_init_w_ra` 初始化的运行平均列表，
-        其中每个元素与一个优化器参数对应
+        其中每个元素与一个优化器参数对应。每次重放后更新可训练参数的对应项，
+        最后一个时间步不更新此列表。
     :type w_ra: list[torch.Tensor]
 
 
@@ -232,14 +236,17 @@ def fptt_online_training(
         ``def f_loss_t(y_t, target_t) -> torch.Tensor``
     :type f_loss_t: Callable
 
-    :param alpha: the coefficient of the dynamic regularizer. Each time step adds
-        ``alpha / 2`` times the squared differences between the parameters and
-        their running targets, summed over all elements
+    :param alpha: positive coefficient of the dynamic regularizer in Algorithm 2
+        of Kag and Saligrama. Each step adds ``alpha / 2`` times the sum of squares
+        of ``w - w_ra - g / (2 * alpha)`` over all parameter elements to the loss.
+        ``g`` is the previous step's replay gradient, initially zero on each call.
+        Retune ``alpha`` if you used the previous per-tensor mean.
     :type alpha: float
 
     :param w_ra: the running-average list initialized by
         :func:`fptt_online_training_init_w_ra`, where each element corresponds
-        to one optimizer parameter
+        to one optimizer parameter. Each replay updates the entries for trainable
+        parameters. The last time step leaves the list unchanged.
     :type w_ra: list[torch.Tensor]
 
 

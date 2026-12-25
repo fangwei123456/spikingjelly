@@ -284,7 +284,8 @@ def test_online_lif_cuts_temporal_gradients(node_type, v_reset):
 
 
 def test_fptt_updates_parameters_and_running_average():
-    model = nn.Linear(1, 1, bias=False).double()
+    # With a scalar parameter, averaging the squared differences also passes.
+    model = nn.Linear(2, 1, bias=False).double()
     with torch.no_grad():
         model.weight.fill_(0.5)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
@@ -294,41 +295,27 @@ def test_fptt_updates_parameters_and_running_average():
         optimizer, set_to_none=False
     )
     w_ra = fptt_online_training_init_w_ra(optimizer)
-    x_seq = torch.tensor([1.0, 2.0, 0.5], dtype=torch.double).reshape(3, 1, 1)
+    x_seq = torch.tensor(
+        [[[1.0, -0.5]], [[2.0, 1.0]], [[0.5, 1.0]]], dtype=torch.double
+    )
     targets = torch.tensor([0.2, 0.8, -0.1], dtype=torch.double).reshape(3, 1, 1)
-    weight, average, previous_gradient = 0.5, 0.5, 0.0
+    weight = model.weight.detach().clone()
+    average = weight.clone()
+    previous_gradient = 0.0
     alpha = 0.3
-    for t, (x, target) in enumerate(zip(x_seq.flatten(), targets.flatten())):
-        gradient = 2 * (weight * x - target) * x
+    for t, (x, target) in enumerate(zip(x_seq, targets)):
+        gradient = 2 * (x @ weight.T - target) * x
         gradient += alpha * (weight - average) - previous_gradient / 2
         weight -= 0.1 * gradient
         if t < 2:
-            previous_gradient = 2 * (weight * x - target) * x
+            previous_gradient = 2 * (x @ weight.T - target) * x
             average = (average + weight) / 2 - previous_gradient / (2 * alpha)
 
     fptt_online_training(
         model, optimizer, x_seq, targets, nn.functional.mse_loss, alpha, w_ra
     )
-    torch.testing.assert_close(model.weight.squeeze(), weight)
-    torch.testing.assert_close(w_ra[0].squeeze(), average)
-
-
-def test_fptt_regularizer_does_not_depend_on_parameter_size():
-    model = nn.Linear(2, 1, bias=False).double()
-    with torch.no_grad():
-        model.weight.fill_(1.0)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    w_ra = [torch.zeros_like(model.weight)]
-    x_seq = torch.zeros(1, 1, 2, dtype=torch.double)
-    targets = torch.zeros(1, 1, 1, dtype=torch.double)
-
-    fptt_online_training(
-        model, optimizer, x_seq, targets, nn.functional.mse_loss, 0.3, w_ra
-    )
-
-    # The zero input leaves only alpha / 2 * sum((w - w_ra) ** 2),
-    # so each weight moves by lr * alpha * 1.
-    torch.testing.assert_close(model.weight, torch.full_like(model.weight, 0.97))
+    torch.testing.assert_close(model.weight, weight)
+    torch.testing.assert_close(w_ra[0], average)
 
 
 def test_fptt_preserves_frozen_parameter_and_running_average():
