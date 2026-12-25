@@ -24,6 +24,7 @@ Supported Modules
 * ``torch.nn.Conv2d``, :class:`layer.Conv2d <spikingjelly.activation_based.layer.Conv2d>`
 * ``torch.nn.AvgPool2d``, :class:`layer.AvgPool2d <spikingjelly.activation_based.layer.AvgPool2d>`
 * ``torch.nn.AdaptiveAvgPool2d``, :class:`layer.AdaptiveAvgPool2d <spikingjelly.activation_based.layer.AdaptiveAvgPool2d>`
+* ``ann2snn.modules.VoltageScaler``, ``ann2snn.modules.ChannelVoltageScaler``
 * :class:`layer.Delay <spikingjelly.activation_based.layer.Delay>`
 * ``torch.nn.Flatten``, :class:`layer.Flatten <spikingjelly.activation_based.layer.Flatten>`
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
@@ -36,6 +37,7 @@ Supported Modules
 * ``nir.Conv1d``
 * ``nir.Conv2d``
 * ``nir.AvgPool2d``, ``nir.SumPool2d``
+* ``nir.Scale``
 * ``nir.Delay``
 * ``nir.Flatten``
 * ``nir.IF``

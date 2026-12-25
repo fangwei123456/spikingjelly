@@ -44,7 +44,7 @@ neurons, layers, and every capability built on them.
 | `precision` | `functional`, `layer`, `neuron`, `ops` |
 | `distributed` | `base`, `functional`, `neuron`, `surrogate`, `precision`, `_cuda_graph` |
 | `op_counter` | `neuron` |
-| exchange modules | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate` |
+| exchange modules | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate`, `ann2snn.modules` (NIR voltage scalers) |
 
 `memopt` and `precision` do not import `distributed`. `distributed` gets memory
 optimization through model builders.
@@ -134,7 +134,9 @@ optimization through model builders.
   with explicit state, including delay history, so `reset_net` does not affect
   state a caller already holds. Pass `None` to restart. Neuron time constants
   and `dt` use seconds. NIR delays use milliseconds and must represent a uniform
-  non-negative whole number of steps. Pooling windows are fixed at export time.
+  non-negative whole number of steps. Pooling windows and elementwise scale
+  factors use the example feature shape. Shape inference restores neuron voltage
+  traces. The source, NIR graph and imported module own independent weights.
   Repeated calls to one stateful layer cannot be split into independent nodes.
   Each graph has one output node with one incoming edge. NIRTorch already delays
   feedback, so explicit delays can appear only outside cycles.

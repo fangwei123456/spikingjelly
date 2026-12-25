@@ -12,6 +12,10 @@ import torch
 import torch.nn as nn
 
 from spikingjelly.activation_based import base, functional, layer, neuron, nir_exchange
+from spikingjelly.activation_based.ann2snn.modules import (
+    ChannelVoltageScaler,
+    VoltageScaler,
+)
 
 
 @pytest.mark.parametrize("delay_steps", [0, 2], ids=["direct", "delayed"])
@@ -184,11 +188,23 @@ def test_activen_brunel_subthreshold_transition(tmp_path: Path):
     # Opposite impulses isolate the two alpha currents without reaching threshold.
     state = torch.zeros(2, 5)
     state[:, 0] = torch.tensor([-2.0, 2.0])
-    replay = state
+    replay = reference = state
     for amplitude in [380.50766, 3403.364] + [0.0] * 10:
         incoming = torch.diag(torch.tensor([amplitude, -amplitude]))
+        v, exc, de, inh, di = reference.unbind(1)
+        reference = torch.stack(
+            [
+                p33 * v + p32 * (exc + inh) + p31 * (de + di),
+                p11 * exc + p21 * de,
+                p11 * de + incoming[:, 0],
+                p11 * inh + p21 * di,
+                p11 * di + incoming[:, 1],
+            ],
+            dim=1,
+        )
         state = transition(torch.cat([state, incoming], dim=1))
         replay, _ = restored(torch.cat([replay, incoming], dim=1))
+        torch.testing.assert_close(replay, reference, rtol=1e-6, atol=1e-6)
         torch.testing.assert_close(replay, state, rtol=0, atol=0)
     torch.testing.assert_close(replay[:, 0], torch.tensor([-0.5318434, 0.5318434]))
 
@@ -266,7 +282,7 @@ def test_existing_nodes_round_trip(tmp_path: Path, step_mode: str):
         layer.AvgPool2d(2),
         layer.Flatten(),
         layer.Linear(3 * 4 * 4, 4),
-        neuron.ParametricLIFNode(init_tau=2.0, v_reset=0.0),
+        neuron.ParametricLIFNode(init_tau=2.0, v_reset=0.0, v_threshold=0.05),
     )
     functional.set_step_mode(net, step_mode)
     shape = (2, 2, 8, 8) if step_mode == "s" else (3, 2, 2, 8, 8)
@@ -274,16 +290,17 @@ def test_existing_nodes_round_trip(tmp_path: Path, step_mode: str):
     path = tmp_path / "model.nir"
 
     nir_exchange.export_to_nir(net, x, path)
-    restored = nir_exchange.import_from_nir(path, step_mode=step_mode)
+    graph = nir.read(path)
+    restored = nir_exchange.import_from_nir(graph, step_mode=step_mode)
 
     functional.reset_net(net)
     expected = net(x)
-    actual, _ = restored(x)
-    torch.testing.assert_close(actual, expected)
-
-    restored_conv = next(m for m in restored.modules() if isinstance(m, layer.Conv2d))
-    assert restored_conv.in_channels == 2
-    assert restored_conv.out_channels == 3
+    actual, state = restored(x)
+    assert 0 < expected.count_nonzero() < expected.numel()
+    assert torch.equal(actual, expected)
+    for kind, original in [(nir.IF, net[1]), (nir.LIF, net[-1])]:
+        (key,) = [k for k, n in graph.nodes.items() if isinstance(n, kind)]
+        torch.testing.assert_close(state[key][0], original.v, rtol=1e-6, atol=1e-6)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
@@ -305,14 +322,55 @@ def test_conv1d_cuba_lif_round_trip(tmp_path: Path, step_mode: str):
     path = tmp_path / "conv1d-cuba-lif.nir"
     nir_exchange.export_to_nir(net, x, path)
     graph = nir.read(path)
-    restored = nir_exchange.import_from_nir(path, step_mode=step_mode)
+    restored = nir_exchange.import_from_nir(graph, step_mode=step_mode)
 
     functional.reset_net(net)
     expected = net(x)
-    actual, _ = restored(x)
-    torch.testing.assert_close(actual, expected)
+    actual, state = restored(x)
+    assert 0 < expected.count_nonzero() < expected.numel()
+    assert torch.equal(actual, expected)
+    (key,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.CubaLIF)]
+    v, c = state[key]
+    torch.testing.assert_close(v, net[1].v, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(c, net[1].c, rtol=1e-6, atol=1e-6)
     assert any(isinstance(node, nir.Conv1d) for node in graph.nodes.values())
-    assert any(isinstance(node, nir.CubaLIF) for node in graph.nodes.values())
+
+
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_voltage_scalers_round_trip(tmp_path: Path, step_mode: str):
+    net = nn.Sequential(
+        VoltageScaler(0.125),
+        ChannelVoltageScaler([0.25, 1.5, 2.0], channel_dim=-2),
+    )
+    functional.set_step_mode(net, step_mode)
+    x = torch.linspace(-3, 2, 24).reshape(2, 3, 4)
+    if step_mode == "m":
+        x = torch.stack([x, -x])
+    path = tmp_path / "scale.nir"
+    nir_exchange.export_to_nir(net, x, path)
+    graph = nir.read(path)
+    scales = [n.scale for n in graph.nodes.values() if isinstance(n, nir.Scale)]
+    assert len(scales) == 2 and all(s.shape == (3, 4) for s in scales)
+    restored = nir_exchange.import_from_nir(graph, step_mode=step_mode)
+    expected = x * 0.125 * torch.tensor([0.25, 1.5, 2.0])[:, None]
+    torch.testing.assert_close(net(x), expected)
+    torch.testing.assert_close(restored(x)[0], expected)
+
+
+def test_external_scale_matches_signed_elementwise_product():
+    scale = torch.tensor([[0.0, -1.3], [1.25, 0.5]], dtype=torch.float64)
+    model = nir_exchange.import_from_nir(nir.Scale(scale.numpy()), dtype=scale.dtype)
+    x = torch.arange(8, dtype=scale.dtype).reshape(2, 2, 2).requires_grad_()
+    y, _ = model(x)
+    torch.testing.assert_close(y, x * scale, atol=0, rtol=0)
+    torch.testing.assert_close(torch.autograd.grad(y.sum(), x)[0], scale.expand_as(x))
+
+
+def test_scale_cannot_depend_on_batch():
+    with pytest.raises(NotImplementedError, match="batch"):
+        nir_exchange.export_to_nir(
+            ChannelVoltageScaler([1.0, 2.0], channel_dim=0), torch.ones(2, 3)
+        )
 
 
 def test_linear_without_bias_round_trip():
@@ -325,6 +383,20 @@ def test_linear_without_bias_round_trip():
     actual, _ = restored(x)
     torch.testing.assert_close(actual, net(x))
     assert any(isinstance(node, nir.Linear) for node in graph.nodes.values())
+
+
+@pytest.mark.parametrize("module", [layer.Linear(3, 2), layer.Conv1d(2, 2, 3)])
+@torch.no_grad()
+def test_in_memory_exchange_owns_its_weights(module: nn.Module):
+    x = torch.ones(1, 3) if isinstance(module, nn.Linear) else torch.ones(1, 2, 4)
+    expected = module(x)
+    node = nir_exchange.export_to_nir(module, x)
+    restored = nir_exchange.import_from_nir(node)
+    node.weight.fill(0)
+    torch.testing.assert_close(restored(x)[0], expected)
+    next(restored.parameters()).fill_(1)
+    torch.testing.assert_close(module(x), expected)
+    assert not node.weight.any()
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
@@ -486,18 +558,23 @@ def test_reused_pool_tracks_each_input_shape(tmp_path: Path):
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
-def test_adaptive_pool_exports_fixed_windows(tmp_path: Path, step_mode: str):
+@pytest.mark.parametrize(
+    "h,w,kernel", [(8, 9, (4, 3)), (9, 10, (5, 4)), (8, 10, (4, 4))]
+)
+def test_adaptive_pool_exports_fixed_windows(
+    tmp_path: Path, step_mode: str, h, w, kernel
+):
     pool = layer.AdaptiveAvgPool2d((2, 3), step_mode=step_mode)
-    x = torch.randn(2, 3, 8, 9)
+    x = torch.randn(2, 3, h, w)
     if step_mode == "m":
         x = torch.stack([x, -x])
     path = tmp_path / "pool.nir"
     node = nir_exchange.export_to_nir(pool, x, path)
     assert isinstance(node, nir.AvgPool2d)
-    np.testing.assert_array_equal(node.kernel_size, [4, 3])
+    np.testing.assert_array_equal(node.kernel_size, kernel)
     np.testing.assert_array_equal(node.stride, [4, 3])
     restored = nir_exchange.import_from_nir(path, step_mode=step_mode)
-    torch.testing.assert_close(restored(x)[0], pool(x))
+    torch.testing.assert_close(restored(x)[0], pool(x), rtol=1e-6, atol=1e-6)
 
 
 @pytest.mark.parametrize("shared", [layer.Delay(1), neuron.IFNode()])
@@ -663,19 +740,18 @@ def test_linear_plif_delay_round_trip(device: str):
     torch.testing.assert_close(second, torch.tensor([[1.0, 0.0, 1.0]], device=device))
 
 
-def test_export_preserves_memories():
-    net = nn.Sequential(neuron.LIFNode(tau=2.0, v_reset=0.0))
-    x = torch.full((1, 2), 0.75)
+@pytest.mark.parametrize("step_mode", ["s", "m"])
+def test_export_preserves_memories(step_mode: str):
+    net = nn.Sequential(neuron.LIFNode(tau=2.0, store_v_seq=True, step_mode=step_mode))
+    x = torch.full((1, 2) if step_mode == "s" else (3, 1, 2), 0.75)
     net(x)
-    before = [value.clone() for value in base.memories(net)]
+    voltage, history = net[0].v, net[0].v_seq
 
     nir_exchange.export_to_nir(net, x)
 
-    after = list(base.memories(net))
-    assert all(
-        torch.equal(expected, actual)
-        for expected, actual in zip(before, after, strict=True)
-    )
+    assert net[0].v is voltage
+    assert net[0].v_seq is history
+    torch.testing.assert_close(history[-1], voltage)
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -1124,6 +1200,34 @@ def test_rejects_invalid_lif_time_constants(tau: float, r: float, match: str):
     )
     with pytest.raises(ValueError, match=match):
         nir_exchange.import_from_nir(graph)
+
+
+@pytest.mark.parametrize("decay_input", [True, False])
+def test_lif_near_one_step_preserves_threshold_decision(decay_input: bool):
+    net = neuron.LIFNode(tau=1.0000005, decay_input=decay_input)
+    x = torch.ones(1, 2)
+    restored = nir_exchange.import_from_nir(nir_exchange.export_to_nir(net, x))
+    output, _ = restored(x)
+    assert torch.equal(output, net(x))
+
+
+def test_external_cuba_lif_one_float32_step():
+    node = nir.CubaLIF(
+        tau_syn=np.full(2, 1e-4, np.float32),
+        tau_mem=np.full(2, 1e-4, np.float32),
+        r=np.ones(2),
+        v_leak=np.zeros(2),
+        v_threshold=np.ones(2),
+    )
+    model = nir_exchange.import_from_nir(node, dt=1e-4)
+    x = torch.tensor([[0.75, 1.0]])
+    state = None
+    for _ in range(2):
+        y, state = model(x, state)
+        torch.testing.assert_close(y, torch.tensor([[0.0, 1.0]]))
+        v, current = state["cubalif"]
+        torch.testing.assert_close(current, x, rtol=0, atol=0)
+        torch.testing.assert_close(v, torch.tensor([[0.75, 0.0]]), rtol=0, atol=0)
 
 
 def test_fuse_bn_preserves_root_layer_mapping():

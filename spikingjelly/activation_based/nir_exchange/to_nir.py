@@ -14,6 +14,7 @@ from torch.nn.modules.batchnorm import _BatchNorm
 from torch.nn.modules.utils import _pair
 
 from .. import base, layer, neuron
+from ..ann2snn.modules import ChannelVoltageScaler, VoltageScaler
 from ..functional.conv_bn_fusion import _trace_graph_module, fuse_conv_bn_eval_modules
 from ...logger import logger
 
@@ -33,7 +34,7 @@ _LIBRARY = base.__name__.rpartition(".")[0]
 
 
 def _to_numpy(x: torch.Tensor) -> np.ndarray:
-    return x.detach().cpu().numpy()
+    return x.detach().to(device="cpu", copy=True).numpy()
 
 
 def _feature_values(shape: torch.Size, value: float) -> Union[np.ndarray, np.float64]:
@@ -166,8 +167,18 @@ class _ModuleMapper:
     ) -> fx.GraphModule:
         with base._temporary_memories(net):
             gm = _trace_graph_module(net, tracer)
-            with torch.no_grad():
-                output = ShapeProp(gm).propagate(example_input)
+            # Voltage traces are monitoring data outside the registered memories.
+            traces = [
+                (m, m.v_seq)
+                for m in gm.modules()
+                if isinstance(m, neuron.BaseNode) and m.store_v_seq
+            ]
+            try:
+                with torch.no_grad():
+                    output = ShapeProp(gm).propagate(example_input)
+            finally:
+                for module, trace in traces:
+                    module.v_seq = trace
         if not isinstance(output, torch.Tensor):
             raise NotImplementedError("NIR exchange requires a single tensor output.")
 
@@ -219,10 +230,12 @@ class _ModuleMapper:
         return {
             nn.Linear: self.map_linear,
             layer.Linear: self.map_linear,
-            nn.Conv1d: self.map_conv1d,
-            layer.Conv1d: self.map_conv1d,
-            nn.Conv2d: self.map_conv2d,
-            layer.Conv2d: self.map_conv2d,
+            VoltageScaler: self.map_scale,
+            ChannelVoltageScaler: self.map_scale,
+            nn.Conv1d: self.map_conv,
+            layer.Conv1d: self.map_conv,
+            nn.Conv2d: self.map_conv,
+            layer.Conv2d: self.map_conv,
             nn.AvgPool2d: self.map_avgpool2d,
             layer.AvgPool2d: self.map_avgpool2d,
             nn.AdaptiveAvgPool2d: self.map_avgpool2d,
@@ -241,8 +254,22 @@ class _ModuleMapper:
             return nir.Linear(_to_numpy(module.weight))
         return nir.Affine(_to_numpy(module.weight), _to_numpy(module.bias))
 
-    @staticmethod
-    def _validate_conv(module: nn.Module) -> None:
+    def map_scale(
+        self, module: Union[VoltageScaler, ChannelVoltageScaler]
+    ) -> nir.Scale:
+        shape = self._feature_shape(module)
+        scale = _to_numpy(module.scale)
+        if isinstance(module, ChannelVoltageScaler) and scale.ndim:
+            # ChannelVoltageScaler sees a batch axis even in multi-step mode.
+            axis = module.channel_dim % (len(shape) + 1)
+            if axis == 0:
+                raise NotImplementedError("NIR Scale cannot depend on the batch axis.")
+            scale = scale.reshape((-1,) + (1,) * (len(shape) - axis))
+        return nir.Scale(np.broadcast_to(scale, shape)[()])
+
+    def map_conv(
+        self, module: Union[nn.Conv1d, nn.Conv2d]
+    ) -> Union[nir.Conv1d, nir.Conv2d]:
         if module.groups != 1:
             raise NotImplementedError(
                 "Grouped convolutions are not supported by NIR exchange."
@@ -252,30 +279,6 @@ class _ModuleMapper:
                 "NIR exchange supports only zero-padded convolutions."
             )
 
-    def map_conv1d(self, module: nn.Conv1d) -> nir.Conv1d:
-        self._validate_conv(module)
-        weight = _to_numpy(module.weight)
-        bias = (
-            _to_numpy(module.bias)
-            if module.bias is not None
-            else np.zeros(weight.shape[0], dtype=weight.dtype)
-        )
-        padding = (
-            module.padding if isinstance(module.padding, str) else module.padding[0]
-        )
-        input_shape, _ = self.module_io_shapes[module].popleft()
-        return nir.Conv1d(
-            input_shape=input_shape[-1],
-            weight=weight,
-            stride=module.stride[0],
-            padding=padding,
-            dilation=module.dilation[0],
-            groups=module.groups,
-            bias=bias,
-        )
-
-    def map_conv2d(self, module: nn.Conv2d) -> nir.Conv2d:
-        self._validate_conv(module)
         weight = _to_numpy(module.weight)
         bias = (
             _to_numpy(module.bias)
@@ -283,6 +286,19 @@ class _ModuleMapper:
             else np.zeros(weight.shape[0], dtype=weight.dtype)
         )
         input_shape, output_shape = self.module_io_shapes[module].popleft()
+        if isinstance(module, nn.Conv1d):
+            return nir.Conv1d(
+                input_shape=input_shape[-1],
+                weight=weight,
+                stride=module.stride[0],
+                padding=module.padding
+                if isinstance(module.padding, str)
+                else module.padding[0],
+                dilation=module.dilation[0],
+                groups=module.groups,
+                bias=bias,
+            )
+
         node = nir.Conv2d(
             input_shape=tuple(input_shape[-2:]),
             weight=weight,
@@ -308,12 +324,17 @@ class _ModuleMapper:
         if isinstance(module, nn.AdaptiveAvgPool2d):
             h, w = input_shape[-2:]
             out_h, out_w = output_shape[-2:]
-            if not out_h or not out_w or h % out_h or w % out_w:
+            if (
+                not (0 < out_h <= h and 0 < out_w <= w)
+                or h % out_h > 1
+                or w % out_w > 1
+            ):
                 raise NotImplementedError(
-                    "AdaptiveAvgPool2d requires input dimensions divisible by "
-                    "the positive output dimensions for NIR export."
+                    "AdaptiveAvgPool2d requires a fixed kernel and stride for NIR export."
                 )
-            module = nn.AvgPool2d((h // out_h, w // out_w))
+            # A remainder of one makes adjacent windows overlap by one element.
+            sh, sw = h // out_h, w // out_w
+            module = nn.AvgPool2d((sh + h % out_h, sw + w % out_w), stride=(sh, sw))
         if (
             module.ceil_mode
             or module.divisor_override not in (None, 1)
@@ -440,12 +461,14 @@ def export_to_nir(
     已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的
     追踪异常原样传播。未调用的模块不会阻止导出；此诊断不检查任意 FX 运算的支持情况。
 
-    导出成功或失败后均恢复原有记忆对象，并清理形状推导时 FX 新增的张量常量。
-    导出结果只记录参数和连接，不包含运行中的膜电位或延迟队列。
+    导出成功或失败后均恢复原有记忆对象和神经元的 ``v_seq``，并清理形状推导时 FX 新增的张量常量。
+    导出结果保存权重副本和连接，不包含运行中的膜电位或延迟队列。
+    ``VoltageScaler`` 和 ``ChannelVoltageScaler`` 按示例特征形状导出为
+    ``nir.Scale``，通道缩放不能依赖批量轴。
     ``Identity`` 和评估模式的 ``Dropout`` 层不产生计算节点。
     ``AvgPool2d(divisor_override=1)`` 映射到 ``nir.SumPool2d``。
-    ``AdaptiveAvgPool2d`` 要求示例输入的高、宽分别能被输出高、宽整除，
-    并按该输入形状导出为固定窗口的 ``nir.AvgPool2d``。
+    ``AdaptiveAvgPool2d`` 按示例输入导出为固定窗口的 ``nir.AvgPool2d``。
+    每个空间维的输出尺寸须为正且不超过输入尺寸，输入尺寸除以输出尺寸的余数须为 0 或 1。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -497,13 +520,16 @@ def export_to_nir(
     propagate unchanged. Unused modules do not prevent export; these diagnostics
     do not validate support for arbitrary FX operations.
 
-    On success or failure, export restores the original memory objects and removes
-    FX tensor constants from shape inference. Only parameters and connections are
-    exported. Live voltages and delay queues stay with the original model.
+    On success or failure, export restores the original memory objects and neuron
+    ``v_seq`` traces and removes FX tensor constants from shape inference. The graph
+    stores copies of weights and connections, excluding live voltages and delay queues.
+    ``VoltageScaler`` and ``ChannelVoltageScaler`` export as ``nir.Scale`` for the
+    example feature shape. Channel scaling cannot depend on the batch axis.
     ``Identity`` and evaluation-mode ``Dropout`` add no computational nodes.
     ``AvgPool2d(divisor_override=1)`` maps to ``nir.SumPool2d``.
-    ``AdaptiveAvgPool2d`` requires each example spatial dimension to be divisible
-    by its output dimension and exports as fixed-window ``nir.AvgPool2d`` for that shape.
+    ``AdaptiveAvgPool2d`` exports as fixed-window ``nir.AvgPool2d`` for the example shape.
+    Each spatial output size must be positive and at most the input size.
+    Dividing input by output size must leave a remainder of zero or one.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module

@@ -35,6 +35,7 @@ From SpikingJelly to NIR
 * ``torch.nn.Conv2d``, :class:`layer.Conv2d <spikingjelly.activation_based.layer.Conv2d>`
 * ``torch.nn.AvgPool2d``, :class:`layer.AvgPool2d <spikingjelly.activation_based.layer.AvgPool2d>`
 * ``torch.nn.AdaptiveAvgPool2d``, :class:`layer.AdaptiveAvgPool2d <spikingjelly.activation_based.layer.AdaptiveAvgPool2d>`
+* ``ann2snn.modules.VoltageScaler``, ``ann2snn.modules.ChannelVoltageScaler``
 * :class:`layer.Delay <spikingjelly.activation_based.layer.Delay>`
 * ``torch.nn.Flatten``, :class:`layer.Flatten <spikingjelly.activation_based.layer.Flatten>`
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
@@ -142,15 +143,21 @@ An NIR graph contains nodes (``nodes``) and edges (``edges``). Nodes correspond 
     tensor sources and a downstream layer to sum the incoming edges. Export skips
     ``nn.Identity`` and evaluation-mode ``nn.Dropout``, ``nn.Dropout1d``, ``nn.Dropout2d`` and ``nn.Dropout3d``.
 
-Pooling and delays
-------------------
+Scaling, pooling and delays
+---------------------------
+
+Export expands scalar ``VoltageScaler`` and per-channel ``ChannelVoltageScaler``
+coefficients to the example feature shape as ``nir.Scale``. The channel axis cannot
+be the batch axis. Import multiplies features elementwise, including negative and
+zero factors. The original model, in-memory graph and imported model own independent weights.
 
 Use ``layer.AvgPool2d(2, divisor_override=1)`` to exchange a sum over each window as
 ``nir.SumPool2d``. Ordinary average pooling uses ``nir.AvgPool2d``. Both require
 ``ceil_mode=False``. Padded averages must include padding in the divisor.
-``AdaptiveAvgPool2d`` exports fixed windows when each input dimension is divisible by
-the corresponding positive output dimension. For example, global average pooling on
-a ``4 × 6`` feature map becomes a single ``4 × 6`` window. Re-export for a new spatial size.
+``AdaptiveAvgPool2d`` exports fixed windows when each spatial output size is positive,
+does not exceed its input size, and dividing input by output leaves a remainder of
+zero or one. For example, pooling ``9 × 10`` to ``2 × 3`` uses a ``5 × 4`` window and
+``4 × 3`` stride. Re-export for a new spatial size.
 
 SpikingJelly keeps ``dt`` and neuron time constants in seconds. Following the
 `NIR Delay definition <https://neuroir.org/docs/primitives/>`_, the delay field is
@@ -211,6 +218,7 @@ Currently, :func:`import_from_nir <spikingjelly.activation_based.nir_exchange.fr
 * ``nir.Conv1d``
 * ``nir.Conv2d``
 * ``nir.AvgPool2d``, ``nir.SumPool2d``
+* ``nir.Scale``
 * ``nir.Delay``
 * ``nir.Flatten``
 * ``nir.IF``

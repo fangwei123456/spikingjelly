@@ -43,15 +43,6 @@ def _is_close_finite(value: float, expected: float) -> bool:
     )
 
 
-def _require_ungrouped(groups) -> int:
-    groups = _to_python_value(groups)
-    if groups != 1:
-        raise NotImplementedError(
-            "Grouped convolutions are not supported by NIR exchange."
-        )
-    return 1
-
-
 def _validate_graph(graph: nir.NIRGraph, step_mode: str) -> bool:
     """Check NIRTorch's execution constraints and report delays to the parent graph."""
     delayed = set()
@@ -93,6 +84,15 @@ def _validate_graph(graph: nir.NIRGraph, step_mode: str) -> bool:
     return bool(delayed)
 
 
+class _Scale(nn.Module):
+    def __init__(self, node: nir.Scale):
+        super().__init__()
+        self.register_buffer("scale", torch.tensor(node.scale))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x * self.scale
+
+
 class _NIRStatefulModule(nn.Module):
     def __init__(self, module: base.MemoryModule):
         super().__init__()
@@ -116,10 +116,11 @@ class _NodeMapper:
     @property
     def map_dict(self) -> dict:
         return {
-            nir.Affine: self.map_affine,
+            nir.Affine: self.map_linear,
             nir.Linear: self.map_linear,
-            nir.Conv1d: self.map_conv1d,
-            nir.Conv2d: self.map_conv2d,
+            nir.Scale: _Scale,
+            nir.Conv1d: self.map_conv,
+            nir.Conv2d: self.map_conv,
             nir.AvgPool2d: self.map_pool2d,
             nir.SumPool2d: self.map_pool2d,
             nir.Flatten: self.map_flatten,
@@ -129,54 +130,32 @@ class _NodeMapper:
             nir.CubaLIF: self.map_cuba_lif,
         }
 
-    def map_affine(self, node: nir.Affine) -> layer.Linear:
-        module = layer.Linear(node.weight.shape[-1], node.weight.shape[-2], bias=True)
-        module.weight.data = torch.from_numpy(node.weight)
-        module.bias.data = torch.from_numpy(node.bias)
+    def map_linear(self, node: Union[nir.Linear, nir.Affine]) -> layer.Linear:
+        affine = isinstance(node, nir.Affine)
+        module = layer.Linear(node.weight.shape[-1], node.weight.shape[-2], bias=affine)
+        module.weight = nn.Parameter(torch.tensor(node.weight))
+        if affine:
+            module.bias = nn.Parameter(torch.tensor(node.bias))
         return module
 
-    def map_linear(self, node: nir.Linear) -> layer.Linear:
-        module = layer.Linear(node.weight.shape[-1], node.weight.shape[-2], bias=False)
-        module.weight.data = torch.from_numpy(node.weight)
-        return module
-
-    def map_conv1d(self, node: nir.Conv1d) -> layer.Conv1d:
-        _require_ungrouped(node.groups)
-        weight = node.weight
-        module = layer.Conv1d(
-            in_channels=weight.shape[1],
-            out_channels=weight.shape[0],
-            kernel_size=weight.shape[-1],
+    def map_conv(
+        self, node: Union[nir.Conv1d, nir.Conv2d]
+    ) -> Union[layer.Conv1d, layer.Conv2d]:
+        if _to_python_value(node.groups) != 1:
+            raise NotImplementedError(
+                "Grouped convolutions are not supported by NIR exchange."
+            )
+        conv = layer.Conv1d if isinstance(node, nir.Conv1d) else layer.Conv2d
+        module = conv(
+            in_channels=node.weight.shape[1],
+            out_channels=node.weight.shape[0],
+            kernel_size=node.weight.shape[2:],
             stride=_to_python_value(node.stride),
             padding=_to_python_value(node.padding),
             dilation=_to_python_value(node.dilation),
-            groups=1,
-            bias=True,
         )
-        module.weight.data = torch.from_numpy(weight)
-        module.bias.data = torch.from_numpy(node.bias)
-        return module
-
-    def map_conv2d(self, node: nir.Conv2d) -> layer.Conv2d:
-        weight = node.weight
-        bias = node.bias
-        stride = _to_python_value(node.stride)
-        padding = _to_python_value(node.padding)
-        dilation = _to_python_value(node.dilation)
-        groups = _require_ungrouped(node.groups)
-
-        module = layer.Conv2d(
-            in_channels=weight.shape[1],
-            out_channels=weight.shape[0],
-            kernel_size=weight.shape[-2:],
-            stride=stride,
-            padding=padding,
-            dilation=dilation,
-            groups=groups,
-            bias=True,
-        )
-        module.weight.data = torch.from_numpy(weight)
-        module.bias.data = torch.from_numpy(bias)
+        module.weight = nn.Parameter(torch.tensor(node.weight))
+        module.bias = nn.Parameter(torch.tensor(node.bias))
         return module
 
     def map_pool2d(self, node: Union[nir.AvgPool2d, nir.SumPool2d]) -> layer.AvgPool2d:
@@ -235,11 +214,9 @@ class _NodeMapper:
         if not np.isfinite(tau) or tau <= 1.0:
             raise ValueError("nir.LIF.tau / dt must be finite and greater than 1.")
         r = _uniform_scalar(node.r, "nir.LIF.r")
-        if _is_close_finite(r, 1.0):
-            decay_input = True
-        elif _is_close_finite(r, tau):
-            decay_input = False
-        else:
+        # Both tolerances overlap when tau is just above one step.
+        decay_input = abs(r - 1.0) <= abs(r - tau)
+        if not _is_close_finite(r, 1.0 if decay_input else tau):
             raise ValueError("nir.LIF.r must equal 1 or tau / dt.")
 
         v_reset = _uniform_scalar(node.v_reset, "nir.LIF.v_reset")
@@ -256,13 +233,20 @@ class _NodeMapper:
             )
         )
 
-    def map_cuba_lif(self, node: nir.CubaLIF) -> nn.Module:
-        tau_syn = _uniform_scalar(node.tau_syn, "nir.CubaLIF.tau_syn")
-        tau_mem = _uniform_scalar(node.tau_mem, "nir.CubaLIF.tau_mem")
-        if not np.isfinite(tau_syn) or not np.isfinite(tau_mem):
+    def _cuba_tau(self, value: np.ndarray, name: str) -> float:
+        tau = _uniform_scalar(value, name)
+        if not np.isfinite(tau):
             raise ValueError("nir.CubaLIF time constants must be finite.")
-        if tau_syn < self.dt or tau_mem < self.dt:
+        # A time constant of exactly one step can round down in storage.
+        if value.dtype.kind == "f" and tau == value.dtype.type(self.dt):
+            return self.dt
+        if tau < self.dt:
             raise ValueError("nir.CubaLIF time constants must be at least dt.")
+        return tau
+
+    def map_cuba_lif(self, node: nir.CubaLIF) -> nn.Module:
+        tau_syn = self._cuba_tau(node.tau_syn, "nir.CubaLIF.tau_syn")
+        tau_mem = self._cuba_tau(node.tau_mem, "nir.CubaLIF.tau_mem")
         r = _uniform_scalar(node.r, "nir.CubaLIF.r")
         if not _is_close_finite(r, tau_mem / self.dt):
             raise ValueError("nir.CubaLIF.r must equal tau_mem / dt.")
@@ -313,6 +297,7 @@ def import_from_nir(
     单步或分段多步执行时，返回的 ``state`` 包含延迟历史。
     反馈边已读取上一步输出，因此不支持在反馈路径上再放置 ``nir.Delay``。
     ``nir.SumPool2d`` 映射为 ``layer.AvgPool2d(divisor_override=1)``。
+    ``nir.Scale`` 对每个特征乘以固定系数。导入模型的权重与原图独立。
 
     :param graph: NIR 图、输入形状已知的单个受支持节点或存储 NIR 图的 HDF5 文件路径。
     :type graph: Union[nir.NIRNode, str, Path]
@@ -361,6 +346,8 @@ def import_from_nir(
     between individual steps or multi-step chunks. Feedback edges already read
     the previous output, so ``nir.Delay`` on a feedback path is unsupported.
     ``nir.SumPool2d`` maps to ``layer.AvgPool2d(divisor_override=1)``.
+    ``nir.Scale`` multiplies each feature by a fixed factor. Imported weights
+    are independent of the original graph.
 
     :param graph: an NIR graph, a single supported node with a known input shape,
         or the path to an HDF5 file containing an NIR graph.

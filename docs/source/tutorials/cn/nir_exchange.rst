@@ -35,6 +35,7 @@ SpikingJelly 的 ``nir_exchange`` 包提供了两个转换接口：
 * ``torch.nn.Conv2d``、:class:`layer.Conv2d <spikingjelly.activation_based.layer.Conv2d>`
 * ``torch.nn.AvgPool2d``、:class:`layer.AvgPool2d <spikingjelly.activation_based.layer.AvgPool2d>`
 * ``torch.nn.AdaptiveAvgPool2d``、:class:`layer.AdaptiveAvgPool2d <spikingjelly.activation_based.layer.AdaptiveAvgPool2d>`
+* ``ann2snn.modules.VoltageScaler``, ``ann2snn.modules.ChannelVoltageScaler``
 * :class:`layer.Delay <spikingjelly.activation_based.layer.Delay>`
 * ``torch.nn.Flatten``、:class:`layer.Flatten <spikingjelly.activation_based.layer.Flatten>`
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
@@ -141,14 +142,19 @@ NIR 图由节点 ``nodes`` 和边 ``edges`` 组成。节点对应 SNN 模块，�
     导出会跳过 ``nn.Identity`` 以及处于评估模式的 ``nn.Dropout``、``nn.Dropout1d``、
     ``nn.Dropout2d`` 和 ``nn.Dropout3d``。
 
-池化与延迟
+缩放、池化与延迟
 ------------------
+
+导出时，``VoltageScaler`` 的标量和 ``ChannelVoltageScaler`` 的通道系数
+按示例输入的特征形状展开为 ``nir.Scale``。通道轴不能是批量轴。
+导入时按特征逐元素相乘，允许负数及零。内存中的图、原模型和导入模型各自持有独立的权重。
 
 使用 ``layer.AvgPool2d(2, divisor_override=1)`` 可以把各个窗口的求和操作导出为
 ``nir.SumPool2d``。普通平均池化对应 ``nir.AvgPool2d``。两者均要求 ``ceil_mode=False``。
 有填充时，平均池化的除数必须计入填充位置。
-当输入高、宽分别能被对应的正输出尺寸整除时，``AdaptiveAvgPool2d`` 会导出为固定窗口的平均池化。
-例如，``4 × 6`` 特征图的全局平均池化对应一个 ``4 × 6`` 窗口。改变空间尺寸后需重新导出。
+``AdaptiveAvgPool2d`` 导出为固定窗口的平均池化。每个空间维的输出尺寸须为正且不超过输入尺寸，
+输入尺寸除以输出尺寸的余数须为 0 或 1。例如，从 ``9 × 10`` 池化到 ``2 × 3`` 时，
+窗口为 ``5 × 4``，步幅为 ``4 × 3``。改变空间尺寸后需重新导出。
 
 SpikingJelly 的 ``dt`` 和神经元时间常量使用秒。按照
 `NIR Delay 定义 <https://neuroir.org/docs/primitives/>`_ ，延迟字段使用毫秒。
@@ -206,6 +212,7 @@ NIRTorch 在反馈边上已经读取上一步输出。为避免额外延迟，�
 * ``nir.Conv1d``
 * ``nir.Conv2d``
 * ``nir.AvgPool2d``、``nir.SumPool2d``
+* ``nir.Scale``
 * ``nir.Delay``
 * ``nir.Flatten``
 * ``nir.IF``
