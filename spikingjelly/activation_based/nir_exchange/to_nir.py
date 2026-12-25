@@ -409,11 +409,15 @@ class _ModuleMapper:
     def map_lif(
         self, module: Union[neuron.LIFNode, neuron.ParametricLIFNode]
     ) -> nir.LIF:
-        tau = (
-            1.0 / module.w.sigmoid().item()
-            if isinstance(module, neuron.ParametricLIFNode)
-            else module.tau
-        )
+        if isinstance(module, neuron.ParametricLIFNode):
+            reciprocal_tau = module.w.sigmoid().item()
+            if not 0 < reciprocal_tau < 1:
+                raise ValueError(
+                    "ParametricLIFNode requires 0 < sigmoid(w) < 1 for NIR export."
+                )
+            tau = 1.0 / reciprocal_tau
+        else:
+            tau = module.tau
         v_reset = self._hard_reset(module)
         shape = self._feature_shape(module)
 
@@ -505,7 +509,7 @@ def export_to_nir(
     :rtype: nir.NIRNode
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
     :raises ValueError: ``dt`` 非有限或非正、NIR 推导的卷积输出形状与实际不符、
-        CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
+        PLIF 的 ``sigmoid(w)`` 不在开区间 (0, 1) 内、CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
         ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
     :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
         展平批量维、使用额外输入或常量张量分支、产生多个输出或重复调用同一有状态层。
@@ -571,7 +575,8 @@ def export_to_nir(
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
     :raises ValueError: If ``dt`` is non-finite or non-positive, NIR infers an
-        incorrect convolution output shape, CUBALIF decay parameters cannot
+        incorrect convolution output shape, PLIF ``sigmoid(w)`` is outside the
+        open interval (0, 1), CUBALIF decay parameters cannot
         be represented, or ``fuse_bn=True`` while ``net`` is still in training
         mode or a matched ``BatchNorm`` does not track running statistics
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,

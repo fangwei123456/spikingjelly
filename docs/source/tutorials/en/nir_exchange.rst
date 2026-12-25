@@ -123,6 +123,7 @@ An NIR graph contains nodes (``nodes``) and edges (``edges``). Nodes correspond 
 .. note::
 
     Export converts ``ParametricLIFNode`` to ``nir.LIF`` using the membrane time constant ``tau`` at export time. After importing, the time constant is no longer a learnable parameter.
+    In the parameter's original dtype, ``sigmoid(w)`` must lie strictly between 0 and 1 for the time constant to be finite and longer than one step.
 
 .. note::
 

@@ -1247,6 +1247,18 @@ def test_rejects_invalid_lif_time_constants(tau: float, r: float, match: str):
         nir_exchange.import_from_nir(graph)
 
 
+@pytest.mark.parametrize("w", [-1000.0, 1000.0, float("nan")])
+def test_export_rejects_unrepresentable_plif_before_writing(tmp_path: Path, w: float):
+    net = neuron.ParametricLIFNode().float()
+    with torch.no_grad():
+        net.w.fill_(w)
+    path = tmp_path / "plif.nir"
+    path.write_bytes(b"previous export")
+    with pytest.raises(ValueError, match="ParametricLIFNode.*sigmoid"):
+        nir_exchange.export_to_nir(net, torch.ones(1, 2), path)
+    assert path.read_bytes() == b"previous export"
+
+
 @pytest.mark.parametrize("decay_input", [True, False])
 def test_lif_near_one_step_preserves_threshold_decision(decay_input: bool):
     net = neuron.LIFNode(tau=1.0000005, decay_input=decay_input)

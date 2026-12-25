@@ -128,6 +128,7 @@ spikingjelly.activation_based.nir_exchange
 - NIR export preserves registered memories and voltage traces and keeps FX tensor constants off the original model.
 - In-memory NIR exchange keeps model and graph weights independent.
 - NIR import preserves input decay near one-step LIF time constants and accepts rounded one-step CubaLIF time constants.
+- NIR export rejects saturated or invalid PLIF decay values before writing a file.
 - NIR export rejects incorrect Conv2d output shapes, shared stateful layers, flattening across the batch and additions that would change results.
 - NIR exchange rejects ambiguous inputs and outputs, and import rejects explicit delays on feedback paths to avoid an extra time step.
 
