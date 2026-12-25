@@ -138,6 +138,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Importing CartPole examples preserves the caller's random seeds and cuDNN settings.
 - `SubprocVecEnv` rejects mismatched action counts before any worker advances, preventing hangs.
 - ILC-SAN and Noisy-SAN save a best checkpoint even for short or negative-reward runs, and support CPU evaluation with `--start_model_idx`.
+- ILC-SAN and Noisy-SAN save actor weights and normalization statistics together in each `.pt` checkpoint. For direct loading, read `state_dict`, `mean` and `var` from the file.
 - ILC-SAN training honors `--device_id`, and Noisy-SAN resets its reward-based noise penalty for each model.
 - DSQN computes the mean maximum Q value over exactly `EVAL_LEN` steps, even when the last episode ends later.
 - DSQN stops at `--frame_num` even mid-episode and replaces checkpoints only after a successful write.

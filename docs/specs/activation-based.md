@@ -23,9 +23,13 @@ neurons, layers, and every capability built on them.
   The `rl` extra supplies Gymnasium. Both termination and truncation end an
   episode, but only termination disables value bootstrapping. The subprocess
   environment returns the reset observation and keeps the final observation
-  in `info["terminal_observation"]`. It checks batch length before dispatching
-  any action. DSQN stores tuples of shared frames in replay and assembles
-  width-first arrays when the agent or trainer consumes them.
+  in `info["terminal_observation"]`. Only truncation without termination may
+  set `info["TimeLimit.truncated"]` to true. The worker group checks batch length
+  before dispatching any action. DSQN stores tuples of shared frames in replay
+  and assembles width-first arrays when the agent or trainer consumes them.
+  ILC-SAN and Noisy-SAN publish weights and observation statistics in a single
+  atomic checkpoint. The final checkpoint precedes any final best update.
+  Evaluation also accepts the previous weight and statistics file pair.
 
 ## Dependency edges
 

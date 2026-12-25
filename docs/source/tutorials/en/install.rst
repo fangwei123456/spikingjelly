@@ -230,6 +230,11 @@ dependencies, extensions or configuration.
 Other optional dependencies
 ------------------------------
 
+The ``rl`` extra includes Box2D. If Gymnasium needs to build ``box2d-py`` from
+source (for example, on Python 3.14 with Gymnasium 1.4), install a C++
+compiler and run ``uv pip install "swig==4.*"`` first. Prebuilt Box2D wheels
+do not require SWIG.
+
 .. list-table::
     :header-rows: 1
     :widths: 35 65

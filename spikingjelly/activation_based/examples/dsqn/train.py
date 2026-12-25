@@ -1,6 +1,5 @@
 import argparse
 import os
-from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
@@ -9,6 +8,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 import ptan
 from spikingjelly.activation_based import functional
+from spikingjelly.activation_based.examples._rl_checkpoint import _save_checkpoint
 from utils import atari_wrappers, common, model
 
 PLAY_STEPS = 4
@@ -16,14 +16,6 @@ MODEL_SAVE_FREQUENCY = 10**5
 
 # Full evaluation phases of length T (Double DQN)
 EVAL_LEN = 125000
-
-
-def _save_checkpoint(state, path):
-    # A failed write must leave the previous checkpoint intact.
-    with TemporaryDirectory(dir=os.path.dirname(path)) as tmp_dir:
-        tmp_path = os.path.join(tmp_dir, "checkpoint.pth")
-        torch.save(state, tmp_path)
-        os.replace(tmp_path, path)
 
 
 def make_env(params, training=True):

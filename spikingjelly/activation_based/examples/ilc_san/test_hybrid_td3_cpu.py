@@ -8,6 +8,7 @@ import torch
 from ilc_san import PopSpikeActor
 from replay_buffer_norm import ReplayBuffer
 from spikingjelly.activation_based import functional
+from spikingjelly.activation_based.examples._rl_checkpoint import _load_san_checkpoint
 
 
 @torch.no_grad()
@@ -40,8 +41,9 @@ def test_mujoco_render(
         clip_limit=norm_clip_limit,
         norm_update_every=1,
     )
-    with open(mean_var_file, "rb") as f:
-        replay_buffer.mean, replay_buffer.var = pickle.load(f)
+    state, replay_buffer.mean, replay_buffer.var = _load_san_checkpoint(
+        san_model_file, mean_var_file
+    )
 
     # SAN
     san = PopSpikeActor(
@@ -58,7 +60,7 @@ def test_mujoco_render(
         act_limit,
     )
 
-    san.load_state_dict(torch.load(san_model_file, map_location="cpu"))
+    san.load_state_dict(state)
     san.to(device)
 
     o, _ = test_env.reset()

@@ -13,6 +13,7 @@ from core_cuda import MLPQFunction
 from ilc_san import PopSpikeActor
 from replay_buffer_norm import ReplayBuffer
 from spikingjelly.activation_based import functional
+from spikingjelly.activation_based.examples._rl_checkpoint import _save_san_checkpoint
 
 
 def setup_seed(seed):
@@ -215,12 +216,6 @@ def spike_td3(
     model_dir.mkdir(parents=True, exist_ok=True)
     model_prefix = model_dir / f"model{model_idx}"
 
-    def save_model(tag):
-        torch.save(ac.san.cpu().state_dict(), f"{model_prefix}_{tag}.pt")
-        ac.san.to(device)
-        with open(f"{model_prefix}_{tag}_mean_var.p", "wb") as f:
-            pickle.dump([replay_buffer.mean, replay_buffer.var], f)
-
     total_steps = steps_per_epoch * epochs
     env.action_space.seed(seed)
     o, _ = env.reset(seed=seed)
@@ -263,19 +258,18 @@ def spike_td3(
                 test_mean_reward,
             )
 
+            if epoch == epochs:
+                _save_san_checkpoint(f"{model_prefix}_last.pt", ac.san, replay_buffer)
+                with open(f"{model_prefix}_test_rewards.p", "wb") as f:
+                    pickle.dump([save_test_reward, save_test_reward_steps], f)
             if (
                 epoch % save_freq == 0 or epoch == epochs
             ) and test_mean_reward > max_test_reward:
-                save_model("best")
+                _save_san_checkpoint(f"{model_prefix}_best.pt", ac.san, replay_buffer)
                 max_test_reward = test_mean_reward
-            if epoch == epochs:
-                save_model("last")
 
     env.close()
     test_env.close()
-
-    with open(f"{model_prefix}_test_rewards.p", "wb") as f:
-        pickle.dump([save_test_reward, save_test_reward_steps], f)
 
 
 if __name__ == "__main__":

@@ -208,6 +208,10 @@ sdist 的 ``--no-binary`` 等参数。可编辑安装中修改 ``.cu`` 或头文
 其他可选依赖
 --------------------------
 
+``rl`` 包含 Box2D。如果 Gymnasium 需要从源码构建 ``box2d-py`` （例如在 Python 3.14
+上使用 Gymnasium 1.4），请先安装 C++ 编译器并运行 ``uv pip install "swig==4.*"``。
+使用预编译的 Box2D wheel 时无需安装 SWIG。
+
 .. list-table::
     :header-rows: 1
     :widths: 35 65

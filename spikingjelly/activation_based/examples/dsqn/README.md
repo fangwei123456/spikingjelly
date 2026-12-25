@@ -4,6 +4,8 @@
 ## Dependencies
 
 Install the reinforcement learning dependencies from the repository root.
+If Box2D builds from source, first install a C++ compiler and run
+`uv pip install "swig==4.*"`.
 
 ```shell
 uv pip install -e ".[rl]"

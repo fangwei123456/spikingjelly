@@ -19,12 +19,9 @@ def worker(remote, parent_remote, env_fn_wrapper):
         if cmd == "step":
             ob, reward, terminated, truncated, info = env.step(data)
             done = terminated or truncated
+            info = {**info, "TimeLimit.truncated": truncated and not terminated}
             if done:
-                info = {
-                    **info,
-                    "terminal_observation": deepcopy(ob),
-                    "TimeLimit.truncated": truncated and not terminated,
-                }
+                info["terminal_observation"] = deepcopy(ob)
                 ob, _ = env.reset()
             remote.send((ob, reward, done, info))
         elif cmd == "reset":
@@ -250,7 +247,7 @@ def _step_actor_critic(envs, actions, model, device, gamma):
     next_state, reward, done, infos = envs.step(actions)
     rewards = torch.as_tensor(reward, dtype=torch.float32, device=device).unsqueeze(1)
     # The mask ends the return recursion, so include the timeout value in the reward.
-    timeouts = [i for i, info in enumerate(infos) if info.get("TimeLimit.truncated")]
+    timeouts = [i for i, info in enumerate(infos) if info["TimeLimit.truncated"]]
     if timeouts:
         final_obs = np.stack([infos[i]["terminal_observation"] for i in timeouts])
         _, values = model(
