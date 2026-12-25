@@ -762,7 +762,7 @@ def integrate_events_by_fixed_duration(
     :param events: 一个字典，其键为 ``['t', 'x', 'y', 'p']``，值为 ``numpy.ndarray``
     :type events: dict
 
-    :param duration: 每帧的时间时长
+    :param duration: 每帧的时长，必须为正，单位与事件时间戳相同
     :type duration: int
 
     :param H: 帧的高度
@@ -774,6 +774,7 @@ def integrate_events_by_fixed_duration(
     :return: 帧，形状为 ``[T, 2, H, W]``。``T`` 至少为 1：若所有事件的时间戳相同，
         则全部事件积分到同一帧中。
     :rtype: np.ndarray
+    :raises ValueError: 若 ``duration <= 0``。
 
     ----
 
@@ -786,7 +787,7 @@ def integrate_events_by_fixed_duration(
     :param events: a dict whose keys are ``['t', 'x', 'y', 'p']`` and values are ``numpy.ndarray``
     :type events: dict
 
-    :param duration: the time duration of each frame
+    :param duration: Positive frame duration in the same units as event timestamps.
     :type duration: int
 
     :param H: the height of frame
@@ -798,7 +799,11 @@ def integrate_events_by_fixed_duration(
     :return: frames with shape ``[T, 2, H, W]``. ``T`` is at least 1: if all
         events share one timestamp, they are integrated into a single frame.
     :rtype: np.ndarray
+    :raises ValueError: If ``duration <= 0``.
     """
+    if duration <= 0:
+        raise ValueError("duration must be positive")
+
     x = events["x"]
     y = events["y"]
     t = events["t"]
@@ -851,7 +856,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
     :param output_dir: 保存帧的输出目录
     :type output_dir: str
 
-    :param duration: 每帧的时间时长
+    :param duration: 每帧的时长，必须为正，单位与事件时间戳相同
     :type duration: int
 
     :param H: 帧的高度
@@ -866,6 +871,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
 
     :return: 帧的数量
     :rtype: int
+    :raises ValueError: 若 ``duration <= 0``。
 
     ----
 
@@ -884,7 +890,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
     :param output_dir: output directory for saving the frames
     :type output_dir: str
 
-    :param duration: the time duration of each frame
+    :param duration: Positive frame duration in the same units as event timestamps.
     :type duration: int
 
     :param H: the height of frame
@@ -899,6 +905,7 @@ def integrate_events_file_to_frames_file_by_fixed_duration(
 
     :return: number of frames saved
     :rtype: int
+    :raises ValueError: If ``duration <= 0``.
     """
     frames = integrate_events_by_fixed_duration(loader(events_np_file), duration, H, W)
     fname, _ = os.path.splitext(os.path.basename(events_np_file))

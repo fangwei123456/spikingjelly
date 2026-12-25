@@ -89,6 +89,12 @@ def test_fixed_duration_preserves_all_events():
     assert np.array_equal(frames.sum(axis=(1, 2, 3)), np.array([2, 2]))
 
 
+@pytest.mark.parametrize("duration", [0, -1])
+def test_fixed_duration_rejects_nonpositive_duration(duration: int) -> None:
+    with pytest.raises(ValueError, match="duration must be positive"):
+        utils.integrate_events_by_fixed_duration(_events(), duration, H=2, W=2)
+
+
 def test_event_file_integration_writes_frames_archive(tmp_path):
     events_file = tmp_path / "events.npz"
     output_dir = tmp_path / "frames"
