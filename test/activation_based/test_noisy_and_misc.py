@@ -420,6 +420,19 @@ def test_quantizers_keep_their_straight_through_gradients():
     torch.testing.assert_close(x.grad, torch.tensor([1.0, 2.0, 2.0, 1.0]))
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_clamp_by_linear_maps_constant_input_to_zero(dtype):
+    x = torch.full((3,), 256.0, dtype=dtype)
+    assert torch.equal(quantize.clamp_by_linear(x), torch.zeros_like(x))
+
+
+def test_clamp_by_linear_does_not_overflow_small_integers():
+    x = torch.tensor([-128, 0, 127], dtype=torch.int8)
+    torch.testing.assert_close(
+        quantize.clamp_by_linear(x, eps=1.0), torch.tensor([0.0, 0.5, 255 / 256])
+    )
+
+
 def test_multi_level_spike_count_quantizer_uses_windowed_gradient():
     x = torch.tensor([[-0.25, 0.5, 4.25]], requires_grad=True)
 

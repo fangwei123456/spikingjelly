@@ -79,6 +79,11 @@ spikingjelly.activation_based.nir_exchange
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.quantize
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``clamp_by_linear`` returns zeros instead of ``nan`` for constant inputs whose magnitude or precision rounded the default ``eps`` away, and no longer overflows on small integer types.
+
 spikingjelly.activation_based.encoding
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
