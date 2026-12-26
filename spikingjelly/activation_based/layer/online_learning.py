@@ -7,6 +7,7 @@ import torch.nn.functional as F
 
 from .. import base, functional, neuron, surrogate
 from ..functional.neuron import _lif_step_with_charge
+from ..neuron.online_learning import _check_online_leaf, _check_online_states
 from .stateless_wrapper import Conv1d, Conv2d, Conv3d, Linear, WSConv2d, WSLinear
 
 __all__ = ["OTTTLIF", "DPETLIF"]
@@ -92,6 +93,7 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
             **kwargs,
         )
         self.projection = projection
+        _check_online_leaf(self)
         self.tau = tau
         self.decay_input = decay_input
         self.register_memory("trace", None)
@@ -109,6 +111,7 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         step_mode: str,
     ) -> tuple[object, ...]:
         # Voltage has the shape and dtype of the current, known only after projection.
+        _check_online_states(self, states)
         return states
 
     def _project(self, x, trace, bias_trace=None):
@@ -221,7 +224,8 @@ class OTTTLIF(_ProjectedLIF):
         :param store_v_seq: 记录重置后电压，默认 False。开启时每步复制 ``v_seq``。
         :type store_v_seq: bool
         :raises TypeError: 投影类型不受支持。
-        :raises ValueError: 步进模式、填充、时间常数、阈值或状态形状不符合要求。
+        :raises ValueError: 含嵌套 ``MemoryModule``，或步进模式、填充、时间常数、
+            阈值、状态数量或形状无效。
 
         ----
 
@@ -266,7 +270,8 @@ class OTTTLIF(_ProjectedLIF):
             Enabling this copies the history every step.
         :type store_v_seq: bool
         :raises TypeError: The projection type is unsupported.
-        :raises ValueError: Invalid step mode, padding, tau, voltage or state shape.
+        :raises ValueError: Nested ``MemoryModule`` or invalid step mode, padding,
+            tau, voltage, state count or shape.
         """
         super().__init__(
             projection,
@@ -280,14 +285,14 @@ class OTTTLIF(_ProjectedLIF):
             store_v_seq=store_v_seq,
         )
 
-    def _training_step(self, x, v, trace):
+    def _training_step(self, x, v, trace, *extra):
         with torch.no_grad():
             trace = (
                 x.clone()
                 if trace is None
                 else torch.add(x, trace.to(x), alpha=1.0 - 1.0 / self.tau)
             )
-        return self._lif_step(self._project(x, trace), v, trace)
+        return self._lif_step(self._project(x, trace), v, trace, *extra)
 
 
 class DPETLIF(_ProjectedLIF):
@@ -336,7 +341,8 @@ class DPETLIF(_ProjectedLIF):
         :param store_v_seq: 记录重置后电压，默认 False。开启时每步复制 ``v_seq``。
         :type store_v_seq: bool
         :raises TypeError: 投影或替代函数类型不受支持。
-        :raises ValueError: 步进模式、填充、时间常数、阈值、状态形状或替代函数配置无效。
+        :raises ValueError: 含嵌套 ``MemoryModule``，或步进模式、填充、时间常数、
+            阈值、状态数量、形状或替代函数配置无效。
 
         ----
 
@@ -376,8 +382,8 @@ class DPETLIF(_ProjectedLIF):
             Enabling this copies the history every step.
         :type store_v_seq: bool
         :raises TypeError: Unsupported projection or surrogate type.
-        :raises ValueError: Invalid surrogate settings, step mode, padding,
-            time constant, threshold or state shape.
+        :raises ValueError: Nested ``MemoryModule`` or invalid surrogate settings, step mode,
+            padding, time constant, threshold, state count or shape.
         """
         super().__init__(
             projection,
@@ -428,8 +434,11 @@ class DPETLIF(_ProjectedLIF):
         decay = phi.to(x).view(-1, *([1] * (x.ndim - 1)))
         return torch.addcmul(x, trace.to(x), decay), bias_trace
 
-    def _training_step(self, x, v, trace, phi, bias_trace=None):
+    def _training_step(self, x, v, trace, phi, *extra):
         self._check_surrogate()
+        bias_trace = None
+        if self.projection.bias is not None:
+            bias_trace, *extra = extra
         trace, bias_trace = self._update_traces(x, trace, phi, bias_trace)
         current = self._project(x, trace, bias_trace)
         spike, v, h = _lif_step_with_charge(
@@ -452,4 +461,4 @@ class DPETLIF(_ProjectedLIF):
         states = (v, trace, phi_next)
         if bias_trace is not None:
             states += (bias_trace,)
-        return (spike,), states
+        return (spike,), (*states, *extra)

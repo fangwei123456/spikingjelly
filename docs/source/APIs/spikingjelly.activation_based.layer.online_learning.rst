@@ -12,6 +12,18 @@ needed. Other layers can use ordinary PyTorch operations and
 A stateless readout uses only current spikes. For a training loop, see
 :func:`~spikingjelly.activation_based.learning.online_learning.ottt_online_training`.
 
+SLTT、OTTT 和 DPET 层自行管理时间状态。投影和替代函数的子树中不能有
+``MemoryModule``。需要独立状态的模块放在外层网络中。局部 ``functional_forward``
+按注册顺序接收与 ``tuple(leaf.memories())`` 等长的状态，保留额外登记的状态。
+整网请使用 ``base.to_functional_forward(net)`` 和 ``tuple(base.extract_memories(net))``。
+
+SLTT, OTTT and DPET own their temporal state. Projections and surrogates must
+contain no ``MemoryModule`` at any depth. Place stateful operations in the outer
+network. Local ``functional_forward`` accepts exactly one state per registered
+memory in registration order and preserves additional registered states.
+For a network use ``base.to_functional_forward(net)`` with
+``tuple(base.extract_memories(net))``.
+
 规则与更新时机 | Rules and update timing
 --------------------------------------------
 

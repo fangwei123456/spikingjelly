@@ -221,6 +221,58 @@ def test_frozen_projection_preserves_input_gradient(pair):
     assert conv.weight.grad is None and conv.bias.grad is None
 
 
+@pytest.mark.parametrize(
+    "make_leaf",
+    [
+        neuron.SLTTLIFNode,
+        lambda: layer.OTTTLIF(layer.WSLinear(3, 2)),
+        lambda: layer.DPETLIF(nn.Linear(3, 2)),
+        lambda: layer.DPETLIF(nn.Linear(3, 2, bias=False)),
+    ],
+)
+@pytest.mark.parametrize("training", [True, False])
+def test_online_leaf_uses_only_its_registered_states(make_leaf, training):
+    leaf = make_leaf().train(training)
+    x = torch.randn(4, 3)
+    initial = tuple(leaf.memories())
+    for wrong in (initial[:-1], initial + (None,)):
+        with pytest.raises(ValueError, match="states"):
+            leaf.functional_forward((x,), wrong)
+
+    leaf.register_memory("aux", torch.tensor(1.0))
+    aux = torch.tensor(2.0)
+    states = (*initial, aux)
+    outputs, updated = leaf.functional_forward((x,), states)
+    assert len(updated) == len(states) and updated[-1] is aux
+    torch.testing.assert_close(
+        leaf.functional_forward((x,), states), (outputs, updated)
+    )
+    assert tuple(leaf.memories()) == (*initial, leaf.aux)
+    assert leaf.aux.item() == 1
+    torch.testing.assert_close(leaf(x), outputs[0])
+    torch.testing.assert_close(tuple(leaf.memories())[:-1], updated[:-1])
+    assert leaf.aux.item() == 1
+
+
+def test_online_leaves_reject_indirect_stateful_children():
+    class StatefulSurrogate(surrogate.Sigmoid):
+        def __init__(self):
+            super().__init__()
+            self.hidden = nn.Sequential(neuron.IFNode())
+
+        def forward(self, x):
+            return self.hidden(x)
+
+    with pytest.raises(ValueError, match=r"surrogate_function\.hidden\.0"):
+        neuron.SLTTLIFNode(surrogate_function=StatefulSurrogate())
+    with pytest.raises(ValueError, match=r"surrogate_function\.hidden\.0"):
+        layer.OTTTLIF(nn.Linear(1, 1), surrogate_function=StatefulSurrogate())
+    projection = nn.Linear(1, 1)
+    projection.hidden = nn.Sequential(neuron.IFNode())
+    with pytest.raises(ValueError, match=r"projection\.hidden\.0"):
+        layer.DPETLIF(projection)
+
+
 @pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
 def test_explicit_steps_leave_caller_and_managed_state_unchanged(pair):
     net = pair(nn.Linear(3, 2), store_v_seq=True)

@@ -54,6 +54,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.learning
 
+- SLTT, OTTT and DPET layers reject nested `MemoryModule` instances and require one explicit state per registered memory. Place stateful operations outside these layers.
 - `ottt_online_training` requires matching batch and time dimensions, one model output tensor and a scalar loss per step. Select the training output explicitly for multi-output models.
 
 #### spikingjelly.activation_based.model
