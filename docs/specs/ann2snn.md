@@ -49,6 +49,13 @@ the operator's local input and output accumulators together. In
 retain state. Call `functional.reset_net(op)` before changing the query length (Q) or
 the source length (K/V) to clear all projections and the attention state.
 
+## SpikeZIP attention
+
+ViT and RoBERTa attention are plain modules. Select the step mode on the tree
+with `functional.set_step_mode`. The attention blocks do not traverse children
+or change their modes during forward. RoBERTa's `mask_time.t` counts steps so
+the static mask is added once between resets.
+
 ## Known limitations
 
 - Rate coding has no max-pooling rule.

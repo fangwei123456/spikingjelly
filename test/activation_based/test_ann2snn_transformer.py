@@ -1178,6 +1178,32 @@ def test_spikezip_softmax_layernorm_single_step_matches_multi_step_td():
 
 
 @torch.inference_mode()
+@pytest.mark.parametrize("family", ["roberta", "vit"])
+def test_spikezip_attention_explicit_replay(family):
+    torch.manual_seed(277)
+    if family == "roberta":
+        op = SpikeZIPRobertaSelfAttention(_TinyQRobertaSelfAttention(), 8)
+        kwargs = {"attention_mask": torch.randn(2, 1, 1, 5), "output_attentions": True}
+    else:
+        op = SpikeZIPViTSelfAttention(_TinyQViTSelfAttention(), 8)
+        kwargs = {}
+    op.eval()
+    assert not isinstance(op, base.MemoryModule)
+    run = base.to_functional_forward(op)
+    x = torch.randn(2, 5, 8) * 0.2
+    initial = tuple(base.extract_memories(op))
+    expected = op(x, **kwargs)
+    saved = tuple(base.extract_memories(op))
+    for _ in range(2):
+        outputs, updated = run((x,), initial, **kwargs)
+        torch.testing.assert_close(
+            outputs, expected if isinstance(expected, tuple) else (expected,)
+        )
+        torch.testing.assert_close(updated, saved)
+        assert all(a is b for a, b in zip(saved, base.memories(op)))
+
+
+@torch.inference_mode()
 def test_spikezip_roberta_attention_matches_qann_accumulated_output():
     torch.manual_seed(271)
     qann = _TinyQRobertaSelfAttention().eval()
@@ -1186,7 +1212,7 @@ def test_spikezip_roberta_attention_matches_qann_accumulated_output():
     attention_mask = torch.zeros(2, 1, 1, 5)
     qann_out = qann(x, attention_mask=attention_mask)[0]
 
-    snn.reset()
+    functional.reset_net(snn)
     accumulated = None
     for step in range(32):
         delta = x if step == 0 else torch.zeros_like(x)
@@ -1206,7 +1232,7 @@ def test_spikezip_roberta_attention_single_step_matches_multi_step():
     functional.set_step_mode(snn, "m")
     multi_seq = snn(x_seq, attention_mask=attention_mask)[0]
     functional.set_step_mode(snn, "s")
-    snn.reset()
+    functional.reset_net(snn)
     loop_seq = torch.stack(
         [snn(x, attention_mask=attention_mask)[0] for x in x_seq],
         dim=0,
@@ -1224,7 +1250,7 @@ def test_spikezip_roberta_attention_matches_qann_with_finite_mask():
     attention_mask = torch.randn(2, 1, 1, 5) * 0.1
     qann_out = qann(x, attention_mask=attention_mask)[0]
 
-    snn.reset()
+    functional.reset_net(snn)
     accumulated = None
     for step in range(32):
         delta = x if step == 0 else torch.zeros_like(x)
@@ -1250,7 +1276,7 @@ def test_spikezip_vit_attention_matches_qann_accumulated_output():
     x = torch.randn(2, 5, 8) * 0.2
     qann_out = qann(x)
 
-    snn.reset()
+    functional.reset_net(snn)
     accumulated = None
     for step in range(32):
         delta = x if step == 0 else torch.zeros_like(x)
@@ -1269,7 +1295,7 @@ def test_spikezip_vit_attention_single_step_matches_multi_step():
     functional.set_step_mode(snn, "m")
     multi_seq = snn(x_seq)
     functional.set_step_mode(snn, "s")
-    snn.reset()
+    functional.reset_net(snn)
     loop_seq = torch.stack([snn(x) for x in x_seq], dim=0)
 
     assert torch.allclose(multi_seq, loop_seq, atol=1e-6, rtol=1e-6)
