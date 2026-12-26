@@ -20,6 +20,11 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Registration fixes whether a memory is a queue. Register `base.TensorQueue()` for an empty history and reserve `None` for lazy tensor initialization.
 - `extract_memories` and `load_memories` copy queue containers while retaining tensor references. Use `module.queue` for live edits.
 
+#### spikingjelly.activation_based.layer
+
+- `RecurrentContainer` combines the previous output with each input and supports unequal feature widths with custom feedback.
+- Both existing recurrent containers keep their weight keys and store feedback in `history.y`. Use `history.reset()` to clear feedback or `functional.reset_net(container)` to reset all states.
+
 #### spikingjelly.activation_based.ann2snn
 
 - Built-in multi-input TD operators store cumulative inputs separately and expose `x_cum` as a read-only property. Unpack the old tuple before `y_cum` when restoring initialized explicit states.

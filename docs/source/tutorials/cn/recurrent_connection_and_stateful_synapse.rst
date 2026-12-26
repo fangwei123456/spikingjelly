@@ -12,10 +12,14 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 .. image:: ../../_static/tutorials/15_recurrent_connection_and_stateful_synapse/SRNN_example.*
     :width: 100%
 
-你可以给神经元增加一个回路，使它在 :math:`t` 时刻的输出 :math:`s[t]`，\
-会与下一个时刻的外界输入 :math:`x[t+1]` 相加，共同作为输入。这可以由 :class:`spikingjelly.activation_based.layer.ElementWiseRecurrentContainer` \
-实现。 :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.ElementWiseRecurrentContainer>` 是一个包装器，\
-给输入和输出形状相同的 ``sub_module`` 增加自连接。连接的形式可以使用用户自定义的逐元素函数操作 :math:`z=f(y, x)` 来实现。记 :math:`x[t]` 为 :math:`t` 时刻整个模块的输入，:math:`i[t]` 和 :math:`y[t]` 是 ``sub_module`` 的输入和输出（注意 :math:`y[t]` 同时也是整个模块的输出），则
+:class:`~spikingjelly.activation_based.layer.RecurrentContainer` 将上一步的输出
+和本步输入依次交给 ``combine(previous, current)``，再用 ``sub_module``
+计算本步输出。默认的 ``torch.add`` 要求每步输入、输出同形。
+若输出末维的宽度不同，请传入 ``out_features`` 和能处理这两种宽度的
+``combine``。有状态的组合函数应写成 ``nn.Module``，以便一起管理其状态。
+
+记本步外部输入为 :math:`x[t]`，子模块的输入和输出分别为 :math:`i[t]` 和
+:math:`y[t]`，则
 
 .. math::
 
@@ -23,7 +27,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 
 其中 :math:`f` 是用户自定义的逐元素操作。默认 :math:`y[-1] = 0`。
 
-用 ``ElementWiseRecurrentContainer`` 包装一个 IF 神经元，逐元素操作设置为加法，因而
+用 ``RecurrentContainer`` 包装一个 IF 神经元，逐元素操作设置为加法，因而
 
 .. math::
 
@@ -39,10 +43,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
     T = 8
     N = 1
 
-    def element_wise_add(y, x):
-        return x + y
-
-    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), element_wise_add)
+    net = layer.RecurrentContainer(neuron.IFNode())
     print(net)
     x = torch.zeros([T, N])
     x[0] = 1.5
@@ -51,7 +52,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 
     functional.reset_net(net)
 
-模块结构中的函数地址随运行变化，其后的脉冲输出为：
+脉冲输出如下。
 
 .. code-block:: bash
 
@@ -63,6 +64,26 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
     5 x[t]=tensor([0.]), s[t]=tensor([1.])
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
+
+反馈 ``history.y`` 和神经元的 ``sub_module.v`` 分别登记。
+``net.history.reset()`` 仅清除反馈，``functional.reset_net(net)`` 重置两者。
+截断反向传播时用 ``functional.detach_net(net)`` 同时分离两条梯度路径。
+若普通前向在序列中途失败，请在复用前重置网络。显式调用时即使抛出异常，
+也会恢复调用前的状态。
+
+.. code-block:: python
+
+    import torch
+    from spikingjelly.activation_based import base, layer, neuron
+
+    net = layer.RecurrentContainer(neuron.IFNode())
+    step = base.to_functional_forward(net)
+    initial = tuple(base.extract_memories(net))
+    x = torch.tensor([[0.625]])
+    (first,), state = step((x,), initial)
+    (second,), _ = step((x,), state)
+    assert first.item() == 0 and second.item() == 1
+    assert tuple(base.extract_memories(net)) == initial
 
 可以发现，由于存在自连接，即便 :math:`t \ge 1` 时 :math:`x[t]=0`，由于输出的脉冲能传回到输入，神经元也能持续释放脉冲。
 

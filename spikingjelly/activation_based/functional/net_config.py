@@ -191,6 +191,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
         :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
         :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
+        :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
         :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
         :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
         的子模块（不包含包装器本身）的 ``step_mode`` 不会被改变。
@@ -230,6 +231,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
         :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
         :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
+        :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
         :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
         :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
         will not be changed.
@@ -254,7 +256,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
     :raises ValueError: Propagated if a module rejects the provided ``step_mode`` in its setter
     """
     from ..layer import (
-        ElementWiseRecurrentContainer,
+        RecurrentContainer,
         LinearRecurrentContainer,
         MultiStepContainer,
         SeqToANNContainer,
@@ -269,7 +271,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         SeqToANNContainer,
         TLastMultiStepContainer,
         TLastSeqToANNContainer,
-        ElementWiseRecurrentContainer,
+        RecurrentContainer,
         LinearRecurrentContainer,
     )
     # step_mode of sub-modules in keep_step_mode_instance will not be changed

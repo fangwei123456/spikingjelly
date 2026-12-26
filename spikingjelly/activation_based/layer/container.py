@@ -1,4 +1,4 @@
-from typing import Callable
+from typing import Callable, Iterable, Optional
 
 import torch
 import torch.nn as nn
@@ -13,12 +13,13 @@ __all__ = [
     "TLastMultiStepContainer",
     "TLastSeqToANNContainer",
     "StepModeContainer",
+    "RecurrentContainer",
     "ElementWiseRecurrentContainer",
     "LinearRecurrentContainer",
 ]
 
 
-def _check_step_mode(block: nn.Sequential):
+def _check_step_mode(block: Iterable[nn.Module]) -> None:
     for m in block:
         if getattr(m, "step_mode", "s") != "s":
             raise ValueError(
@@ -170,10 +171,136 @@ class StepModeContainer(nn.Sequential, base.StepModule):
         return functional.seq_to_ann_forward(x, (super().forward,))
 
 
-class ElementWiseRecurrentContainer(base.MemoryModule):
+class _RecurrentContainer(nn.Module, base.StepModule):
+    def __init__(self, out_features: Optional[int], step_mode: str) -> None:
+        super().__init__()
+        if out_features is not None and out_features <= 0:
+            raise ValueError("out_features must be positive.")
+        self.step_mode = step_mode
+        self.out_features = out_features
+        self.history = base.MemoryModule()
+        self.history.register_memory("y", None)
+
+    @property
+    def y(self) -> Optional[Tensor]:
+        return self.history.y
+
+    def forward(self, x: Tensor) -> Tensor:
+        sequence = self.step_mode == "m"
+        if sequence and x.shape[0] == 0:
+            raise ValueError("Recurrent input must have a non-empty time dimension.")
+        sample = x[0] if sequence else x
+        shape = sample.shape
+        if self.out_features is not None:
+            shape = (*shape[:-1], self.out_features)
+        previous = self.history.y
+        if previous is None:
+            previous = sample.new_zeros(shape)
+        elif not isinstance(previous, Tensor) or previous.shape != shape:
+            raise ValueError(
+                "Recurrent state shape does not match input; call reset_net(container) "
+                "before changing batch shape."
+            )
+
+        outputs = []
+        for current in x if sequence else (x,):
+            y = self.sub_module(self._combine(previous, current))
+            if not isinstance(y, Tensor) or y.shape != shape:
+                raise ValueError(f"Recurrent output must have feedback shape {shape}.")
+            self.history.y = previous = y
+            outputs.append(y)
+        return torch.stack(outputs) if sequence else previous
+
+    def extra_repr(self) -> str:
+        return f"step_mode={self.step_mode}"
+
+
+class RecurrentContainer(_RecurrentContainer):
     def __init__(
-        self, sub_module: nn.Module, element_wise_function: Callable, step_mode="s"
-    ):
+        self,
+        sub_module: nn.Module,
+        combine: Callable[[Tensor, Tensor], Tensor] = torch.add,
+        *,
+        out_features: Optional[int] = None,
+        step_mode: str = "s",
+    ) -> None:
+        r"""
+        **API Language** - :ref:`中文 <RecurrentContainer-init-cn>` | :ref:`English <RecurrentContainer-init-en>`
+
+        ----
+
+        .. _RecurrentContainer-init-cn:
+
+        * **中文**
+
+        逐步计算 ``y = sub_module(combine(previous, current))``。单步输入
+        ``[N, *]``，多步输入 ``[T, N, *]``，其中 ``T > 0``。该容器调度时间维，
+        子模块始终按单步运行。首步反馈为与输入同设备、同类型的零张量，
+        之后使用 ``history.y`` 保存的上一步输出。输出保留输入的时间维和批维。
+        调用 :func:`~spikingjelly.activation_based.functional.reset_net` 重置整个容器，
+        或调用 ``history.reset()`` 仅清空反馈。显式计算请使用 :func:`~spikingjelly.activation_based.base.to_functional_forward`。
+
+        :param sub_module: 将组合后的输入映射为当前输出的单步模块。
+        :type sub_module: torch.nn.Module
+        :param combine: 按前一步输出、当前输入的顺序接收张量，默认为 ``torch.add``。
+            有状态的组合函数应使用单步模块，以便登记其状态。
+        :type combine: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+        :param out_features: 输出末维宽度，必须为正。默认 ``None`` 要求每步输出与输入同形。
+            宽度不同时，``combine`` 需处理两种宽度。
+        :type out_features: Optional[int]
+        :param step_mode: ``"s"``（默认）处理单步，``"m"`` 顺序处理多步。
+        :type step_mode: str
+        :raises ValueError: 步进模式或宽度无效、时间维为空、反馈或输出形状不符时抛出。
+
+        ----
+
+        .. _RecurrentContainer-init-en:
+
+        * **English**
+
+        Compute ``y = sub_module(combine(previous, current))`` at each step.
+        Inputs are ``[N, *]`` or ``[T, N, *]`` with ``T > 0``. The container
+        schedules time while children run in single-step mode. Feedback starts
+        at zero on the input device and dtype. Each step stores its output in
+        ``history.y`` for the next step. Outputs retain the time and batch axes.
+        Use :func:`~spikingjelly.activation_based.functional.reset_net` to reset
+        the whole container or ``history.reset()`` to clear feedback alone.
+        For explicit execution use :func:`~spikingjelly.activation_based.base.to_functional_forward`.
+
+        :param sub_module: Single-step module mapping the combined input to the output.
+        :type sub_module: torch.nn.Module
+        :param combine: Takes the previous output followed by the current input.
+            Defaults to ``torch.add``. Use a single-step module for a stateful
+            function so its states are registered.
+        :type combine: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+        :param out_features: Positive output width along the last dimension.
+            With ``None`` (default), each output must match the input shape.
+            For unequal widths, ``combine`` must handle both widths.
+        :type out_features: Optional[int]
+        :param step_mode: ``"s"`` (default) for one step, ``"m"`` for a sequence.
+        :type step_mode: str
+        :raises ValueError: If a mode or width is invalid, time is empty, or a
+            feedback or output shape does not match.
+        """
+        super().__init__(out_features, step_mode)
+        _check_step_mode(sub_module.modules())
+        if isinstance(combine, nn.Module):
+            _check_step_mode(combine.modules())
+        self.sub_module = sub_module
+        # Keep the parameter paths of existing element-wise feedback modules.
+        self.element_wise_function = combine
+
+    def _combine(self, previous: Tensor, current: Tensor) -> Tensor:
+        return self.element_wise_function(previous, current)
+
+
+class ElementWiseRecurrentContainer(RecurrentContainer):
+    def __init__(
+        self,
+        sub_module: nn.Module,
+        element_wise_function: Callable,
+        step_mode: str = "s",
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <ElementWiseRecurrentContainer.__init__-cn>` | :ref:`English <ElementWiseRecurrentContainer.__init__-en>`
 
@@ -190,7 +317,9 @@ class ElementWiseRecurrentContainer(base.MemoryModule):
 
             i[t] = f(y[t-1], x[t])
 
-        其中 :math:`f` 是用户自定义的逐元素函数。我们默认 :math:`y[-1] = 0`。
+        其中 :math:`f` 是用户自定义的逐元素函数。默认 :math:`y[-1] = 0`。
+        与 :class:`RecurrentContainer` 共享调度逻辑。用 ``history.reset()`` 清空反馈，
+        用 ``functional.reset_net(container)`` 重置所有状态。
 
 
         .. Note::
@@ -220,7 +349,10 @@ class ElementWiseRecurrentContainer(base.MemoryModule):
 
             i[t] = f(y[t-1], x[t])
 
-        where :math:`f` is the user-defined element-wise function. We set :math:`y[-1] = 0`.
+        where :math:`f` is the user-defined element-wise function and :math:`y[-1] = 0`.
+        This uses the same schedule as :class:`RecurrentContainer`. Call
+        ``history.reset()`` to clear feedback or ``functional.reset_net(container)``
+        to reset all states.
 
         .. admonition:: Note
             :class: note
@@ -242,9 +374,12 @@ class ElementWiseRecurrentContainer(base.MemoryModule):
 
         .. code-block:: python
 
+            import torch
+            from spikingjelly.activation_based import functional, layer, neuron
+
             T = 8
-            net = ElementWiseRecurrentContainer(
-                neuron.IFNode(v_reset=None), element_wise_function=lambda x, y: x + y
+            net = layer.ElementWiseRecurrentContainer(
+                neuron.IFNode(v_reset=None), element_wise_function=torch.add
             )
             print(net)
             x = torch.zeros([T])
@@ -254,38 +389,13 @@ class ElementWiseRecurrentContainer(base.MemoryModule):
 
             functional.reset_net(net)
         """
-        super().__init__()
-        self.step_mode = step_mode
-        assert not hasattr(sub_module, "step_mode") or sub_module.step_mode == "s"
-        self.sub_module = sub_module
-        self.element_wise_function = element_wise_function
-        self.register_memory("y", None)
-
-    def materialize_states(
-        self,
-        inputs: tuple[Tensor, ...],
-        states: tuple[object, ...],
-        step_mode: str,
-    ) -> tuple[object, ...]:
-        x = inputs[0] if step_mode == "s" else inputs[0][0]
-        return (torch.zeros_like(x) if states[0] is None else states[0],)
-
-    def single_step_functional_forward(
-        self,
-        inputs: tuple[Tensor, ...],
-        states: tuple[object, ...],
-        **kwargs: object,
-    ) -> tuple[tuple[Tensor, ...], tuple[object, ...]]:
-        x = inputs[0]
-        y = states[0]
-        y = self.sub_module(self.element_wise_function(y, x))
-        return (y,), (y,)
+        super().__init__(sub_module, element_wise_function, step_mode=step_mode)
 
     def extra_repr(self) -> str:
         return f"element-wise function={self.element_wise_function}, step_mode={self.step_mode}"
 
 
-class LinearRecurrentContainer(base.MemoryModule):
+class LinearRecurrentContainer(_RecurrentContainer):
     def __init__(
         self,
         sub_module: nn.Module,
@@ -303,7 +413,7 @@ class LinearRecurrentContainer(base.MemoryModule):
 
         * **中文**
 
-        反馈具有一个时间步延迟；``reset()`` 只清除容器的 ``y``，
+        反馈具有一个时间步延迟。``history.reset()`` 只清除容器的 ``history.y``，
         使用 ``functional.reset_net(container)`` 同时清除子模块的时间状态。
         batch/前导维度改变前需要 reset；否则前向传播抛出 ``ValueError``。
         固定 ``rc.weight=[I,R]`` 且 ``bias=False`` 时，子模块接收 ``x[t]+R y[t-1]``。
@@ -344,8 +454,8 @@ class LinearRecurrentContainer(base.MemoryModule):
 
         * **English**
 
-        Feedback is delayed by one time step. ``reset()`` clears only the
-        container's ``y``; use ``functional.reset_net(container)`` to also clear
+        Feedback is delayed by one time step. ``history.reset()`` clears only
+        ``history.y``. Use ``functional.reset_net(container)`` to also clear
         temporal states of its child. Reset before changing batch/leading shape;
         otherwise forward raises ``ValueError``. With fixed ``rc.weight=[I,R]``
         and ``bias=False``, the child receives ``x[t]+R y[t-1]``.
@@ -388,11 +498,15 @@ class LinearRecurrentContainer(base.MemoryModule):
 
         .. code-block:: python
 
+            import torch
+            from torch import nn
+            from spikingjelly.activation_based import functional, layer, neuron
+
             in_features = 4
             out_features = 2
             T = 8
             N = 2
-            net = LinearRecurrentContainer(
+            net = layer.LinearRecurrentContainer(
                 nn.Sequential(
                     nn.Linear(in_features, out_features),
                     neuron.LIFNode(),
@@ -407,84 +521,10 @@ class LinearRecurrentContainer(base.MemoryModule):
 
             functional.reset_net(net)
         """
-        super().__init__()
-        self.step_mode = step_mode
-        assert not hasattr(sub_module, "step_mode") or sub_module.step_mode == "s"
-        self.sub_module_out_features = out_features
+        super().__init__(out_features, step_mode)
+        _check_step_mode(sub_module.modules())
         self.rc = nn.Linear(in_features + out_features, in_features, bias)
         self.sub_module = sub_module
-        self.register_memory("y", None)
 
-    def materialize_states(
-        self,
-        inputs: tuple[Tensor, ...],
-        states: tuple[object, ...],
-        step_mode: str,
-    ) -> tuple[object, ...]:
-        r"""
-        **API Language** - :ref:`中文 <LinearRecurrentContainer-materialize-cn>` | :ref:`English <LinearRecurrentContainer-materialize-en>`
-
-        ----
-
-        .. _LinearRecurrentContainer-materialize-cn:
-
-        * **中文**
-
-        根据输入确定循环输出状态的形状。状态为 ``None`` 时创建同 dtype/device
-        的零张量；否则检查 batch/前导维度与输出特征数，不改变输入状态或子模块。
-
-        :param inputs: 单步为 ``([N, *, in_features],)``，多步为
-            ``([T, N, *, in_features],)``；多步初始化要求 T>0。
-        :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(y,)``，y 为 None 或与输入具有相同 batch/前导维度、
-            dtype/device 的张量，末维为 out_features。
-        :type states: tuple[object, ...]
-        :param step_mode: ``"s"`` 或 ``"m"``。
-        :type step_mode: str
-        :return: 已初始化或已检查的 ``(y,)``，不原地修改状态。
-        :rtype: tuple[object, ...]
-        :raises ValueError: 非空循环状态的形状与当前输入不匹配。
-
-        ----
-
-        .. _LinearRecurrentContainer-materialize-en:
-
-        * **English**
-
-        Determine the recurrent output state shape from input. A None state creates
-        zeros with input dtype/device; otherwise check batch/leading dimensions and
-        output feature count, without changing input states or the child.
-
-        :param inputs: ``([N, *, in_features],)`` in single-step mode or
-            ``([T, N, *, in_features],)`` in multi-step mode; initialization needs T>0.
-        :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(y,)`` where y is None or a tensor with input batch/leading
-            dimensions and dtype/device, ending in out_features.
-        :type states: tuple[object, ...]
-        :param step_mode: ``"s"`` or ``"m"``.
-        :type step_mode: str
-        :return: Initialized or validated ``(y,)`` without in-place state changes.
-        :rtype: tuple[object, ...]
-        :raises ValueError: A non-None recurrent state shape mismatches current input.
-        """
-        x = inputs[0] if step_mode == "s" else inputs[0][0]
-        y = states[0]
-        if y is None:
-            y = x.new_zeros(*x.shape[:-1], self.sub_module_out_features)
-        elif y.shape != (*x.shape[:-1], self.sub_module_out_features):
-            raise ValueError(
-                "Recurrent state shape does not match input; call reset_net(container) "
-                "before changing batch shape."
-            )
-        return (y,)
-
-    def single_step_functional_forward(
-        self,
-        inputs: tuple[Tensor, ...],
-        states: tuple[object, ...],
-        **kwargs: object,
-    ) -> tuple[tuple[Tensor, ...], tuple[object, ...]]:
-        x = inputs[0]
-        y = states[0]
-        y = self.sub_module(self.rc(torch.cat((x, y), dim=-1)))
-        return (y,), (y,)
+    def _combine(self, previous: Tensor, current: Tensor) -> Tensor:
+        return self.rc(torch.cat((current, previous), dim=-1))

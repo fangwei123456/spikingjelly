@@ -123,6 +123,13 @@ optimization through model builders.
   `StepModeContainer` children in single-step mode, where they act as ordinary
   sequences. Multi-step containers and atomic step layers remain leaves.
 
+- **Recurrent scheduling.** `RecurrentContainer` calls
+  `sub_module(combine(previous, current))` and commits `history.y` after each
+  successful step. Its children stay in single-step mode. The shape must
+  match the input except for a declared output width. The linear form
+  preserves `rc(cat(current, previous))`, including parameter order. Reset
+  the network after a failed managed call. Use `history.reset()` only when
+  clearing feedback independently.
 - **DropConnect state.** With `invariant=True`, `DropConnectLinear` caches boolean
   connection masks until reset and applies them to the current parameters each
   step. Reinitialize old explicit invariant states. Subclasses customize mask

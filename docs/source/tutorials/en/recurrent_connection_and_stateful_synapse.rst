@@ -12,12 +12,15 @@ Recurrent connection is the connection from outputs to inputs, e.g., the SRNN(re
 .. image:: ../../_static/tutorials/15_recurrent_connection_and_stateful_synapse/SRNN_example.*
     :width: 100%
 
-You can feed a spiking layer's output back into its next input. For addition, the output :math:`s[t]` at time-step :math:`t` is added to the external input :math:`x[t+1]` as the next input. Use :class:`spikingjelly.activation_based.layer.ElementWiseRecurrentContainer` to implement this feedback.
+:class:`~spikingjelly.activation_based.layer.RecurrentContainer` calls
+``combine(previous, current)`` with the previous output and current input, then
+passes the result to ``sub_module``. The default ``torch.add`` expects matching
+input and output shapes. For a different output width, specify ``out_features``
+and a ``combine`` that handles both widths. Implement stateful feedback as an
+``nn.Module`` so the network can manage its states.
 
-:class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.ElementWiseRecurrentContainer>` wraps a ``sub_module`` whose input and output shapes match.
-
-The connection can be specified as a user-defined element-wise operation :math:`z=f(y, x)`. Denote :math:`x[t]` as the external input for the whole module (container and ``sub_module``) at time-step :math:`t`, :math:`i[t]` and :math:`y[t]` are the input and output of ``sub_module`` \
-(:math:`y[t]` is also the output of the whole module):
+Let :math:`x[t]` denote the external input and :math:`i[t]` and :math:`y[t]`
+the input and output of the wrapped module at step :math:`t`.
 
 .. math::
 
@@ -25,7 +28,7 @@ The connection can be specified as a user-defined element-wise operation :math:`
 
 where :math:`f` is a user-defined element-wise function. We regard :math:`y[-1] = 0`.
 
-Use ``ElementWiseRecurrentContainer`` to wrap one IF neuron. We set the element-wise function as addition:
+Use ``RecurrentContainer`` to wrap one IF neuron. We set the element-wise function as addition:
 
 .. math::
 
@@ -41,10 +44,7 @@ The external inputs are :math:`x[t]=[1.5, 0, ..., 0]`:
     T = 8
     N = 1
 
-    def element_wise_add(y, x):
-        return x + y
-
-    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), element_wise_add)
+    net = layer.RecurrentContainer(neuron.IFNode())
     print(net)
     x = torch.zeros([T, N])
     x[0] = 1.5
@@ -53,7 +53,7 @@ The external inputs are :math:`x[t]=[1.5, 0, ..., 0]`:
 
     functional.reset_net(net)
 
-After the module description (whose function address varies), the spike outputs are:
+The network produces the following spikes.
 
 .. code-block:: bash
 
@@ -65,6 +65,26 @@ After the module description (whose function address varies), the spike outputs 
     5 x[t]=tensor([0.]), s[t]=tensor([1.])
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
+
+The feedback ``history.y`` and the voltage ``sub_module.v`` have separate owners.
+Use ``net.history.reset()`` to clear only feedback, ``functional.reset_net(net)``
+to reset both, and ``functional.detach_net(net)`` to truncate both gradient paths.
+Reset the network before reuse if a normal call fails midway through a sequence.
+Explicit calls restore the original states even on failure.
+
+.. code-block:: python
+
+    import torch
+    from spikingjelly.activation_based import base, layer, neuron
+
+    net = layer.RecurrentContainer(neuron.IFNode())
+    step = base.to_functional_forward(net)
+    initial = tuple(base.extract_memories(net))
+    x = torch.tensor([[0.625]])
+    (first,), state = step((x,), initial)
+    (second,), _ = step((x,), state)
+    assert first.item() == 0 and second.item() == 1
+    assert tuple(base.extract_memories(net)) == initial
 
 We can find that even when :math:`t \ge 1`, :math:`x[t]=0`, the neuron can still fire spikes because of the recurrent connection.
 

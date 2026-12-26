@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from spikingjelly.activation_based import functional, layer, neuron
+from spikingjelly.activation_based import base, functional, layer, memopt, neuron
 
 
 def test_delay_step_matches_sequence_delay_and_gradients():
@@ -271,7 +271,7 @@ def test_elementwise_recurrent_container_accumulates_and_reset_clears_state():
     x_seq = torch.tensor([[1.0], [2.0], [3.0]])
 
     assert torch.equal(module(x_seq), torch.tensor([[1.0], [3.0], [6.0]]))
-    module.reset()
+    functional.reset_net(module)
     assert torch.equal(module(x_seq), torch.tensor([[1.0], [3.0], [6.0]]))
 
 
@@ -307,6 +307,126 @@ def test_recurrent_containers_expose_wrapped_neuron_v_seq_in_multi_step_mode(
 
     functional.reset_net(container)
     assert inner.v_seq is None
+
+
+def test_recurrent_explicit_replay_includes_body_and_feedback_states():
+    class Feedback(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.filter = neuron.IFNode()
+
+        def forward(self, previous, current):
+            return self.filter(previous) + current
+
+    net = layer.RecurrentContainer(neuron.IFNode(), Feedback())
+    assert not isinstance(net, base.MemoryModule)
+    assert list(dict(base.named_memories(net))) == [
+        "history.y",
+        "sub_module.v",
+        "element_wise_function.filter.v",
+    ]
+    initial = tuple(base.extract_memories(net))
+    step = base.to_functional_forward(net)
+    x = torch.tensor([[0.625]])
+    for _ in range(2):
+        (out,), states = step((x,), initial)
+        torch.testing.assert_close(out, torch.zeros_like(x))
+        torch.testing.assert_close(states[1], x)
+        assert tuple(base.extract_memories(net)) == initial
+
+    functional.set_step_mode(net, "m")
+    assert net.sub_module.step_mode == net.element_wise_function.filter.step_mode == "s"
+    seq = x.expand(4, 1, 1).requires_grad_()
+    (out,), states = step((seq,), initial)
+    torch.testing.assert_close(out.flatten(), torch.tensor([0.0, 1.0, 1.0, 1.0]))
+    torch.testing.assert_close(net(seq), out)
+    torch.testing.assert_close(tuple(base.extract_memories(net)), states)
+    functional.detach_net(net)
+    assert all(not t.requires_grad for t in base.memories(net))
+    net.history.reset()
+    assert net.y is None and isinstance(net.sub_module.v, torch.Tensor)
+    functional.reset_net(net)
+    assert tuple(base.extract_memories(net)) == initial
+
+
+def test_recurrent_errors_do_not_broadcast_or_leak_explicit_states():
+    net = layer.ElementWiseRecurrentContainer(
+        neuron.IFNode(store_v_seq=True), torch.add
+    )
+    net(torch.full((2, 1), 0.5))
+    with pytest.raises(ValueError, match="reset_net"):
+        net(torch.ones(1, 1))
+    functional.set_step_mode(net, "m")
+    saved = tuple(base.extract_memories(net))
+    trace = net.sub_module.v_seq
+
+    def fail_after_first_step(module, inputs):
+        if inputs[0].min() > 1:
+            raise RuntimeError("interrupted sequence")
+
+    net.sub_module.register_forward_pre_hook(fail_after_first_step)
+    with pytest.raises(RuntimeError, match="interrupted sequence"):
+        base.to_functional_forward(net)(
+            (torch.tensor([[[1.0]], [[2.0]]]),), (None, 0.0)
+        )
+    assert all(a is b for a, b in zip(saved, base.memories(net)))
+    assert net.sub_module.v_seq is trace
+
+    with pytest.raises(ValueError, match="feedback shape"):
+        layer.LinearRecurrentContainer(nn.Identity(), 4, 2)(torch.rand(2, 4))
+    with pytest.raises(ValueError, match="step_mode"):
+        layer.RecurrentContainer(nn.Sequential(neuron.IFNode(step_mode="m")))
+
+
+@pytest.mark.parametrize("chunks", [1, 2])
+def test_recurrent_checkpoint_matches_packed_linear_and_preserves_gradients(chunks):
+    torch.manual_seed(12)
+    net = layer.LinearRecurrentContainer(
+        nn.Sequential(nn.Linear(4, 2), neuron.IFNode()), 4, 2, step_mode="m"
+    )
+    assert list(dict(net.named_parameters())) == [
+        "rc.weight",
+        "rc.bias",
+        "sub_module.0.weight",
+        "sub_module.0.bias",
+    ]
+    reference = copy.deepcopy(net)
+    x = (torch.randn(6, 3, 4) * 5).requires_grad_()
+    previous = x.new_zeros(3, 2)
+    expected = []
+    for current in x:
+        drive = reference.rc(torch.cat((current, previous), dim=-1))
+        previous = reference.sub_module(drive)
+        expected.append(previous)
+    expected = torch.stack(expected)
+    assert expected.count_nonzero() > 0
+
+    wrapped = memopt.checkpoint_module(net, chunks=chunks)
+    actual = wrapped(x)
+    saved = tuple(base.extract_memories(net))
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    torch.testing.assert_close(saved, (previous, reference.sub_module[1].v))
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum() + saved[1].sum(), (x, *net.parameters())),
+        torch.autograd.grad(
+            expected.sum() + reference.sub_module[1].v.sum(),
+            (x, *reference.parameters()),
+        ),
+    )
+    assert all(a is b for a, b in zip(saved, base.memories(net)))
+
+
+def test_recurrent_custom_width_and_argument_order():
+    def combine(previous, current):
+        return current[:, :2] - previous
+
+    net = layer.RecurrentContainer(
+        nn.Identity(), combine, out_features=2, step_mode="m"
+    )
+    x = torch.tensor([[[3.0, 4.0, 0.0]], [[4.0, 8.0, 1.0]]])
+    torch.testing.assert_close(net(x), torch.tensor([[[3.0, 4.0]], [[1.0, 4.0]]]))
+    net.double()
+    assert net.y.dtype == torch.float64
 
 
 def test_drop_connect_p_zero_keeps_connections_when_sampler_returns_zero(monkeypatch):
