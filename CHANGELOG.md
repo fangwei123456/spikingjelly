@@ -62,6 +62,10 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
+#### spikingjelly.activation_based.quantize
+
+- `clamp_by_linear` returns zeros instead of `nan` for constant inputs whose magnitude or precision rounded `eps` away.
+
 #### spikingjelly.activation_based.encoding
 
 - Linear `LatencyEncoder` uses FP32 for FP16 and BF16 inputs to prevent low-precision
