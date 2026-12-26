@@ -44,7 +44,7 @@ neurons, layers, and every capability built on them.
 | `precision` | `functional`, `layer`, `neuron`, `ops` |
 | `distributed` | `base`, `functional`, `neuron`, `surrogate`, `precision`, `_cuda_graph` |
 | `op_counter` | `neuron` |
-| exchange modules | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate` |
+| exchange modules | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate`, `ann2snn.modules` (NIR voltage scalers) |
 
 `memopt` and `precision` do not import `distributed`. `distributed` gets memory
 optimization through model builders.
@@ -78,8 +78,8 @@ optimization through model builders.
   one copy; distinct views need not share storage. Nested scopes restore original
   bindings and queue identities even on setup or execution failure. External
   aliases and other attributes are not isolated. Evaluation fusion and NIR shape
-  inference use detached copies and remove their FX tensor constants. NIRTorch's
-  separate trace can leave constants on the original model with `fuse_bn=False`.
+  inference use detached copies and remove their FX tensor constants. NIRTorch
+  retraces the resulting FX graph module, so its constants stay off the original model.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple
@@ -129,8 +129,19 @@ optimization through model builders.
 
 ## Exchange
 
-- **`nir_exchange`** imports and exports. Imported graphs carry explicit state, so
-  `reset_net` does not affect state a caller already holds.
+- **`nir_exchange`** imports and exports. A single mapped layer returns a node in
+  memory. Files always store a graph. Import accepts both and returns a graph module
+  with explicit state, including delay history, so `reset_net` does not affect
+  state a caller already holds. Pass `None` to restart. Neuron time constants
+  and `dt` use seconds. NIR delays use milliseconds and must represent a uniform
+  non-negative whole number of steps. Pooling windows and elementwise scale
+  factors use the example feature shape. Export validates derived timing values
+  and restores neuron voltage traces across FX tracing and shape inference.
+  Temporary memory bindings require exclusive use of the model during export.
+  The source, NIR graph and imported module own independent weights.
+  Repeated calls to one stateful layer cannot be split into independent nodes.
+  Each graph has one input and one output with a single incoming edge.
+  NIRTorch already delays feedback, so explicit delays can appear only outside cycles.
 - **`lava_exchange`** exports to Lava-DL slayer blocks.
 - **`lynxi_exchange`** builds through Lyngor and runs through lynpy.
 
