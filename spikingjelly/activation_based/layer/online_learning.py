@@ -294,14 +294,14 @@ class OTTTLIF(_ProjectedLIF):
         )
 
     def _training_step(self, x, states):
-        v, trace, *extra = states
+        v, trace = states[:2]
         with torch.no_grad():
             trace = (
                 x.clone()
                 if trace is None
                 else torch.add(x, trace.to(x), alpha=1.0 - 1.0 / self.tau)
             )
-        return self._lif_step(self._project(x, trace), v, trace, *extra)
+        return self._lif_step(self._project(x, trace), v, trace, *states[2:])
 
 
 class DPETLIF(_ProjectedLIF):
@@ -451,8 +451,8 @@ class DPETLIF(_ProjectedLIF):
 
     def _training_step(self, x, states):
         self._check_surrogate()
-        v, trace, phi, *remaining = states
-        bias_trace = remaining[0] if self.projection.bias is not None else None
+        v, trace, phi = states[:3]
+        bias_trace = states[3] if self.projection.bias is not None else None
         trace, bias_trace = self._update_traces(x, trace, phi, bias_trace)
         current = self._project(x, trace, bias_trace)
         spike, v, h = _lif_step_with_charge(
@@ -472,6 +472,7 @@ class DPETLIF(_ProjectedLIF):
             )
             mean_sg = sg.flatten(1).mean(1)
             phi_next = (1.0 - 1.0 / self.tau) * (1.0 - self.v_threshold * mean_sg)
+        updated = (v, trace, phi_next)
         if bias_trace is not None:
-            remaining[0] = bias_trace
-        return (spike,), (v, trace, phi_next, *remaining)
+            updated += (bias_trace,)
+        return (spike,), updated + states[len(updated) :]

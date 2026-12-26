@@ -418,6 +418,16 @@ def test_dpet_checkpoint_commits_one_transition_and_one_batch_norm_update():
             torch.testing.assert_close(p.grad, q.grad)
 
 
+def test_dpet_compiled_step_preserves_bias_and_extra_state():
+    net = layer.DPETLIF(nn.Linear(3, 2))
+    net.register_memory("aux", torch.tensor(7.0))
+    ref = copy.deepcopy(net)
+    compiled = torch.compile(net, backend="eager", fullgraph=True)
+    for x in torch.randn(2, 4, 3):
+        torch.testing.assert_close(compiled(x), ref(x))
+        torch.testing.assert_close(tuple(net.memories()), tuple(ref.memories()))
+
+
 def test_dpet_eval_only_advances_voltage():
     net = layer.DPETLIF(nn.Linear(3, 4))
     x = torch.ones(2, 3)
