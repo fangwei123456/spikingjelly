@@ -496,3 +496,21 @@ def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
         w_ra=w_ra,
     )
     assert len(masks) == 1
+
+
+def test_fptt_reuses_invariant_dropconnect_masks_on_first_replay():
+    torch.manual_seed(93)
+    model = layer.DropConnectLinear(4, 4, invariant=True, activation=None)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.randn(2, 3, 4)
+    masks = []
+
+    def loss(y, target):
+        masks.append((model.masks.weight_mask, model.masks.bias_mask))
+        return nn.functional.mse_loss(y, target)
+
+    fptt_online_training(model, optimizer, x, torch.zeros_like(x), loss, 0.1, w_ra)
+    main, replay, next_step = masks
+    torch.testing.assert_close(replay, main)
+    torch.testing.assert_close(next_step, main)

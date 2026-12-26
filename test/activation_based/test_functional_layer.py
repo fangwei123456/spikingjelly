@@ -537,14 +537,44 @@ def test_drop_connect_eval_rejects_invalid_probability_with_zero_variance(p):
         module(torch.zeros(1, 2))
 
 
+@pytest.mark.parametrize("training", [True, False])
+def test_dropconnect_explicit_state_includes_single_step_activation(training):
+    module = layer.DropConnectLinear(
+        1,
+        1,
+        bias=False,
+        p=0.0,
+        invariant=True,
+        samples_num=3,
+        activation=nn.Sequential(neuron.IFNode()),
+    ).train(training)
+    with torch.no_grad():
+        module.weight.fill_(1.0)
+    functional.set_step_mode(module, "m")
+    assert module.activation[0].step_mode == "s"
+    assert list(dict(base.named_memories(module))) == [
+        "masks.weight_mask",
+        "activation.0.v",
+    ]
+    initial = tuple(base.extract_memories(module))
+    x = torch.full((2, 1, 1), 0.625)
+    (y,), states = base.to_functional_forward(module)((x,), initial)
+    torch.testing.assert_close(y.flatten(), torch.tensor([0.0, 1.0]))
+    assert tuple(base.extract_memories(module)) == initial
+    torch.testing.assert_close(module(x), y)
+    torch.testing.assert_close(tuple(base.extract_memories(module)), states)
+    functional.reset_net(module)
+    assert tuple(base.extract_memories(module)) == initial
+
+
 def test_dropconnect_public_drop_uses_fresh_masks_without_caching(monkeypatch):
     monkeypatch.setattr(torch, "rand_like", torch.ones_like)
     module = layer.DropConnectLinear(3, 2, p=0.5, invariant=True, activation=None)
     weights, biases = module.drop(4)
     torch.testing.assert_close(weights, module.weight.expand(4, 2, 3))
     torch.testing.assert_close(biases, module.bias.expand(4, 2))
-    assert module.weight_mask is None
-    assert module.bias_mask is None
+    assert module.masks.weight_mask is None
+    assert module.masks.bias_mask is None
 
 
 def test_dropconnect_non_invariant_forward_uses_overridden_drop():
@@ -558,7 +588,7 @@ def test_dropconnect_non_invariant_forward_uses_overridden_drop():
         module.weight.fill_(1)
 
     torch.testing.assert_close(module(x), F.linear(x, module.weight))
-    assert module.weight_mask is None
+    assert module.masks.weight_mask is None
 
     module.step_mode = "s"
     module.invariant = True
@@ -583,12 +613,12 @@ def test_dropconnect_invariant_subclass_reuses_custom_mask_views():
 
     with torch.no_grad():
         module.weight.add_(1)
-    outputs, states = module.single_step_functional_forward(
-        (x,), (module.weight_mask, module.bias_mask)
+    outputs, states = base.to_functional_forward(module)(
+        (x,), tuple(base.extract_memories(module))
     )
     torch.testing.assert_close(outputs[0], F.linear(x, module.weight, module.bias))
-    assert states[0] is module.weight_mask
-    assert states[1] is module.bias_mask
+    assert states[0] is module.masks.weight_mask
+    assert states[1] is module.masks.bias_mask
     outputs[0].sum().backward()
     torch.testing.assert_close(module.weight.grad, torch.full_like(module.weight, 4))
     torch.testing.assert_close(module.bias.grad, torch.full_like(module.bias, 4))
@@ -597,7 +627,7 @@ def test_dropconnect_invariant_subclass_reuses_custom_mask_views():
 def test_dropconnect_rejects_legacy_cached_parameter_products():
     module = layer.DropConnectLinear(3, 2, invariant=True, activation=None)
     with pytest.raises(ValueError, match="boolean connection masks"):
-        module.single_step_functional_forward(
+        base.to_functional_forward(module)(
             (torch.randn(4, 3),),
             (module.weight.expand(4, 2, 3), module.bias.expand(4, 2)),
         )

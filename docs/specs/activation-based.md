@@ -130,9 +130,11 @@ optimization through model builders.
   preserves `rc(cat(current, previous))`, including parameter order. Reset
   the network after a failed managed call. Use `history.reset()` only when
   clearing feedback independently.
-- **DropConnect state.** With `invariant=True`, `DropConnectLinear` caches boolean
-  connection masks until reset and applies them to the current parameters each
-  step. Reinitialize old explicit invariant states. Subclasses customize mask
+- **DropConnect state.** `DropConnectLinear` runs its activation once per step,
+  including before sample averaging at evaluation. Its `masks` leaf and the
+  activation are siblings. With `invariant=True`, it caches boolean masks until
+  reset and applies them to current parameters, including for FPTT replay.
+  Reinitialize old explicit invariant states. Subclasses customize mask
   sampling with `_sample_masks(batch_size)`. Non-invariant training calls
   `drop(batch_size)` each step and keeps the mask slots empty.
 

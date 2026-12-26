@@ -191,6 +191,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
         :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
         :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
+        :class:`DropConnectLinear <spikingjelly.activation_based.layer.dropout.DropConnectLinear>`,
         :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
         :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
         :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
@@ -231,6 +232,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
         :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
         :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
+        :class:`DropConnectLinear <spikingjelly.activation_based.layer.dropout.DropConnectLinear>`,
         :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
         :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
         :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
@@ -256,9 +258,10 @@ def set_step_mode(net: nn.Module, step_mode: str):
     :raises ValueError: Propagated if a module rejects the provided ``step_mode`` in its setter
     """
     from ..layer import (
-        RecurrentContainer,
+        DropConnectLinear,
         LinearRecurrentContainer,
         MultiStepContainer,
+        RecurrentContainer,
         SeqToANNContainer,
         StepModeContainer,
         TLastMultiStepContainer,
@@ -273,6 +276,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         TLastSeqToANNContainer,
         RecurrentContainer,
         LinearRecurrentContainer,
+        DropConnectLinear,
     )
     # step_mode of sub-modules in keep_step_mode_instance will not be changed
 

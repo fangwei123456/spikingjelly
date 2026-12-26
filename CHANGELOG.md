@@ -24,6 +24,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - `RecurrentContainer` combines the previous output with each input and supports unequal feature widths with custom feedback.
 - Both existing recurrent containers keep their weight keys and store feedback in `history.y`. Use `history.reset()` to clear feedback or `functional.reset_net(container)` to reset all states.
+- `DropConnectLinear` stores connection masks under `masks` and keeps its activation in single-step mode. Use `functional.reset_net(module)` to clear both.
 
 #### spikingjelly.activation_based.ann2snn
 

@@ -6,7 +6,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from .. import base
+from .. import base, functional
+from .container import _check_step_mode
 
 
 __all__ = ["Dropout", "Dropout2d", "DropConnectLinear"]
@@ -172,7 +173,27 @@ class Dropout2d(Dropout):
         return F.dropout2d(torch.ones_like(x), self.p, training=True)
 
 
-class DropConnectLinear(base.MemoryModule):
+class _DropConnectMasks(base.MemoryModule):
+    def __init__(self, bias: bool) -> None:
+        super().__init__()
+        self.register_memory("weight_mask", None)
+        if bias:
+            self.register_memory("bias_mask", None)
+
+    def _apply(self, fn: Callable[[Tensor], Tensor]) -> "_DropConnectMasks":
+        # Module.type casts boolean tensors too. Keep the new device and mask dtype.
+        names = [
+            name
+            for name, value in self.named_memories()
+            if isinstance(value, Tensor) and value.dtype == torch.bool
+        ]
+        super()._apply(fn)
+        for name in names:
+            self._memories[name] = self._memories[name].bool()
+        return self
+
+
+class DropConnectLinear(nn.Module, base.StepModule):
     def __init__(
         self,
         in_features: int,
@@ -182,7 +203,7 @@ class DropConnectLinear(base.MemoryModule):
         samples_num: int = 1024,
         invariant: bool = False,
         activation: Optional[nn.Module] = nn.ReLU(),
-        step_mode="s",
+        step_mode: str = "s",
     ) -> None:
         r"""
         **API Language** - :ref:`中文 <DropConnectLinear.__init__-cn>` | :ref:`English <DropConnectLinear.__init__-en>`
@@ -217,14 +238,12 @@ class DropConnectLinear(base.MemoryModule):
         :param samples_num: 在推理时，从高斯分布中采样的数据数量。默认为1024
         :type samples_num: int
 
-        :param invariant: 若为 ``True``，线性层会在第一次执行前向传播时被按概率断开，断开后的线性层会保持不变，直到 ``reset()`` 函数
-            被调用，线性层恢复为完全连接的状态。完全连接的线性层，调用 ``reset()`` 函数后的第一次前向传播时被重新按概率断开。 若为
-            ``False``，在每一次前向传播时线性层都会被重新完全连接再按概率断开。 阅读 :ref:`layer.Dropout <Dropout.__init__-cn>` 以
-            获得更多关于此参数的信息。默认为 ``False``
-            固定连接模式缓存布尔掩码，每次前向使用当前参数。旧版本的显式固定连接状态需要重新初始化。
+        :param invariant: 默认 ``False``，训练时每步采样连接。若为 ``True``，首次训练
+            前向在 ``masks`` 中保存布尔掩码，后续每步将同一掩码应用于当前参数。
+            用 ``functional.reset_net(module)`` 重置掩码和激活层。
         :type invariant: bool
 
-        :param activation: 在线性层后的激活层
+        :param activation: 每步在线性层后运行的单步激活层，默认 ReLU，``None`` 表示不激活。
         :type activation: Optional[torch.nn.Module]
 
         :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
@@ -264,16 +283,13 @@ class DropConnectLinear(base.MemoryModule):
         :param samples_num: number of samples drawn from the Gaussian during inference. Default: 1024
         :type samples_num: int
 
-        :param invariant: If set to ``True``, the connections will be dropped at the first time of forward and the dropped
-            connections will remain unchanged until ``reset()`` is called and the connections recovery to fully-connected
-            status. Then the connections will be re-dropped at the first time of forward after ``reset()``. If set to
-            ``False``, the connections will be re-dropped at every forward. See :ref:`layer.Dropout <Dropout.__init__-en>`
-            for more information to understand this parameter. Default: ``False``
-            Invariant mode caches boolean masks and uses current parameters on each
-            forward. Reinitialize explicit invariant states from older versions.
+        :param invariant: With ``False`` (default), training samples connections
+            at each step. With ``True``, the first training call stores boolean
+            masks in ``masks`` and reuses them with the current parameters.
+            Call ``functional.reset_net(module)`` to reset masks and activation.
         :type invariant: bool
 
-        :param activation: the activation layer after the linear layer
+        :param activation: Single-step activation, ReLU by default. Pass ``None`` to skip it.
         :type activation: Optional[nn.Module]
 
         :param step_mode: the step mode, which can be `s` (single-step) or `m` (multi-step)
@@ -291,28 +307,13 @@ class DropConnectLinear(base.MemoryModule):
 
         self.reset_parameters()
 
-        self.p = p  # 置0的概率
-        self.register_memory("weight_mask", None)
-        if self.bias is not None:
-            self.register_memory("bias_mask", None)
-
+        self.p = p
+        self.masks = _DropConnectMasks(bias)
         self.samples_num = samples_num
         self.invariant = invariant
+        if isinstance(activation, nn.Module):
+            _check_step_mode(activation.modules())
         self.activation = activation
-
-    def _apply(self, fn: Callable[[Tensor], Tensor]) -> "DropConnectLinear":
-        # Module.type casts even boolean memories; connection masks must keep
-        # their boolean dtype while following the requested device conversion.
-        mask_names = [
-            name
-            for name in ("weight_mask", "bias_mask")
-            if isinstance(self._memories.get(name), Tensor)
-            and self._memories[name].dtype == torch.bool
-        ]
-        super()._apply(fn)
-        for name in mask_names:
-            self._memories[name] = self._memories[name].bool()
-        return self
 
     def reset_parameters(self) -> None:
         r"""
@@ -341,32 +342,6 @@ class DropConnectLinear(base.MemoryModule):
             fan_in, _ = nn.init._calculate_fan_in_and_fan_out(self.weight)
             bound = 1 / math.sqrt(fan_in)
             nn.init.uniform_(self.bias, -bound, bound)
-
-    def reset(self):
-        r"""
-        **API Language** - :ref:`中文 <DropConnectLinear.reset-cn>` | :ref:`English <DropConnectLinear.reset-en>`
-
-        ----
-
-        .. _DropConnectLinear.reset-cn:
-
-        * **中文**
-
-        将线性层重置为完全连接的状态，若 ``self.activation`` 也是一个有状态的层，则将其也重置。
-
-
-        ----
-
-        .. _DropConnectLinear.reset-en:
-
-        * **English**
-
-        Reset the linear layer to fully-connected status. If ``self.activation`` is also stateful, this function will
-        also reset it.
-        """
-        super().reset()
-        if hasattr(self.activation, "reset"):
-            self.activation.reset()
 
     def _sample_masks(self, batch_size: int) -> tuple[Tensor, Optional[Tensor]]:
         # Subclass hook for sampling boolean connection masks before applying parameters.
@@ -429,131 +404,74 @@ class DropConnectLinear(base.MemoryModule):
             None if self.bias is None else self.bias * bias_mask,
         )
 
-    def single_step_functional_forward(
-        self,
-        inputs: tuple[Tensor, ...],
-        states: tuple[object, ...],
-        **kwargs: object,
-    ) -> tuple[tuple[Tensor, ...], tuple[object, ...]]:
-        r"""
-        **API Language** - :ref:`中文 <DropConnectLinear.single_step_functional_forward-cn>` | :ref:`English <DropConnectLinear.single_step_functional_forward-en>`
+    def _invariant_parameters(self, batch_size: int) -> tuple[Tensor, Optional[Tensor]]:
+        masks = self.masks
+        weight_mask = masks.weight_mask
+        bias_mask = masks.bias_mask if self.bias is not None else None
+        sample = weight_mask is None and bias_mask is None
+        if sample:
+            if (
+                type(self).drop is not DropConnectLinear.drop
+                and type(self)._sample_masks is DropConnectLinear._sample_masks
+            ):
+                raise ValueError(
+                    "Override _sample_masks to customize invariant "
+                    "DropConnectLinear training."
+                )
+            weight_mask, bias_mask = self._sample_masks(batch_size)
+        if (
+            not isinstance(weight_mask, Tensor)
+            or weight_mask.dtype != torch.bool
+            or weight_mask.shape != (batch_size, *self.weight.shape)
+            or (
+                self.bias is not None
+                and (
+                    not isinstance(bias_mask, Tensor)
+                    or bias_mask.dtype != torch.bool
+                    or bias_mask.shape != (batch_size, *self.bias.shape)
+                )
+            )
+        ):
+            raise ValueError(
+                "DropConnectLinear states must be boolean connection masks "
+                "matching the input batch and parameter shapes; reset the "
+                "module or initialize fresh functional states."
+            )
+        if sample:
+            masks.weight_mask = weight_mask
+            if self.bias is not None:
+                masks.bias_mask = bias_mask
+        return (
+            self.weight * weight_mask,
+            None if self.bias is None else self.bias * bias_mask,
+        )
 
-        ----
-
-        .. _DropConnectLinear.single_step_functional_forward-cn:
-
-        * **中文**
-
-        ``invariant=True`` 时用保留的掩码和当前参数计算输出，否则每步调用
-        :meth:`drop` 并清空掩码状态。评估时使用高斯采样近似并保留传入状态。
-
-        :param inputs: 单元素元组，输入形状为 ``[B, in_features]``。
-        :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(weight_mask,)`` 或 ``(weight_mask, bias_mask)``；掩码为
-            ``None`` 或布尔张量，形状分别为 ``[B, out_features, in_features]`` 和 ``[B, out_features]``。
-        :type states: tuple[object, ...]
-        :param kwargs: 预留的额外关键字参数，当前不使用。
-        :type kwargs: object
-        :return: ``((output,), new_states)``，输出形状为 ``[B, out_features]``。
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 训练时输入不是 ``[B, in_features]`` 形状、固定连接训练的
-            掩码类型或形状无效、子类只重写了 ``drop``，或评估时 ``p`` 超出 ``[0, 1]``。
-
-        ----
-
-        .. _DropConnectLinear.single_step_functional_forward-en:
-
-        * **English**
-
-        Training with ``invariant=True`` uses retained masks and current parameters.
-        Otherwise, training calls :meth:`drop` per step and clears mask states. Evaluation uses the
-        Gaussian sampling approximation and preserves the supplied states.
-
-        :param inputs: Single-element tuple with input shape ``[B, in_features]``.
-        :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(weight_mask,)`` or ``(weight_mask, bias_mask)``; masks are
-            ``None`` or boolean tensors of shapes ``[B, out_features, in_features]`` and ``[B, out_features]``.
-        :type states: tuple[object, ...]
-        :param kwargs: Reserved extra keyword arguments, currently unused.
-        :type kwargs: object
-        :return: ``((output,), new_states)`` with output shape ``[B, out_features]``.
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: Training input is not of shape ``[B, in_features]``,
-            invariant training masks have an invalid dtype or shape, a
-            subclass overrides only ``drop`` in invariant training, or evaluation ``p`` is outside ``[0, 1]``.
-        """
-        input = inputs[0]
+    def _single_step(self, x: Tensor) -> Tensor:
         if self.training:
-            # Masks are sampled per batch element and applied with torch.bmm.
-            if input.dim() != 2 or input.shape[1] != self.in_features:
+            if x.dim() != 2 or x.shape[1] != self.in_features:
                 raise ValueError(
                     "DropConnectLinear training expects input of shape "
-                    f"[B, in_features={self.in_features}], got {tuple(input.shape)}."
+                    f"[B, in_features={self.in_features}], got {tuple(x.shape)}."
                 )
-            batch_size = input.shape[0]
             if self.invariant:
-                weight_mask = states[0]
-                bias_mask = states[1] if self.bias is not None else None
-                sample_masks = weight_mask is None
-                if sample_masks:
-                    if (
-                        type(self).drop is not DropConnectLinear.drop
-                        and type(self)._sample_masks is DropConnectLinear._sample_masks
-                    ):
-                        raise ValueError(
-                            "Override _sample_masks to customize invariant "
-                            "DropConnectLinear training."
-                        )
-                    weight_mask, bias_mask = self._sample_masks(batch_size)
-                if (
-                    not isinstance(weight_mask, Tensor)
-                    or weight_mask.dtype != torch.bool
-                    or weight_mask.shape != (batch_size, *self.weight.shape)
-                    or (
-                        self.bias is not None
-                        and (
-                            not isinstance(bias_mask, Tensor)
-                            or bias_mask.dtype != torch.bool
-                            or bias_mask.shape != (batch_size, *self.bias.shape)
-                        )
-                    )
-                ):
-                    raise ValueError(
-                        "DropConnectLinear states must be boolean connection masks "
-                        "matching the input batch and parameter shapes; reset the "
-                        "module or initialize fresh functional states."
-                    )
-                if sample_masks:
-                    # Mask views must support MemoryModule.detach's in-place detach.
-                    weight_mask = weight_mask.detach()
-                    if bias_mask is not None:
-                        bias_mask = bias_mask.detach()
-                dropped_w = self.weight * weight_mask
-                dropped_b = self.bias * bias_mask if self.bias is not None else None
-                updated_states = (
-                    (weight_mask, bias_mask)
-                    if self.bias is not None
-                    else (weight_mask,)
-                )
+                dropped_w, dropped_b = self._invariant_parameters(x.shape[0])
             else:
-                dropped_w, dropped_b = self.drop(batch_size)
-                updated_states = (None, None) if self.bias is not None else (None,)
-
-            ret = torch.bmm(dropped_w, input.unsqueeze(-1)).squeeze(-1)
+                dropped_w, dropped_b = self.drop(x.shape[0])
+                self.masks.reset()
+            ret = torch.bmm(dropped_w, x.unsqueeze(-1)).squeeze(-1)
             if self.bias is not None:
                 ret = ret + dropped_b
-            output = ret if self.activation is None else self.activation(ret)
-            return (output,), updated_states
+            return ret if self.activation is None else self.activation(ret)
 
         if not 0 <= self.p <= 1:
             raise ValueError("p must be between 0 and 1")
 
-        mu = (1 - self.p) * F.linear(input, self.weight, self.bias)
+        mu = (1 - self.p) * F.linear(x, self.weight, self.bias)
         sigma2 = (
             self.p
             * (1 - self.p)
             * F.linear(
-                input.square(),
+                x.square(),
                 self.weight.square(),
                 None if self.bias is None else self.bias.square(),
             )
@@ -565,8 +483,54 @@ class DropConnectLinear(base.MemoryModule):
             )
         if self.activation is not None:
             samples = self.activation(samples)
-        output = samples.mean(dim=0)
-        return (output,), states
+        return samples.mean(dim=0)
+
+    def forward(self, x: Tensor) -> Tensor:
+        r"""
+        **API Language** - :ref:`中文 <DropConnectLinear-forward-cn>` | :ref:`English <DropConnectLinear-forward-en>`
+
+        ----
+
+        .. _DropConnectLinear-forward-cn:
+
+        * **中文**
+
+        每步独立调用激活层。训练时按样本使用布尔连接掩码，固定模式保留掩码直到重置。
+        评估时保留掩码，对高斯样本先激活再求均值。用 :func:`~spikingjelly.activation_based.base.to_functional_forward`
+        显式传递掩码和激活层的全部状态。
+
+        :param x: 形状为 ``[B, in_features]`` 或 ``[T, B, in_features]`` 的输入，
+            设备和数据类型须与参数兼容。
+        :type x: torch.Tensor
+        :return: 保留时间维和批维，末维为 ``out_features``，假设激活层保持形状。
+        :rtype: torch.Tensor
+        :raises ValueError: 训练输入或掩码无效，固定模式只重写 ``drop``，
+            或评估时 ``p`` 不在 ``[0, 1]`` 内。
+
+        ----
+
+        .. _DropConnectLinear-forward-en:
+
+        * **English**
+
+        Run the activation once per step. Training uses per-sample boolean masks,
+        retaining them until reset in invariant mode. Evaluation keeps the masks
+        and averages the activated Gaussian samples. Use
+        :func:`~spikingjelly.activation_based.base.to_functional_forward` for the
+        full state of the masks and activation.
+
+        :param x: Input of shape ``[B, in_features]`` or ``[T, B, in_features]``,
+            on a device and dtype compatible with the parameters.
+        :type x: torch.Tensor
+        :return: Same time and batch axes, with last dimension ``out_features``
+            for a shape-preserving activation.
+        :rtype: torch.Tensor
+        :raises ValueError: For invalid training inputs or masks, overriding only
+            ``drop`` in invariant mode, or evaluation ``p`` outside ``[0, 1]``.
+        """
+        if self.step_mode == "s":
+            return self._single_step(x)
+        return functional.multi_step_forward(x, self._single_step)
 
     def extra_repr(self) -> str:
         return f"in_features={self.in_features}, out_features={self.out_features}, bias={self.bias is not None}, p={self.p}, invariant={self.invariant}"
