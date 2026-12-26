@@ -393,7 +393,12 @@ class NeuronStateCounter(BaseCounter):
         self._functional_state_refs = live_refs
         state_tensor_keys.update(_storage_key(tensor) for tensor in live_states)
 
-        if not state_tensor_keys and func in _STATE_MATERIALIZATION_OPS:
+        # Other live tensors do not mean this node's states are initialized.
+        if func in _STATE_MATERIALIZATION_OPS and any(
+            value is None or isinstance(value, (int, float))
+            for module in active_base_nodes
+            for value in module.memories()
+        ):
             materialized_state = _collect_tensors(out)[0]
             self._functional_state_refs.append(weakref.ref(materialized_state))
             state_tensor_keys.add(_storage_key(materialized_state))

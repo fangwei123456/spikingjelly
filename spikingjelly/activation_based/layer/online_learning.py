@@ -160,8 +160,10 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
             )
 
     def _voltage(self, current, v):
+        if self.training and isinstance(v, torch.Tensor):
+            v = v.detach()
         (v,) = super().materialize_states((current,), (v,), "s")
-        return v.detach() if self.training else v
+        return v
 
     def _lif_step(self, current, v, *traces):
         spike, v = functional.lif_step(

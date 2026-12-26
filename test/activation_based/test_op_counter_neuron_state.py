@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import neuron, op_counter
+from spikingjelly.activation_based import layer, neuron, op_counter
 
 
 class ToyCLIFNode(neuron.BaseNode):
@@ -83,6 +83,20 @@ def test_neuron_state_counter_lif_projection_tracks_potential_access():
     assert projection["read_potential"] > 0
     assert projection["write_potential"] > 0
     assert projection["state_mac_like"] > 0
+
+
+def test_online_pairs_count_initial_voltage_in_each_layer():
+    net = nn.Sequential(
+        layer.OTTTLIF(nn.Linear(4, 3)),
+        layer.DPETLIF(nn.Linear(3, 2)),
+    )
+    net[0].register_memory("aux", torch.tensor(0.0))
+    counter = op_counter.NeuronStateCounter()
+    with op_counter.DispatchCounterMode([counter]):
+        net(torch.ones(2, 4))
+
+    # Each of the two samples compares all five voltages to threshold once.
+    assert counter.get_metric_counts()["Global"]["state_comps"] == 2 * (3 + 2)
 
 
 def test_neuron_state_counter_toy_clif_tracks_state_nonlinearity():

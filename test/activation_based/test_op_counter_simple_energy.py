@@ -264,6 +264,22 @@ def test_simple_energy_profiler_rejects_rebinding_while_active(model):
         profiler.bind_model(nn.Linear(4, 3))
 
 
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+@pytest.mark.parametrize("training", [True, False])
+def test_online_pair_counts_projection_reads_once(pair, training):
+    model = pair(nn.Linear(2, 3)).train(training)
+    x = torch.tensor([[1.0, 0.0]])
+    counts = op_counter.estimate_simple_energy(model, x).counts
+    assert counts["weight_read_bytes"] == 3 * 4
+    assert counts["bias_read_bytes"] == 3 * 4
+    assert counts["neuron_state_read_bytes"] >= 3 * 4
+
+    config = op_counter.SimpleEnergyConfig(extra_ignore_modules=[nn.Linear])
+    ignored = op_counter.estimate_simple_energy(model, x, config=config).counts
+    assert ignored["weight_read_bytes"] == ignored["bias_read_bytes"] == 0
+    assert ignored["neuron_state_read_bytes"] == counts["neuron_state_read_bytes"]
+
+
 def test_neuromorphic_memory_counter_counts_dense_and_spike_weight_reads():
     model = nn.Linear(4, 3, bias=True)
     counter = op_counter.NeuromorphicMemoryAccessCounter()

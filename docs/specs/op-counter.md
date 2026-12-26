@@ -29,6 +29,9 @@ depends-on: [neuron]
   do not estimate the cost of training traces. Training pairs bypass the
   projection hook. Lemaire rejects them before the forward in strict mode
   and reports the missing projection energy otherwise.
+- The logical memory counter charges an online pair for projection reads during
+  training and the projection itself during evaluation. The neuron state counter
+  tracks each layer's initial voltage even when other state tensors are live.
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
 
