@@ -730,8 +730,8 @@ def clamp_by_linear(x: torch.Tensor, eps: float = 1e-5):
     :return: the normed tensor, whose range is ``[0., 1.]``
     :rtype: torch.Tensor
     """
-    if not x.is_floating_point():
-        x = x.long()  # max(x) - min(x) can overflow small integer types.
+    # Widen small integers before subtraction without changing floating-point dtypes.
+    x = x.to(torch.promote_types(x.dtype, torch.int64))
     x_min = torch.min(x)
     # Adding eps to max(x) first would round it away for large or low-precision x.
     return (x - x_min) / (torch.max(x) - x_min + eps)
