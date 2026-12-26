@@ -277,8 +277,53 @@ class SpikeZIPSoftmax(TDSoftmax):
         super().__init__(dim=dim, step_mode="s")
 
 
+def _attention_sequence(x: torch.Tensor, mode: str) -> bool:
+    sequence = mode == "m"
+    if x.ndim != (4 if sequence else 3):
+        raise ValueError(
+            f"SpikeZIP attention received input shape {tuple(x.shape)} in mode {mode!r}. "
+            "Use functional.set_step_mode for [B, L, E] or [T, B, L, E] inputs."
+        )
+    return sequence
+
+
 class SpikeZIPRobertaSelfAttention(nn.Module):
     def __init__(self, source: nn.Module, level: int) -> None:
+        r"""
+        **API Language** - :ref:`中文 <spikezip-roberta-init-cn>` | :ref:`English <spikezip-roberta-init-en>`
+
+        ----
+
+        .. _spikezip-roberta-init-cn:
+
+        * **中文**
+
+        从 RoBERTa 量化注意力层复制投影与量化参数，初始为单步模式。
+        ``mask_time.t`` 记录已完成的步数。调用 ``functional.reset_net`` 重置全层。
+
+        :param source: 具有 :class:`SpikeZIPTFQANNRecipe` 所需投影和量化器的源层。
+        :type source: torch.nn.Module
+        :param level: 投影偏置的释放步数，必须为正。
+        :type level: int
+        :raises ValueError: 位置编码不是绝对编码，或释放步数无效。
+
+        ----
+
+        .. _spikezip-roberta-init-en:
+
+        * **English**
+
+        Copy projections and quantizer settings from a quantized RoBERTa
+        attention layer. Start in single-step mode. ``mask_time.t`` counts
+        completed steps. Call ``functional.reset_net`` to reset the whole layer.
+
+        :param source: Source layer with projections and quantizers required by
+            :class:`SpikeZIPTFQANNRecipe`.
+        :type source: torch.nn.Module
+        :param level: Positive number of steps over which to release projection biases.
+        :type level: int
+        :raises ValueError: For non-absolute positions or an invalid step count.
+        """
         super().__init__()
         self.num_attention_heads = int(source.num_attention_heads)
         self.attention_head_size = int(source.attention_head_size)
@@ -355,7 +400,7 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
         :type kwargs: object
         :return: 包含与输入同形的上下文差分及可选注意力差分的元组。
         :rtype: tuple[torch.Tensor, ...]
-        :raises ValueError: 使用交叉注意力、解码缓存或 head mask 时抛出。
+        :raises ValueError: 输入维度与步进模式不符，或使用交叉注意力、解码缓存或 head mask。
 
         ----
 
@@ -377,9 +422,10 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
         :return: Tuple of context differences shaped like the input and optional
             attention differences.
         :rtype: tuple[torch.Tensor, ...]
-        :raises ValueError: For cross attention, decoder caches or head masks.
+        :raises ValueError: For an input rank inconsistent with the mode, cross
+            attention, decoder caches or head masks.
         """
-        sequence = self.query.step_mode == "m"
+        sequence = _attention_sequence(hidden_states, self.query.step_mode)
         attention_mask = kwargs.get("attention_mask")
         head_mask = kwargs.get("head_mask")
         encoder_hidden_states = kwargs.get("encoder_hidden_states")
@@ -444,6 +490,40 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
 
 class SpikeZIPViTSelfAttention(nn.Module):
     def __init__(self, source: nn.Module, level: int) -> None:
+        r"""
+        **API Language** - :ref:`中文 <spikezip-vit-init-cn>` | :ref:`English <spikezip-vit-init-en>`
+
+        ----
+
+        .. _spikezip-vit-init-cn:
+
+        * **中文**
+
+        从量化 ViT 注意力层复制投影和量化设置，初始为单步模式。
+        偏置仅在重置后的首步释放。
+
+        :param source: 具有 :class:`SpikeZIPTFQANNRecipe` 所需投影和量化器的源层。
+        :type source: torch.nn.Module
+        :param level: 传递给投影的量化级数。各神经元使用源量化器的阈值和范围。
+        :type level: int
+
+        ----
+
+        .. _spikezip-vit-init-en:
+
+        * **English**
+
+        Copy projections and quantization settings from a quantized ViT attention
+        layer. Start in single-step mode and release biases on the first step
+        after reset.
+
+        :param source: Source layer with projections and quantizers required by
+            :class:`SpikeZIPTFQANNRecipe`.
+        :type source: torch.nn.Module
+        :param level: Quantization level passed to the projections. Neuron
+            thresholds and bounds come from the source quantizers.
+        :type level: int
+        """
         super().__init__()
         self.num_heads = int(source.num_heads)
         self.head_dim = int(source.head_dim)
@@ -486,6 +566,7 @@ class SpikeZIPViTSelfAttention(nn.Module):
         :type x: torch.Tensor
         :return: 与输入形状和设备相同的注意力差分，类型由投影决定。
         :rtype: torch.Tensor
+        :raises ValueError: 输入维度与步进模式不符。
 
         ----
 
@@ -504,8 +585,9 @@ class SpikeZIPViTSelfAttention(nn.Module):
         :return: Attention differences with the input shape and device and the
             projection dtype.
         :rtype: torch.Tensor
+        :raises ValueError: If the input rank is inconsistent with the step mode.
         """
-        sequence = self.qkv.step_mode == "m"
+        sequence = _attention_sequence(x, self.qkv.step_mode)
         if sequence:
             q_start, k_start, v_start, attn_start = (
                 node.accumulated if node.acc_q is not None else None

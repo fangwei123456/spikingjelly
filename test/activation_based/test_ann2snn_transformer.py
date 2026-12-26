@@ -1180,6 +1180,7 @@ def test_spikezip_softmax_layernorm_single_step_matches_multi_step_td():
 
 @torch.inference_mode()
 @pytest.mark.parametrize("family", ["roberta", "vit"])
+@pytest.mark.filterwarnings("error:.*nested MemoryModule")
 def test_spikezip_attention_explicit_replay(family):
     torch.manual_seed(277)
     if family == "roberta":
@@ -1193,6 +1194,9 @@ def test_spikezip_attention_explicit_replay(family):
     run = base.to_functional_forward(op)
     x = torch.randn(2, 5, 8) * 0.2
     initial = tuple(base.extract_memories(op))
+    with pytest.raises(ValueError, match="set_step_mode"):
+        op(x.unsqueeze(0), **kwargs)
+    assert tuple(base.extract_memories(op)) == initial
     expected = op(x, **kwargs)
     saved = tuple(base.extract_memories(op))
     for _ in range(2):
