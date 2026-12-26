@@ -179,17 +179,9 @@
       "code_urls": []
     },
     {
-      "title": "SNN2ANN: A Fast and Memory-Efficient Training Framework for Spiking Neural Networks",
-      "paper_url": "https://arxiv.org/abs/2206.09449",
-      "publisher": "",
-      "code_urls": [
-        "https://github.com/TJXTT/SNN2ANN"
-      ]
-    },
-    {
       "title": "Spiking Neural Networks for Frame-based and Event-based Single Object Localization",
       "paper_url": "https://arxiv.org/abs/2206.06506",
-      "publisher": "",
+      "publisher": "Neurocomputing",
       "code_urls": []
     },
     {
@@ -245,13 +237,13 @@
     {
       "title": "Label Distribution Learning via Implicit Distribution Representation",
       "paper_url": "https://arxiv.org/abs/2209.13824",
-      "publisher": "",
+      "publisher": "Neurocomputing",
       "code_urls": []
     },
     {
       "title": "Spiking SiamFC++: Deep Spiking Neural Network for Object Tracking",
       "paper_url": "https://arxiv.org/abs/2209.12010",
-      "publisher": "",
+      "publisher": "Nonlinear Dynamics",
       "code_urls": []
     },
     {
@@ -265,7 +257,7 @@
     {
       "title": "STSC-SNN: Spatio-Temporal Synaptic Connection with Temporal Convolution and Attention for Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2210.05241",
-      "publisher": "",
+      "publisher": "Frontiers in Neuroscience",
       "code_urls": []
     },
     {
@@ -349,15 +341,9 @@
       "code_urls": []
     },
     {
-      "title": "Spikeformer: A Novel Architecture for Training High-Performance Low-Latency Spiking Neural Network",
-      "paper_url": "https://arxiv.org/abs/2211.10686",
-      "publisher": "",
-      "code_urls": []
-    },
-    {
-      "title": "A Low Latency Adaptive Coding Spiking Framework for Deep Reinforcement Learning",
+      "title": "A Low Latency Adaptive Coding Spike Framework for Deep Reinforcement Learning",
       "paper_url": "https://arxiv.org/abs/2211.11760",
-      "publisher": "",
+      "publisher": "IJCAI 2023",
       "code_urls": []
     },
     {
@@ -375,7 +361,7 @@
     {
       "title": "Spiking Neuron Network Based on VTEAM Memristor and MOSFET-LIF Neuron",
       "paper_url": "https://link.springer.com/chapter/10.1007/978-3-031-14903-0_5",
-      "publisher": "International Federation for Information Processing 2022",
+      "publisher": "ICIS 2022",
       "code_urls": []
     },
     {
@@ -473,7 +459,7 @@
     {
       "title": "SpikeGPT: Generative Pre-trained Language Model with Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2302.13939",
-      "publisher": "",
+      "publisher": "Transactions on Machine Learning Research",
       "code_urls": [
         "https://github.com/ridgerchu/SpikeGPT"
       ]
@@ -499,12 +485,6 @@
       ]
     },
     {
-      "title": "Biologically inspired structure learning with reverse knowledge distillation for spiking neural networks",
-      "paper_url": "https://arxiv.org/abs/2304.09500",
-      "publisher": "",
-      "code_urls": []
-    },
-    {
       "title": "Detecting COVID-19 on CT Images with Impulsive-Backpropagation Neural Networks",
       "paper_url": "https://ieeexplore.ieee.org/abstract/document/10033991",
       "publisher": "Chinese Control and Decision Conference, CCDC 2022",
@@ -525,7 +505,7 @@
     {
       "title": "A Hybrid ANN-SNN Architecture for Low-Power and Low-Latency Visual Perception",
       "paper_url": "https://arxiv.org/abs/2303.14176",
-      "publisher": "",
+      "publisher": "CVPR Workshops 2024",
       "code_urls": []
     },
     {
@@ -533,14 +513,6 @@
       "paper_url": "https://www.mdpi.com/2076-3425/13/2/319",
       "publisher": "Brain Sciences",
       "code_urls": []
-    },
-    {
-      "title": "Event-based Human Pose Tracking by Spiking Spatiotemporal Transformer",
-      "paper_url": "https://arxiv.org/abs/2303.09681",
-      "publisher": "",
-      "code_urls": [
-        "https://github.com/JimmyZou/HumanPoseTracking_SNN"
-      ]
     },
     {
       "title": "Constructing Deep Spiking Neural Networks from Artificial Neural Networks with Knowledge Distillation",
@@ -563,9 +535,9 @@
       ]
     },
     {
-      "title": "Spikingformer: Spike-driven Residual Learning for Transformer-based Spiking Neural Network",
+      "title": "Spikingformer: A Key Foundation Model for Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2304.11954",
-      "publisher": "",
+      "publisher": "AAAI 2026",
       "code_urls": [
         "https://github.com/zhouchenlin2096/Spikingformer"
       ]
@@ -585,15 +557,9 @@
       "code_urls": []
     },
     {
-      "title": "Deep recurrent spiking neural networks capture both static and dynamic representations of the visual cortex under movie stimuli",
-      "paper_url": "https://arxiv.org/abs/2306.01354",
-      "publisher": "",
-      "code_urls": []
-    },
-    {
       "title": "Low Precision Quantization-aware Training in Spiking Neural Networks with Differentiable Quantization Function",
       "paper_url": "https://arxiv.org/abs/2305.19295",
-      "publisher": "",
+      "publisher": "IJCNN 2023",
       "code_urls": []
     },
     {
@@ -605,7 +571,7 @@
     {
       "title": "Neurogenesis Dynamics-inspired Spiking Neural Network Training Acceleration",
       "paper_url": "https://arxiv.org/abs/2304.12214",
-      "publisher": "",
+      "publisher": "DAC 2023",
       "code_urls": []
     },
     {
@@ -655,13 +621,13 @@
     {
       "title": "Spiking-Diffusion: Vector Quantized Discrete Diffusion Model with Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2308.10187",
-      "publisher": "",
+      "publisher": "ICCBD+AI 2024",
       "code_urls": []
     },
     {
-      "title": "SpikeBERT: A Language Spikformer Trained with Two-Stage Knowledge Distillation from BERT",
+      "title": "SpikeBERT: A language spikformer learned from BERT with knowledge distillation",
       "paper_url": "https://arxiv.org/abs/2308.15122",
-      "publisher": "",
+      "publisher": "Neural Networks",
       "code_urls": []
     },
     {
@@ -673,15 +639,9 @@
       ]
     },
     {
-      "title": "Privacy-Preserving Discretized Spiking Neural Networks",
+      "title": "Privacy Preserving Discretized Spiking Neural Network with TFHE",
       "paper_url": "https://arxiv.org/abs/2308.12529",
-      "publisher": "",
-      "code_urls": []
-    },
-    {
-      "title": "Attention-free Spikformer: Mixing Spike Sequences with Simple Linear Transforms",
-      "paper_url": "https://arxiv.org/abs/2308.02557",
-      "publisher": "",
+      "publisher": "ICNC 2023",
       "code_urls": []
     },
     {
@@ -778,18 +738,14 @@
       "title": "AC2AS: Activation Consistency Coupled ANN-SNN framework for fast and memory-efficient SNN training",
       "paper_url": "https://www.sciencedirect.com/science/article/pii/S0031320323005241",
       "publisher": "Pattern Recognition",
-      "code_urls": []
+      "code_urls": [
+        "https://github.com/TJXTT/SNN2ANN"
+      ]
     },
     {
       "title": "Back to Homogeneous Computing: A Tightly-Coupled Neuromorphic Processor With Neuromorphic ISA",
       "paper_url": "https://ieeexplore.ieee.org/abstract/document/10226235/",
       "publisher": "IEEE Transactions on Parallel and Distributed Systems",
-      "code_urls": []
-    },
-    {
-      "title": "Bioinspired Spiking Spatiotemporal Attention Framework for Lithium-Ion Batteries Capacity and RUL Prediction by Electrochemical Impedance Spectroscopy",
-      "paper_url": "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4472252",
-      "publisher": "",
       "code_urls": []
     },
     {
@@ -865,21 +821,9 @@
       "code_urls": []
     },
     {
-      "title": "Towards Improved Imbalance Robustness in Continual Multi-Label Learning with Dual Output Spiking Architecture (DOSA)",
-      "paper_url": "https://arxiv.org/abs/2402.04596",
-      "publisher": "",
-      "code_urls": []
-    },
-    {
-      "title": "Facial Expression Recognition Based on Convolutional Spiking Neural Network and STDP Fine-Tune",
-      "paper_url": "https://www.preprints.org/manuscript/202401.2165/v1",
-      "publisher": "",
-      "code_urls": []
-    },
-    {
       "title": "Spiking-PhysFormer: Camera-Based Remote Photoplethysmography with Parallel Spike-driven Transformer",
       "paper_url": "https://arxiv.org/abs/2402.04798",
-      "publisher": "",
+      "publisher": "Neural Networks",
       "code_urls": []
     },
     {
@@ -957,9 +901,9 @@
       "code_urls": []
     },
     {
-      "title": "Event-based Shape from Polarization with Spiking Neural Networks",
+      "title": "When Event-Based Shape from Polarization Meets Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2312.16071",
-      "publisher": "",
+      "publisher": "IEEE CAI 2025",
       "code_urls": []
     },
     {
@@ -995,7 +939,7 @@
     {
       "title": "RFI Detection with Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2311.14303",
-      "publisher": "",
+      "publisher": "Publications of the Astronomical Society of Australia",
       "code_urls": []
     },
     {
@@ -1019,7 +963,7 @@
     {
       "title": "Rethinking Residual Connection in Training Large-Scale Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2311.05171",
-      "publisher": "",
+      "publisher": "Neurocomputing",
       "code_urls": []
     },
     {
@@ -1043,13 +987,13 @@
     {
       "title": "Spiking Semantic Communication for Feature Transmission with HARQ",
       "paper_url": "https://arxiv.org/abs/2310.08804",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Vehicular Technology",
       "code_urls": []
     },
     {
       "title": "SpikePoint: An Efficient Point-based Spiking Neural Network for Event Cameras Action Recognition",
       "paper_url": "https://arxiv.org/abs/2310.07189",
-      "publisher": "",
+      "publisher": "ICLR 2024",
       "code_urls": []
     },
     {
@@ -1079,7 +1023,7 @@
     {
       "title": "Autonomous Driving using Spiking Neural Networks on Dynamic Vision Sensor Data: A Case Study of Traffic Light Change Detection",
       "paper_url": "https://arxiv.org/abs/2311.09225",
-      "publisher": "",
+      "publisher": "ICARM 2025",
       "code_urls": [
         "https://github.com/xueleichen/snn-dvs-carla"
       ]
@@ -1097,9 +1041,9 @@
       "code_urls": []
     },
     {
-      "title": "Hardware-Algorithm Co-design Enabling Processing-in-Pixel-in-Memory (P2M) for Neuromorphic Vision Sensors",
+      "title": "Hardware-Algorithm Co-Design Enabling Processing-In-Pixel-In-Memory (P²M) for Neuromorphic Vision Sensors",
       "paper_url": "https://arxiv.org/abs/2310.16844",
-      "publisher": "",
+      "publisher": "ICASSP 2024",
       "code_urls": []
     },
     {
@@ -1123,7 +1067,7 @@
     {
       "title": "Learning Spiking Neural Network from Easy to Hard task",
       "paper_url": "https://arxiv.org/abs/2309.04737",
-      "publisher": "",
+      "publisher": "DSInS 2023",
       "code_urls": []
     },
     {
@@ -1193,15 +1137,9 @@
       "code_urls": []
     },
     {
-      "title": "SpikeNAS: A Fast Memory-Aware Neural Architecture Search Framework for Spiking Neural Network-based Autonomous Agents",
-      "paper_url": "https://arxiv.org/abs/2402.11322",
-      "publisher": "IEEE Transactions on Artificial Intelligence (TAI) 2025",
-      "code_urls": []
-    },
-    {
-      "title": "SDiT: Spiking Diffusion Model with Transformer",
+      "title": "SDiT: Scalable and efficient spiking diffusion transformers for image generation",
       "paper_url": "https://arxiv.org/abs/2402.11588",
-      "publisher": "",
+      "publisher": "Pattern Recognition Letters",
       "code_urls": []
     },
     {
@@ -1225,7 +1163,7 @@
     {
       "title": "EAS-SNN: End-to-End Adaptive Sampling and Representation for Event-based Detection with Recurrent Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2403.12574",
-      "publisher": "",
+      "publisher": "ECCV 2024",
       "code_urls": []
     },
     {
@@ -1237,13 +1175,7 @@
     {
       "title": "Spiking Wavelet Transformer",
       "paper_url": "https://arxiv.org/abs/2403.11138",
-      "publisher": "",
-      "code_urls": []
-    },
-    {
-      "title": "A Hybrid SNN-ANN Network for Event-based Object Detection with Spatial and Temporal Attention",
-      "paper_url": "https://arxiv.org/abs/2403.10173",
-      "publisher": "",
+      "publisher": "ECCV 2024",
       "code_urls": []
     },
     {
@@ -1260,14 +1192,14 @@
     },
     {
       "title": "Fourier or Wavelet bases as counterpart self-attention in spikformer for efficient visual classification",
-      "paper_url": "https://arxiv.org/abs/2403.18228",
+      "paper_url": "https://doi.org/10.3389/fnins.2024.1516868",
       "publisher": "Frontiers in Neuroscience, 2025",
       "code_urls": []
     },
     {
       "title": "Spikewhisper: Temporal Spike Backdoor Attacks on Federated Neuromorphic Learning over Low-power Devices",
       "paper_url": "https://arxiv.org/abs/2403.18607",
-      "publisher": "",
+      "publisher": "ICONIP 2024",
       "code_urls": []
     },
     {
@@ -1281,7 +1213,7 @@
     {
       "title": "Fast gradient-free activation maximization for neurons in spiking neural networks",
       "paper_url": "https://arxiv.org/abs/2401.10748",
-      "publisher": "",
+      "publisher": "Neurocomputing",
       "code_urls": [
         "https://github.com/iabs-neuro/mango"
       ]
@@ -1335,7 +1267,7 @@
     {
       "title": "Temporal Reversal Regularization for Spiking Neural Networks: Hybrid Spatio-Temporal Invariance for Generalization",
       "paper_url": "https://arxiv.org/abs/2408.09108",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Circuits and Systems for Video Technology",
       "code_urls": []
     },
     {
@@ -1399,7 +1331,7 @@
     {
       "title": "TONUS: Neuromorphic human pose estimation for artistic sound co-creation",
       "paper_url": "https://arxiv.org/abs/2507.15734",
-      "publisher": "",
+      "publisher": "IJCNN 2025",
       "code_urls": []
     },
     {
@@ -1461,9 +1393,9 @@
       "code_urls": []
     },
     {
-      "title": "Signal-SGN: A spiking graph convolutional network for skeletal action recognition via learning temporal-frequency dynamics",
+      "title": "Signal-SGN: A Spiking Graph Convolutional Network for Skeleton Action Recognition via Learning Temporal-Frequency Dynamics",
       "paper_url": "https://arxiv.org/abs/2408.01701",
-      "publisher": "",
+      "publisher": "ACM MM 2025",
       "code_urls": []
     },
     {
@@ -1501,16 +1433,8 @@
     {
       "title": "Spiking Neural Network for Intra-cortical Brain Signal Decoding",
       "paper_url": "https://arxiv.org/abs/2504.09213",
-      "publisher": "",
+      "publisher": "Knowledge-Based Systems",
       "code_urls": []
-    },
-    {
-      "title": "Pedestrian intention prediction in adverse weather conditions with spiking neural networks and dynamic vision sensors",
-      "paper_url": "https://arxiv.org/abs/2406.00473",
-      "publisher": "",
-      "code_urls": [
-        "https://github.com/szmazurek/snn_dvs"
-      ]
     },
     {
       "title": "Photoactive Monolayer MoS2 for Spiking Neural Networks Enabled Machine Vision Applications",
@@ -1521,7 +1445,7 @@
     {
       "title": "Improvement of Spiking Neural Network with Bit Planes and Color Models",
       "paper_url": "https://arxiv.org/abs/2410.08229",
-      "publisher": "",
+      "publisher": "IEEE Access",
       "code_urls": []
     },
     {
@@ -1541,7 +1465,7 @@
     {
       "title": "On Reducing Activity with Distillation and Regularization for Energy Efficient Spiking Neural Networks",
       "paper_url": "https://link.springer.com/chapter/10.1007/978-3-031-72359-9_30",
-      "publisher": "Cham: Springer Nature Switzerland, 2024",
+      "publisher": "ICANN 2024",
       "code_urls": []
     },
     {
@@ -1639,7 +1563,7 @@
     {
       "title": "SDformerFlow: Spiking neural network transformer for event-based optical flow",
       "paper_url": "https://link.springer.com/chapter/10.1007/978-3-031-78354-8_30",
-      "publisher": "International Conference on Pattern Recognition. Cham: Springer Nature Switzerland, 2024",
+      "publisher": "ICPR 2024",
       "code_urls": [
         "https://github.com/yitian97/SDformerFlow"
       ]
@@ -1661,7 +1585,7 @@
     {
       "title": "Spiking monocular event based 6D pose estimation for space application",
       "paper_url": "https://arxiv.org/abs/2501.02916",
-      "publisher": "",
+      "publisher": "SPAICE 2024",
       "code_urls": []
     },
     {
@@ -1671,9 +1595,9 @@
       "code_urls": []
     },
     {
-      "title": "Accuracy-Robustness Trade Off via Spiking Neural Network Gradient Sparsity Trail",
+      "title": "Quantifying How Training Gradient Sparsity Affect Spiking Neural Network Accuracy And Robustness",
       "paper_url": "https://arxiv.org/abs/2509.23762",
-      "publisher": "",
+      "publisher": "Procedia Computer Science",
       "code_urls": [
         "https://github.com/luutn2002/grad-obf-snn"
       ]
@@ -1693,13 +1617,13 @@
     {
       "title": "Binary event-driven spiking transformer",
       "paper_url": "https://arxiv.org/abs/2501.05904",
-      "publisher": "",
+      "publisher": "IJCAI 2025",
       "code_urls": []
     },
     {
       "title": "Efficient Logit-based Knowledge Distillation of Deep Spiking Neural Networks for Full-Range Timestep Deployment",
       "paper_url": "https://arxiv.org/abs/2501.15925",
-      "publisher": "",
+      "publisher": "ICML 2025",
       "code_urls": [
         "https://github.com/Intelli-Chip-Lab/snn_temporal_decoupling_distillation"
       ]
@@ -1737,7 +1661,7 @@
     {
       "title": "Spatiotemporal Attention Learning Framework for Event-Driven Object Recognition",
       "paper_url": "https://arxiv.org/abs/2504.00370",
-      "publisher": "",
+      "publisher": "IEEE NSENS 2025",
       "code_urls": []
     },
     {
@@ -1901,7 +1825,7 @@
     {
       "title": "Head-Tail-Aware KL Divergence in Knowledge Distillation for Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2504.20445",
-      "publisher": "",
+      "publisher": "IJCNN 2025",
       "code_urls": []
     },
     {
@@ -1929,21 +1853,15 @@
       "code_urls": []
     },
     {
-      "title": "SNNSIR: A Simple Spiking Neural Network for Stereo Image Restoration",
+      "title": "SNNSIR: A fully Spiking Neural Network for Stereo Image Restoration",
       "paper_url": "https://arxiv.org/abs/2508.12271",
-      "publisher": "",
+      "publisher": "Pattern Recognition",
       "code_urls": []
     },
     {
       "title": "Effet d'un masquage d'impulsions sur la consommation énergétique d'un SNN: application au Spikformer",
       "paper_url": "https://hal.science/hal-05263225/",
       "publisher": "XXXe Colloque Francophone de Traitement du Signal et des Images, GRETSI 2025",
-      "code_urls": []
-    },
-    {
-      "title": "EventCrab: Harnessing Frame and Point Synergy for Event-based Action Recognition and Beyond",
-      "paper_url": "https://arxiv.org/abs/2411.18328",
-      "publisher": "",
       "code_urls": []
     },
     {
@@ -1993,7 +1911,7 @@
     {
       "title": "NEURAL: An Elastic Neuromorphic Architecture with Hybrid Data-Event Execution and On-the-fly Attention Dataflow",
       "paper_url": "https://arxiv.org/abs/2509.15036",
-      "publisher": "",
+      "publisher": "ASP-DAC 2026",
       "code_urls": []
     },
     {
@@ -2037,7 +1955,7 @@
     {
       "title": "Efficiently Training Time-to-First-Spike Spiking Neural Networks from Scratch",
       "paper_url": "https://arxiv.org/abs/2410.23619",
-      "publisher": "",
+      "publisher": "ICML 2026",
       "code_urls": []
     },
     {
@@ -2085,9 +2003,9 @@
       ]
     },
     {
-      "title": "Temporal Information Reconstruction and Non-Aligned Residual in Spiking Neural Networks for Speech Classification",
+      "title": "Temporal Information Reconstruction and Temporal Alignment in Spiking Neural Networks for Speech Classification",
       "paper_url": "https://arxiv.org/abs/2501.00348",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Cognitive and Developmental Systems",
       "code_urls": []
     },
     {
@@ -2099,7 +2017,7 @@
     {
       "title": "MK-SGN: A Spiking Graph Convolutional Network with Multimodal Fusion and Knowledge Distillation for Skeleton-based Action Recognition",
       "paper_url": "https://arxiv.org/abs/2404.10210",
-      "publisher": "",
+      "publisher": "Neurocomputing",
       "code_urls": []
     },
     {
@@ -2185,7 +2103,7 @@
     {
       "title": "Biologically Plausible Learning via Bidirectional Spike-Based Distillation",
       "paper_url": "https://arxiv.org/abs/2509.20284",
-      "publisher": "",
+      "publisher": "ICLR 2026",
       "code_urls": []
     },
     {
@@ -2255,7 +2173,7 @@
     {
       "title": "DVS-PedX: Synthetic-and-Real Event-Based Pedestrian Dataset",
       "paper_url": "https://arxiv.org/pdf/2509.04117?",
-      "publisher": "",
+      "publisher": "Scientific Data",
       "code_urls": []
     },
     {
@@ -2285,17 +2203,9 @@
     {
       "title": "STEP: A Unified Spiking Transformer Evaluation Platform for Fair and Reproducible Benchmarking",
       "paper_url": "https://arxiv.org/pdf/2505.11151",
-      "publisher": "",
+      "publisher": "NeurIPS 2025",
       "code_urls": [
         "https://github.com/Fancyssc/STEP"
-      ]
-    },
-    {
-      "title": "SU-YOLO: Spiking Neural Network for Efficient Underwater Object Detection",
-      "paper_url": "https://arxiv.org/pdf/2503.24389",
-      "publisher": "Neurocomputing 2025",
-      "code_urls": [
-        "https://github.com/lwxfight/snn-underwater"
       ]
     },
     {
@@ -2319,7 +2229,7 @@
     {
       "title": "NeuCODEX: Edge-Cloud Co-Inference with Spike-Driven Compression and Dynamic Early-Exit",
       "paper_url": "https://arxiv.org/pdf/2509.19156",
-      "publisher": "",
+      "publisher": "ICMLA 2025",
       "code_urls": []
     },
     {
@@ -2373,7 +2283,7 @@
     {
       "title": "Membership privacy evaluation in deep spiking neural networks",
       "paper_url": "https://arxiv.org/abs/2409.19413",
-      "publisher": "",
+      "publisher": "ESORICS 2025",
       "code_urls": []
     },
     {
@@ -2398,12 +2308,6 @@
       "title": "ST-BPTT: A Memory-efficient BPTT SNN Training Approach through Gradient-Contribution-Driven Time-Step Selection",
       "paper_url": "https://ieeexplore.ieee.org/abstract/document/10798378/",
       "publisher": "BioCAS 2024",
-      "code_urls": []
-    },
-    {
-      "title": "Spiking St-Former: An Improved Spiking Transformer with Spatio-Temporal Self Attention",
-      "paper_url": "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=5107273",
-      "publisher": "",
       "code_urls": []
     },
     {
@@ -2479,7 +2383,7 @@
     {
       "title": "QSViT: A Methodology for Quantizing Spiking Vision Transformers",
       "paper_url": "https://arxiv.org/abs/2504.00948",
-      "publisher": "",
+      "publisher": "IJCNN 2025",
       "code_urls": []
     },
     {
@@ -2575,9 +2479,9 @@
       "code_urls": []
     },
     {
-      "title": "SM-Former: Spiking Symmetric Mixing Branchformer for Brain Auditory Attention Detection",
+      "title": "S$^2$M-Former: Spiking Symmetric Mixing Branchformer for Brain Auditory Attention Detection",
       "paper_url": "https://arxiv.org/abs/2508.05164",
-      "publisher": "",
+      "publisher": "NeurIPS 2025",
       "code_urls": []
     },
     {
@@ -2591,7 +2495,7 @@
     {
       "title": "THE-SEAN: A Heart Rate Variation-Inspired Temporally High-Order Event-Based Visual Odometry with Self-Supervised Spiking Event Accumulation Networks",
       "paper_url": "https://arxiv.org/abs/2503.05112",
-      "publisher": "",
+      "publisher": "IROS 2025",
       "code_urls": [
         "https://github.com/Franky-X/THE-SEAN"
       ]
@@ -2611,7 +2515,7 @@
     {
       "title": "Spiking Neural Networks for Temporal Processing: Status Quo and Future Prospects",
       "paper_url": "https://arxiv.org/abs/2502.09449",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Neural Networks and Learning Systems",
       "code_urls": [
         "https://github.com/liyc5929/neuroseqbench"
       ]
@@ -2619,7 +2523,7 @@
     {
       "title": "Deep event-based object detection in autonomous driving: a survey",
       "paper_url": "https://arxiv.org/abs/2405.03995",
-      "publisher": "",
+      "publisher": "BigDIA 2024",
       "code_urls": []
     },
     {
@@ -2631,7 +2535,7 @@
     {
       "title": "Unsupervised Backdoor Detection and Mitigation for Spiking Neural Networks",
       "paper_url": "https://arxiv.org/abs/2510.06629",
-      "publisher": "",
+      "publisher": "RAID 2025",
       "code_urls": []
     },
     {
@@ -2657,15 +2561,15 @@
     {
       "title": "Enhanced Self-Distillation Framework for Efficient Spiking Neural Network Training",
       "paper_url": "https://arxiv.org/abs/2510.06254",
-      "publisher": "",
+      "publisher": "NeurIPS 2025",
       "code_urls": [
         "https://github.com/Intelli-Chip-Lab/enhanced-self-distillation-framework-for-snn"
       ]
     },
     {
-      "title": "Neuromorphic Optical Tracking and Imaging of Randomly Moving Targets through Strongly Scattering Media",
-      "paper_url": "https://arxiv.org/abs/2501.03874",
-      "publisher": "",
+      "title": "Neuromorphic Optical Tracking and Imaging of Randomly Moving Targets Through Dynamic Dense Scattering Media",
+      "paper_url": "https://doi.org/10.1002/advs.77082",
+      "publisher": "Advanced Science",
       "code_urls": []
     },
     {
@@ -2701,9 +2605,9 @@
       "code_urls": []
     },
     {
-      "title": "Fractional Spike Differential Equations Neural Network with Efficient Adjoint Parameters Training",
+      "title": "Fractional-Order Spiking Neural Network",
       "paper_url": "https://arxiv.org/pdf/2507.16937",
-      "publisher": "",
+      "publisher": "ICLR 2026",
       "code_urls": []
     },
     {
@@ -2721,7 +2625,7 @@
     {
       "title": "SPAIC: a spike-based artificial intelligence computing framework",
       "paper_url": "https://arxiv.org/pdf/2207.12750",
-      "publisher": "",
+      "publisher": "IEEE Computational Intelligence Magazine",
       "code_urls": []
     },
     {
@@ -2739,7 +2643,7 @@
     {
       "title": "Efficient Event-based Delay Learning in Spiking Neural Networks",
       "paper_url": "https://arxiv.org/pdf/2501.07331",
-      "publisher": "",
+      "publisher": "Nature Communications",
       "code_urls": []
     },
     {
@@ -2835,9 +2739,9 @@
       "code_urls": []
     },
     {
-      "title": "A dynamic vision sensor object recognition model based on trainable event-driven convolution and spiking attention mechanism",
-      "paper_url": "https://arxiv.org/pdf/2409.12691?",
-      "publisher": "",
+      "title": "A Dynamic Vision Sensor Object Recognition Model with Fusion of Multi-spiking Attention Mechanisms",
+      "paper_url": "https://doi.org/10.1007/s12559-026-10587-6",
+      "publisher": "Cognitive Computation",
       "code_urls": []
     },
     {
@@ -2897,7 +2801,7 @@
     {
       "title": "Spatio-Temporal Decoupled Learning for Spiking Neural Networks",
       "paper_url": "https://arxiv.org/pdf/2506.01117",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Neural Networks and Learning Systems",
       "code_urls": []
     },
     {
@@ -2919,9 +2823,9 @@
       "code_urls": []
     },
     {
-      "title": "STF: Shallow-Level Temporal Feedback to Enhance Spiking Transformers",
-      "paper_url": "https://arxiv.org/pdf/2508.00387?",
-      "publisher": "",
+      "title": "Enhancing spiking transformers with temporal feedback coding and global-local dynamic neurons",
+      "paper_url": "https://doi.org/10.1016/j.neunet.2026.109338",
+      "publisher": "Neural Networks",
       "code_urls": []
     },
     {
@@ -2951,7 +2855,7 @@
     {
       "title": "Efficient Training of Spiking Neural Networks by Spike-aware Data Pruning",
       "paper_url": "https://arxiv.org/pdf/2510.04098",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Neural Networks and Learning Systems",
       "code_urls": []
     },
     {
@@ -3005,13 +2909,15 @@
     {
       "title": "Spiking Neural Networks for Real-Time Pedestrian Street-Crossing Detection Using Dynamic Vision Sensors in Simulated Adverse Weather Conditions",
       "paper_url": "https://www.mdpi.com/2079-9292/13/21/4280",
-      "publisher": "",
-      "code_urls": []
+      "publisher": "Electronics",
+      "code_urls": [
+        "https://github.com/szmazurek/snn_dvs"
+      ]
     },
     {
       "title": "SpikeSMOKE: Spiking Neural Networks for Monocular 3D Object Detection with Cross-Scale Gated Coding",
       "paper_url": "https://arxiv.org/pdf/2506.07737",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Emerging Topics in Computational Intelligence",
       "code_urls": []
     },
     {
@@ -3029,7 +2935,7 @@
     {
       "title": "Improving the sparse structure learning of spiking neural networks from the view of compression efficiency",
       "paper_url": "https://arxiv.org/abs/2502.13572",
-      "publisher": "",
+      "publisher": "ICLR 2025",
       "code_urls": []
     },
     {
@@ -3117,9 +3023,9 @@
       "code_urls": []
     },
     {
-      "title": "An Asynchronous Multi-core Accelerator for SNN inference",
+      "title": "DepAsync: An Asynchronous SNN Accelerator Based on Core-Dependency",
       "paper_url": "https://arxiv.org/abs/2407.20947",
-      "publisher": "",
+      "publisher": "IEEE Transactions on Computers",
       "code_urls": []
     },
     {
@@ -3317,7 +3223,7 @@
       "code_urls": []
     },
     {
-      "title": "SU-YOLO: SNN for efficient underwater object detection",
+      "title": "SU-YOLO: Spiking neural network for efficient underwater object detection",
       "paper_url": "https://www.sciencedirect.com/science/article/pii/S0925231225009828",
       "publisher": "Neurocomputing",
       "code_urls": [
@@ -3357,7 +3263,7 @@
     {
       "title": "Closing the Theory-Practice Gap in Spiking Transformers via Effective Dimension",
       "paper_url": "https://arxiv.org/abs/2604.15769",
-      "publisher": "",
+      "publisher": "IJCNN 2026",
       "code_urls": [
         "https://github.com/airesearchrepo2025/spiking-attention-expressivity"
       ]
@@ -3401,7 +3307,7 @@
     {
       "title": "Event-Driven Neuromorphic Vision Enables Energy-Efficient Visual Place Recognition",
       "paper_url": "https://arxiv.org/abs/2604.03277",
-      "publisher": "",
+      "publisher": "Neuromorphic Computing and Engineering",
       "code_urls": []
     },
     {
@@ -3671,7 +3577,7 @@
     {
       "title": "ShiftLIF: Efficient Multi-Level Spiking Neurons with Power-of-Two Quantization",
       "paper_url": "https://arxiv.org/abs/2605.01866",
-      "publisher": "",
+      "publisher": "ACM MM 2026",
       "code_urls": []
     },
     {
@@ -3687,9 +3593,9 @@
       "code_urls": []
     },
     {
-      "title": "SpikeCLR: Contrastive Self-Supervised Learning for Few-Shot Event-Based Vision using Spiking Neural Networks",
+      "title": "EventCLR: contrastive self-supervised learning for few-shot event-based vision using spiking neural networks",
       "paper_url": "https://arxiv.org/abs/2603.16338",
-      "publisher": "",
+      "publisher": "Neuromorphic Computing and Engineering",
       "code_urls": [
         "https://github.com/maxime-vaillant/SpikeCLR"
       ]
@@ -3772,6 +3678,516 @@
       "title": "ESTU: Enabling Spiking Transformers on Ultra-Low-Power FPGAs",
       "paper_url": "https://ieeexplore.ieee.org/abstract/document/11218914/",
       "publisher": "IEEE Transactions on Circuits and Systems II: Express Briefs",
+      "code_urls": []
+    },
+    {
+      "title": "A Comparative Analysis of Convolutional Neural Networks and Spiking Neural Networks for MNIST Handwritten Digit Classification",
+      "paper_url": "https://doi.org/10.1109/cvidl70130.2026.11637662",
+      "publisher": "CVIDL 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Dygenn dynamic Gaussian weighted evolving Spiking Neural Network model for enhanced neurological disease detection",
+      "paper_url": "https://doi.org/10.1007/s10791-026-10423-3",
+      "publisher": "Discover Computing",
+      "code_urls": []
+    },
+    {
+      "title": "A High-Efficiency, Low-Latency SNN for Gesture Recognition",
+      "paper_url": "https://doi.org/10.1007/978-981-92-3082-2_31",
+      "publisher": "ICBSR 2025",
+      "code_urls": []
+    },
+    {
+      "title": "SPiKe-Med: a hybrid spiking-CNN-transformer framework for energy-efficient brain tumor MRI segmentation",
+      "paper_url": "https://doi.org/10.3389/frai.2026.1852940",
+      "publisher": "Frontiers in Artificial Intelligence",
+      "code_urls": []
+    },
+    {
+      "title": "ReSNNance: an HDL generation framework for spiking neural networks",
+      "paper_url": "https://doi.org/10.3389/fnins.2026.1958451",
+      "publisher": "Frontiers in Neuroscience",
+      "code_urls": []
+    },
+    {
+      "title": "Evaluating Spiking MoveNet Deployability for Near-Future Onboard Spiking Satellite Pose Estimation",
+      "paper_url": "https://arxiv.org/abs/2610.33061",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Real-time frame- and event-based object detection with spiking neural networks on edge neuromorphic hardware: Design, deployment and benchmark",
+      "paper_url": "https://doi.org/10.1016/j.neucom.2026.133820",
+      "publisher": "Neurocomputing",
+      "code_urls": []
+    },
+    {
+      "title": "SpikeTimer: Exploring Active Copyright Protection in Spiking Neural Networks via Temporal Backdoor Regularization",
+      "paper_url": "https://doi.org/10.1109/tifs.2026.3725556",
+      "publisher": "IEEE Transactions on Information Forensics and Security",
+      "code_urls": []
+    },
+    {
+      "title": "3DSMT: A Hybrid Spiking Mamba-Transformer for Point Cloud Analysis",
+      "paper_url": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/27c8b849acba6793f0b73f7ee7ea7397-Abstract-Conference.html",
+      "publisher": "ICLR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "VD-TTFS: Efficient TTFS Computing Architecture on Vector Devices",
+      "paper_url": "https://doi.org/10.1007/978-981-92-8128-2_13",
+      "publisher": "ICONIP 2026",
+      "code_urls": []
+    },
+    {
+      "title": "High-Fidelity ANN-to-SNN Conversion via Closed-Loop CKA Distillation",
+      "paper_url": "https://proceedings.mlr.press/v306/li26db.html",
+      "publisher": "ICML 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Neuronal Self-Adaptation Enhances Capacity and Robustness of Representation in Spiking Neural Networks",
+      "paper_url": "https://arxiv.org/abs/2603.20687",
+      "publisher": "NeurIPS 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Hard Resets Compose: Exact Time-Parallel Spiking Neurons via Piecewise-Affine Map Scans",
+      "paper_url": "https://arxiv.org/abs/2612.11799",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Spik4lite: Refactoring Neuromorphic Sparsity for Efficient Spiking Neural Networks on Commodity Edge Devices",
+      "paper_url": "https://proceedings.mlr.press/v306/she26b.html",
+      "publisher": "ICML 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Low-Rank Recurrent Spiking Encoder for Implantable Speech Brain-Computer Interfaces",
+      "paper_url": "https://arxiv.org/abs/2612.21597",
+      "publisher": "International Conference on Brain-Computer Interface",
+      "code_urls": []
+    },
+    {
+      "title": "SpikeDecoder: Realizing the GPT Architecture with Spiking Neural Networks",
+      "paper_url": "https://arxiv.org/abs/2606.12287",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "EventTracer: Fast Path Tracing-Based Event Stream Rendering",
+      "paper_url": "https://doi.org/10.1109/tvcg.2026.3701141",
+      "publisher": "IEEE Transactions on Visualization and Computer Graphics",
+      "code_urls": []
+    },
+    {
+      "title": "Enhancing Spiking Neural Networks with Evidential Deep Learning for Object Classification on Event Based Dataset",
+      "paper_url": "https://strathprints.strath.ac.uk/94502/",
+      "publisher": "ICVGIP 2025",
+      "code_urls": []
+    },
+    {
+      "title": "Spiking Neural Networks for Continuous Control: Neuromorphic Reinforcement Learning in Conventional Computing",
+      "paper_url": "https://arxiv.org/abs/2608.22729",
+      "publisher": "ICLR 2026 Workshop on World Models",
+      "code_urls": []
+    },
+    {
+      "title": "IFICON: Spike-driven in-context operator learning with graded spike-count neurons",
+      "paper_url": "https://arxiv.org/abs/2612.39403",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Advancing Spatiotemporal Representations in Spiking Neural Networks via Parametric Invertible Transformation",
+      "paper_url": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/0ac46bb0a72a7afe311d9b48b5088df8-Abstract-Conference.html",
+      "publisher": "ICLR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Spiking Neural Networks for Energy-Efficient Object Detection in Forward-Looking Sonar Imagery",
+      "paper_url": "https://arxiv.org/abs/2608.22072",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "REACT: A Fully Spiking State-Space Model for Real-Time Event-Driven Temporal Perception",
+      "paper_url": "https://arxiv.org/abs/2609.19204",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "The Computational Value of Sensory-Aligned Receptive Fields Depends on Neuronal Expressivity",
+      "paper_url": "https://arxiv.org/abs/2609.26940",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "SpikeDS: Dual Sparsity Spikformer for Perineural Invasion Prediction in 3D MRI",
+      "paper_url": "https://doi.org/10.1109/aicas69579.2026.11761847",
+      "publisher": "AICAS 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Parameter-Efficient Fine-Tuning for Spiking Point Cloud Models",
+      "paper_url": "https://arxiv.org/abs/2607.29048",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "SpikeEEGNet: Spike-Driven Masked Autoencoder for Efficient EEG Modeling",
+      "paper_url": "https://arxiv.org/abs/2611.39745",
+      "publisher": "IEEE BIBM 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Spiking Neural Networks for fMRI-Based Visual Semantic Decoding",
+      "paper_url": "https://arxiv.org/abs/2607.19170",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Solution‐Processed Thin‐Film Transistors With Tunable Temporal Dynamics for Neuromorphic Computing",
+      "paper_url": "https://doi.org/10.1002/adfm.76270",
+      "publisher": "Advanced Functional Materials",
+      "code_urls": []
+    },
+    {
+      "title": "Resource-Aware Co-Design of Spiking Neural Networks for Intelligent Structural Health Monitoring on Edge FPGAs",
+      "paper_url": "https://doi.org/10.32604/cmc.2026.086710",
+      "publisher": "Computers, Materials & Continua",
+      "code_urls": []
+    },
+    {
+      "title": "SpikingLM: Towards Fully Spiking Language Model",
+      "paper_url": "https://proceedings.mlr.press/v306/liang26ae.html",
+      "publisher": "ICML 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Intrinsically Stable Spiking Neural Networks: Overcoming the Performance Barrier in the Absence of Batch Normalization",
+      "paper_url": "https://doi.org/10.1007/978-3-032-37010-5_28",
+      "publisher": "ECCV 2026",
+      "code_urls": []
+    },
+    {
+      "title": "The Dormant Spiking Neuron: A State-Driven Mechanism for Efficient Spiking Neural Networks",
+      "paper_url": "https://arxiv.org/abs/2610.21748",
+      "publisher": "NeurIPS 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Anion‐Engineered Organic Electrochemical Transistors With Multi‐Timescale Synaptic Dynamics for Task‐Adaptive Spiking Neural Networks",
+      "paper_url": "https://doi.org/10.1002/smll.74398",
+      "publisher": "Small",
+      "code_urls": []
+    },
+    {
+      "title": "A compressed sensing neuromorphic processor for sparse signal classification",
+      "paper_url": "https://doi.org/10.3389/fnins.2026.1777090",
+      "publisher": "Frontiers in Neuroscience",
+      "code_urls": []
+    },
+    {
+      "title": "PS-SNN: pattern separation learning for expandable spiking neural networks in class-incremental learning",
+      "paper_url": "https://doi.org/10.1038/s41598-026-42970-6",
+      "publisher": "Scientific Reports",
+      "code_urls": []
+    },
+    {
+      "title": "AQ4SViT: An Automated Quantization Framework with Search Gating Policy for Compressing Spiking Vision Transformers",
+      "paper_url": "https://arxiv.org/abs/2606.15523",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "MSGAT: Multi-Head Spiking Graph Attention with Similarity-Space Fusion for Image-Text Retrieval",
+      "paper_url": "https://arxiv.org/abs/2610.11526",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Edge-Enabled Pattern Recognition Architecture for Energy-Efficient Intelligent Computing in Next-Generation Wearable Health Devices",
+      "paper_url": "https://doi.org/10.59461/ijdiic.v5i2.283",
+      "publisher": "International Journal of Data Informatics and Intelligent Computing",
+      "code_urls": []
+    },
+    {
+      "title": "PrimeSVT: An Automated Memory-aware Pruning Framework with Prioritized Compression Policy for Spiking Vision Transformers",
+      "paper_url": "https://arxiv.org/abs/2606.03428",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Spiking Neural-Invariant Kalman Fusion for Accurate Localization Using Low-Cost IMUs",
+      "paper_url": "https://arxiv.org/abs/2601.08248",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Neuromorphic Decoding and Dynamical Image Reconstruction from Populations of Spiking Retinal Ganglion Cells",
+      "paper_url": "https://arxiv.org/abs/2610.17154",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Breaking Diversity Collapse in Spiking Pseudo-Ensembles for Efficient OOD Detection in Remote Sensing",
+      "paper_url": "https://arxiv.org/abs/2608.01090",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Algorithm–hardware co-design of neuromorphic networks with dual memory pathways",
+      "paper_url": "https://doi.org/10.1038/s42256-026-01255-3",
+      "publisher": "Nature Machine Intelligence",
+      "code_urls": []
+    },
+    {
+      "title": "Breaking Gradient Temporal Collinearity for Robust Spiking Neural Networks",
+      "paper_url": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/1e282939ceea7962697a0b8eeecf0960-Abstract-Conference.html",
+      "publisher": "ICLR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Narrowing the ANN–SNN Gap for Continuous 1D Temporal Signal Classification with Multi-Scale Temporal Encoding and Sparsity-Regularized Transform Encoding",
+      "paper_url": "https://proceedings.mlr.press/v306/sun26k.html",
+      "publisher": "ICML 2026",
+      "code_urls": []
+    },
+    {
+      "title": "SMCF: Brain-Inspired Spiking Multi-Compartment Fusion for Multimodal Sentiment Analysis",
+      "paper_url": "https://arxiv.org/abs/2612.08880",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "A brain-inspired information fusion method for enhancing robot GPS outages navigation",
+      "paper_url": "https://arxiv.org/abs/2601.08244",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "BitFair: A 12nm Bit-Serial CNN Accelerator with Learnable Early Termination and Adaptive Bit Ordering for Ultra-Low-Power XR Vision",
+      "paper_url": "https://doi.org/10.1109/jetcas.2026.3722396",
+      "publisher": "IEEE Journal on Emerging and Selected Topics in Circuits and Systems",
+      "code_urls": []
+    },
+    {
+      "title": "ExSpike: A General Full-Event Neuromorphic Architecture for Exploiting Irregular Sparsity with Event Compression",
+      "paper_url": "https://arxiv.org/abs/2606.20414",
+      "publisher": "FPL 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Learning Without Clocks: Tie Invariance and the State Cost of Event Order",
+      "paper_url": "https://arxiv.org/abs/2610.37823",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Expressive Power of Recurrent Spiking Neural Networks for Sequence Modeling",
+      "paper_url": "https://epub.ub.uni-muenchen.de/138596/1/99_Expressive_Power_of_Recurre.pdf",
+      "publisher": "ICLR 2026 Workshop on Time Series in the Age of Large Models (TSALM)",
+      "code_urls": []
+    },
+    {
+      "title": "Parallel Time-Aligned Spiking Self-Attention for Consistent Integer-Valued Training and Spike-Driven Inference",
+      "paper_url": "https://arxiv.org/abs/2610.03291",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Weight-Quantized Spiking Neural Networks for Low-Power Neuromorphic Circuits with Resistive Synaptic Memory",
+      "paper_url": "https://doi.org/10.1587/nolta.2026nhp0003",
+      "publisher": "Nonlinear Theory and Its Applications, IEICE",
+      "code_urls": []
+    },
+    {
+      "title": "Beyond Linear Processing: Dendritic Bilinear Integration in Spiking Neural Networks",
+      "paper_url": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/7d1fe4f9eecba80469c7434d1c725ec2-Abstract-Conference.html",
+      "publisher": "ICLR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Robustify Spiking Neural Networks via Dominant Singular Deflation under Heterogeneous Training Vulnerability",
+      "paper_url": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/99786eed5e16920f908572fb00e151c3-Abstract-Conference.html",
+      "publisher": "ICLR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Federated and Explainable Neuro Nail-SNN: A Privacy-Preserving, Fair, and Energy-Efficient Spiking Neural Framework for Nail Disease Diagnostics",
+      "paper_url": "https://ijerst.org/index.php/ijerst/article/view/3617",
+      "publisher": "International Journal of Engineering Research and Science & Technology",
+      "code_urls": []
+    },
+    {
+      "title": "Artificial sparse neuron dendrites for visual information inference",
+      "paper_url": "https://doi.org/10.1126/sciadv.aec9948",
+      "publisher": "Science Advances",
+      "code_urls": []
+    },
+    {
+      "title": "Event-driven signal reconstruction through neuromorphic compressive sensing",
+      "paper_url": "https://arxiv.org/abs/2609.28063",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Parameter efficient hybrid spiking-quantum convolutional neural network with surrogate gradient and quantum data-reupload",
+      "paper_url": "https://doi.org/10.7717/peerj-cs.3554",
+      "publisher": "PeerJ Computer Science",
+      "code_urls": []
+    },
+    {
+      "title": "Black-Box Adversarial Example Attacks on Machine Learning based Election Systems",
+      "paper_url": "https://arxiv.org/abs/2611.02166",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "T-Backdoor: Exploiting Temporal Redundancy in Neuromorphic Data for Spike-preserving Backdoor Attacks on SNNs",
+      "paper_url": "https://arxiv.org/abs/2609.30119",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Spiking Discrepancy Transformer for Point Cloud Analysis",
+      "paper_url": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/b238324b309da12c7446d92c14db9f7e-Abstract-Conference.html",
+      "publisher": "ICLR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Insect-inspired, efficient event-based classification of tactile features",
+      "paper_url": "https://doi.org/10.64898/2026.06.18.733073",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "SAGE: Surrogate-gradient Adaptation via Attention-Guided Entropy for Spiking Transformers",
+      "paper_url": "https://arxiv.org/abs/2608.13702",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Parallel Training in Spiking Neural Networks",
+      "paper_url": "https://doi.org/10.1016/j.neunet.2026.110050",
+      "publisher": "Neural Networks",
+      "code_urls": []
+    },
+    {
+      "title": "SpikeNet: Sparse Spike-Driven Mask Vector Transformer for Energy-Efficient and Stable Spiking Point Cloud Processing",
+      "paper_url": "https://proceedings.mlr.press/v306/zhou26n.html",
+      "publisher": "ICML 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Breaking Global Self-Attention Bottlenecks in Transformer-based Spiking Neural Networks with Local Structure-Aware Self-Attention",
+      "paper_url": "https://doi.org/10.1109/tcds.2026.3758280",
+      "publisher": "IEEE Transactions on Cognitive and Developmental Systems",
+      "code_urls": []
+    },
+    {
+      "title": "Generalization Bounds of Spiking Neural Networks via Rademacher Complexity",
+      "paper_url": "https://arxiv.org/abs/2605.02927",
+      "publisher": "",
+      "code_urls": []
+    },
+    {
+      "title": "Dynamic Token Masking in Spiking Neural Network",
+      "paper_url": "https://doi.org/10.1007/s11263-026-02872-6",
+      "publisher": "International Journal of Computer Vision",
+      "code_urls": []
+    },
+    {
+      "title": "SpikePool: Event-driven spiking transformer with pooling attention",
+      "paper_url": "https://doi.org/10.1016/j.neucom.2026.135763",
+      "publisher": "Neurocomputing",
+      "code_urls": []
+    },
+    {
+      "title": "Many Eyes, One Mind: Temporal Multi-Perspective and Progressive Distillation for Spiking Neural Networks",
+      "paper_url": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/f04957cc30544d62386f402e1da0b001-Abstract-Conference.html",
+      "publisher": "ICLR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Why temporal spike order reversal drops spiking network accuracy and how to partially mitigate it",
+      "paper_url": "https://doi.org/10.1088/2634-4386/ae98af",
+      "publisher": "Neuromorphic Computing and Engineering",
+      "code_urls": []
+    },
+    {
+      "title": "A Reconfigurable Memristive Spiking Neuron Enabling Advanced Neuromorphic Computing",
+      "paper_url": "https://doi.org/10.1002/advs.77375",
+      "publisher": "Advanced Science",
+      "code_urls": []
+    },
+    {
+      "title": "DCPA-SNN, Direct-Coding-Physics-Aware Spiking Neural Network: A Framework for Wearable ECG Denoising Under Dynamic-Noise Conditions",
+      "paper_url": "https://doi.org/10.3390/s26154695",
+      "publisher": "Sensors",
+      "code_urls": []
+    },
+    {
+      "title": "Event-Driven Spiking Neural Networks for Private Vehicle Parking Prediction",
+      "paper_url": "https://doi.org/10.3390/e28030253",
+      "publisher": "Entropy",
+      "code_urls": []
+    },
+    {
+      "title": "Interlayer Dzyaloshinskii-Moriya Interaction in Synthetic Ferrimagnets for Spiking Neural Networks",
+      "paper_url": "https://doi.org/10.1002/advs.202519110",
+      "publisher": "Advanced Science",
+      "code_urls": []
+    },
+    {
+      "title": "NeurALLNet: An attention-based spiking neural network for energy-efficient multi-class classification of acute lymphoblastic leukemia",
+      "paper_url": "https://doi.org/10.1177/20552076261466149",
+      "publisher": "Digital Health",
+      "code_urls": []
+    },
+    {
+      "title": "SpikeMicroNet: neuromorphic visual sensing for energy-efficient optical microrobot pose and depth estimation under microscopy",
+      "paper_url": "https://www.nature.com/articles/s41598-026-63305-5",
+      "publisher": "Scientific Reports",
+      "code_urls": []
+    },
+    {
+      "title": "SpikeTrack: High-performance and Energy-efficient Event-Based Object Tracking with Spiking Neural Network",
+      "paper_url": "https://doi.org/10.1109/cvpr54509.2026.00093",
+      "publisher": "CVPR 2026",
+      "code_urls": []
+    },
+    {
+      "title": "Neuromorphic Cardiac Sensing: A Bio-Inspired Spiking Neural Network with Sensory-Adaptive Encoding for Energy-Efficient Arrhythmia Detection from ECG and PPG Signals",
+      "paper_url": "https://www.mdpi.com/2313-7673/11/8/543",
+      "publisher": "Biomimetics",
+      "code_urls": []
+    },
+    {
+      "title": "SpikingDynamicMaskFormer: Enhancing Efficiency in Spiking Neural Networks with Dynamic Masking",
+      "paper_url": "https://www.mdpi.com/2079-9292/15/1/189",
+      "publisher": "Electronics",
+      "code_urls": []
+    },
+    {
+      "title": "A Neuromorphic Approach to DDoS Detection: Hardware Accelerator for Integer-Quantized Spiking Neural Networks",
+      "paper_url": "https://ieeexplore.ieee.org/document/11523448",
+      "publisher": "IEEE Access",
+      "code_urls": []
+    },
+    {
+      "title": "Ferroelectric-enabled reconfigurable polymer pyroelectric vision sensors for broadband event-driven perception",
+      "paper_url": "https://doi.org/10.1016/j.device.2026.101368",
+      "publisher": "Device",
+      "code_urls": []
+    },
+    {
+      "title": "Information-plane dynamics during learning across artificial and biological neural systems",
+      "paper_url": "https://neurips.cc/virtual/2026/poster/153429",
+      "publisher": "NeurIPS 2026",
       "code_urls": []
     }
   ]
