@@ -517,6 +517,23 @@ def test_dpet_convolution_can_infer_bias_gradient_shape_on_meta():
     assert net.projection.bias.grad.shape == (4,)
 
 
+def test_cifar100_clips_convolution_filters_independently_and_bias_as_one_vector():
+    from spikingjelly.activation_based.examples.online_learning import _clip_gradients
+
+    conv = nn.Conv2d(2, 2, 1)
+    with torch.no_grad():
+        conv.weight[:, :, 0, 0].copy_(torch.tensor([[3.0, 4.0], [1.0, 0.0]]))
+        conv.bias.copy_(torch.tensor([3.0, 4.0]))
+    conv.weight.grad = torch.tensor([[3.0, 4.0], [0.001, 0.0]]).view_as(conv.weight)
+    conv.bias.grad = torch.tensor([0.0, 1.0])
+
+    _clip_gradients(conv)
+    torch.testing.assert_close(
+        conv.weight.grad[:, :, 0, 0], torch.tensor([[0.024, 0.032], [0.001, 0.0]])
+    )
+    torch.testing.assert_close(conv.bias.grad, torch.tensor([0.0, 0.04]))
+
+
 def test_ottt_spiking_vgg_applies_requested_dropout_rate():
     model = OTTTSpikingVGG(cfg=[4], num_classes=2, init_weights=False, drop_rate=0.25)
     dropouts = [m for m in model.features if isinstance(m, layer.Dropout)]

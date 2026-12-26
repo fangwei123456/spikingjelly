@@ -120,16 +120,33 @@ training kernel charges in FP32 before thresholding. The Torch evaluation path
 uses the current dtype. With half precision, spikes near threshold can differ
 between training and evaluation.
 
-在 MNIST 上逐步读取四段图像。可将 ``dpet`` 换成 ``sltt`` 或 ``ottt``。
-示例按需下载数据，先评估初始模型，再逐轮报告训练损失和测试准确率。
+CIFAR-100 训练 | CIFAR-100 training
+-----------------------------------
 
-Read each MNIST image in four strips. Substitute ``sltt`` or ``ottt`` for ``dpet``
-to change the rule. The example downloads missing data, evaluates the initial
-model, then reports training loss and test accuracy after each epoch.
+示例按需下载 CIFAR-100，使用八个卷积块的 VGG11，每个块在 LIF 发放后做批归一化。
+同一批图像输入六步，各步的 TET 损失等权累加，序列末更新一次参数。
+日志报告每步平均损失，以及初始模型和每轮末模型在测试集上的 top-1 准确率。
+支持 BF16 的 CUDA 设备使用混合精度，其他设备使用 FP32。
+
+The example downloads CIFAR-100 if needed and trains VGG11 with eight convolutional
+blocks, each applying batch normalization after LIF firing. It repeats each image
+for six steps, sums the equally weighted TET losses and updates the weights once.
+It reports mean loss per step and test top-1 accuracy before training and after
+each epoch. CUDA devices supporting BF16 use mixed precision. Other devices use FP32.
 
 .. code-block:: bash
 
-    python -m spikingjelly.activation_based.examples.online_learning --data-dir ./data --rule dpet
+    python -m spikingjelly.activation_based.examples.online_learning \
+        --data-dir ./data --rule dpet --epochs 300 --checkpoint ./runs/dpet.pt
+
+比较三种规则时，将 ``dpet`` 换成 ``sltt`` 或 ``ottt``，每种规则使用独立的检查点。
+``--checkpoint`` 可省略。指定时每轮保存最新进度，以相同命令重启可从下一轮继续。
+总轮数决定余弦调度，续训时应保持不变。
+
+To compare rules, replace ``dpet`` with ``sltt`` or ``ottt`` and use a separate
+checkpoint for each rule. The optional ``--checkpoint`` saves the latest completed
+epoch. Run the same command to resume at the next epoch. Keep the total epoch
+count unchanged because it sets the cosine schedule.
 
 参考文献 | References
 ---------------------

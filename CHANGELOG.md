@@ -33,6 +33,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.examples
 
+- The online learning example trains SLTT, OTTT and DPET on CIFAR-100 with VGG11 and supports resuming from an epoch checkpoint.
 - The `rl` extra installs Gymnasium and the dependencies for CartPole, Atari, MuJoCo and Box2D examples. Use MuJoCo v5 environment IDs for SAN training and evaluation.
 - Reinforcement learning examples bootstrap from the final observation on timeouts and stop bootstrapping on termination.
 - The `speech` extra installs audio decoders for the Google Speech Commands example, which now computes its confusion matrix with NumPy.
