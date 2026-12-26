@@ -170,6 +170,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `TDMultiheadAttention` now accepts both arguments and ignores `attn_mask` when `is_causal=True`.
 - `TransformerTDEquivalentRecipe` and `STATransformerRecipe` convert `MultiheadAttention` outputs taken with `[0]`, as they already did for `out, _ = attn(...)`.
 - Single-step `TDScaledDotProductAttention` restarts its output accumulator when an input shape changes, like the multi-step path, instead of subtracting the previous output.
+- `SpikeZIPEmbedding` and converted SpikeZIP ViT models no longer emit the embedding, class token and position embedding again when a sequence is split into several calls.
+- SpikeZIP attention modules raise `RuntimeError` for a multi-step call from a non-reset state instead of returning wrong outputs. Pass the whole sequence in one call or use single-step calls.
 
 #### spikingjelly.datasets
 

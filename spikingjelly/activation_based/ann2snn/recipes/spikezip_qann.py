@@ -61,6 +61,15 @@ def _matmul_sequence_delta(
     return torch.diff(product_sum, dim=0, prepend=torch.zeros_like(product_sum[:1]))
 
 
+def _check_fresh_attention_state(module: nn.Module, node: STBIFNode) -> None:
+    if node.acc_q is not None:
+        raise RuntimeError(
+            f"{type(module).__name__} does not support a multi-step call from a "
+            "non-reset state; pass the whole sequence in one call, use single-step "
+            "calls, or call reset_net(net) first."
+        )
+
+
 class SpikeZIPLinear(TDLinear):
     def __init__(
         self,
@@ -239,15 +248,15 @@ class SpikeZIPEmbedding(base.MemoryModule):
         x_seq = inputs[0]
         if x_seq.shape[0] == 0:
             raise ValueError("SpikeZIPEmbedding expects a non-empty sequence.")
-        y0 = self.embedding(x_seq[0])
         y_seq = torch.zeros(
-            x_seq.shape[0],
-            *y0.shape,
-            device=y0.device,
-            dtype=y0.dtype,
+            *x_seq.shape,
+            self.embedding.embedding_dim,
+            device=x_seq.device,
+            dtype=self.embedding.weight.dtype,
         )
-        y_seq[0] = y0
-        return (y_seq,), (x_seq.shape[0],)
+        if states[0] == 0:
+            y_seq[0] = self.embedding(x_seq[0])
+        return (y_seq,), (states[0] + x_seq.shape[0],)
 
 
 class SpikeZIPLayerNorm(TDLayerNorm):
@@ -406,6 +415,7 @@ class SpikeZIPRobertaSelfAttention(base.MemoryModule):
             encoder_attention_mask,
             past_key_value,
         )
+        _check_fresh_attention_state(self, self.query_if)
         step_modes = {
             module: module.step_mode
             for module in self.modules()
@@ -556,6 +566,7 @@ class SpikeZIPViTSelfAttention(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         x_seq = inputs[0]
+        _check_fresh_attention_state(self, self.q_if)
         step_modes = {
             module: module.step_mode
             for module in self.modules()
@@ -680,8 +691,10 @@ def _spikezip_vit_forward_features(self: nn.Module, x: torch.Tensor) -> torch.Te
             device=self.pos_embed.device,
             dtype=self.pos_embed.dtype,
         )
-        cls_input[0] = cls
-        pos_input[0] = self.pos_embed
+        if self._spikezip_t == 0:
+            cls_input[0] = cls
+            pos_input[0] = self.pos_embed
+        self._spikezip_t += time_steps
         token_dim = 2
     else:
         batch_size = hidden.shape[0]
@@ -771,6 +784,9 @@ class SpikeZIPTFQANNRecipe(ModuleConversionRecipe):
         ``num_heads``、``head_dim``、``scale``、``attn_drop`` 与
         ``proj_drop``。RoBERTa attention mask 仅在第一个时间步加入，随后由
         temporal-difference softmax 的累计状态传播该静态 mask 影响。
+        转换后的 attention module 不支持从未重置的状态开始多步调用，否则抛出
+        ``RuntimeError``；请在一次多步调用中传入完整序列、使用单步循环，或先调用
+        ``reset_net()``。
         若 quantizer 未显式暴露 ``level``，则按 ``pos_max - neg_min + 1`` 推断。
 
         :param time_steps: 记录在转换后模型上的时间步元数据。用户仍需显式构造
@@ -801,7 +817,10 @@ class SpikeZIPTFQANNRecipe(ModuleConversionRecipe):
         ``num_heads``, ``head_dim``, ``scale``, ``attn_drop`` and
         ``proj_drop``. RoBERTa attention masks are added only at the first
         timestep; the temporal-difference softmax state carries the static mask
-        effect afterwards. If a quantizer does not expose ``level`` explicitly,
+        effect afterwards. Converted attention modules raise ``RuntimeError``
+        for a multi-step call from a non-reset state; pass the whole sequence in
+        one multi-step call, use a single-step loop, or call ``reset_net()``
+        first. If a quantizer does not expose ``level`` explicitly,
         the recipe infers it as ``pos_max - neg_min + 1``.
 
         :param time_steps: Timestep metadata stored on the converted model.
