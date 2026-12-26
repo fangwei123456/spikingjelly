@@ -144,6 +144,8 @@ class DSpike(SurrogateFunctionBase):
 
 
 class save_v_LIFNode(LIFNode):
+    _trace_attributes = (*LIFNode._trace_attributes, "v_before_spike")
+
     def __init__(self, *args: object, **kwargs: object) -> None:
         r"""
         **API Language** - :ref:`中文 <save_v_LIFNode.__init__-cn>` | :ref:`English <save_v_LIFNode.__init__-en>`

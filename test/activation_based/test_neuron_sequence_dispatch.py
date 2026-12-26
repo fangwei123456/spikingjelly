@@ -218,3 +218,24 @@ def test_recording_toggle_during_sequence(node_type, flag, trace, enable):
         node(torch.full((3, 2), 0.25, requires_grad=True))
     assert getattr(node, flag) == enable
     assert getattr(node, trace) is None
+
+
+@pytest.mark.parametrize(
+    "factory, attributes",
+    [
+        (lambda: save_v_LIFNode(store_v_seq=True), ("v_seq", "v_before_spike")),
+        (lambda: neuron.ComplementaryLIFNode(store_state_seqs=True), ("state_seqs",)),
+        (lambda: neuron.ActivationAwareIFNode(store_v_seq=True), ("v_seq",)),
+    ],
+)
+def test_explicit_network_restores_neuron_observations(factory, attributes):
+    node = factory()
+    node.step_mode = "m"
+    x = torch.full((3, 2), 0.25)
+    initial = tuple(base.extract_memories(node))
+    expected = node(x)
+    saved = [getattr(node, attr) for attr in attributes]
+    (output,), _ = base.to_functional_forward(node)((x,), initial)
+    torch.testing.assert_close(output, expected)
+    for name, value in zip(attributes, saved):
+        assert value is not None and getattr(node, name) is value
