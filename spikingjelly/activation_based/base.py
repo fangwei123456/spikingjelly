@@ -706,8 +706,8 @@ class MemoryModule(nn.Module, StepModule):
             raise ValueError(
                 f"{self._get_name()} expected {count} states, but got {len(states)}."
             )
-        for (name, initial), value in zip(self._memories_rv.items(), states):
-            _memory_from_state(name, initial, value)
+        for name, value in zip(self._memories, states):
+            _memory_from_state(name, self._memories_rv[name], value)
 
     def functional_forward(
         self,
@@ -1298,7 +1298,8 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
 
     * **中文**
 
-    递归地生成模块树中的所有状态变量。类似于 ``named_parameters()`` 方法。
+    按 ``named_modules()`` 顺序遍历模块，每个实例仅列出第一次出现的路径。
+    每个模块的状态按登记顺序列出。
 
     :param module: 目标模块
     :type module: torch.nn.Module
@@ -1317,7 +1318,8 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
 
     * **English**
 
-    Recursively yield all memory variables in a module tree. Similar to ``named_parameters()`` .
+    Visit modules in ``named_modules()`` order, using only the first path to
+    each instance. Yield its states in registration order.
 
     :param module: the target module
     :type module: torch.nn.Module

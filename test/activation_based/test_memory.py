@@ -23,6 +23,26 @@ def _create_test_model():
     return net
 
 
+def test_builtin_composites_keep_memories_on_leaves():
+    from spikingjelly.activation_based.ann2snn.operators import TDMultiheadAttention
+
+    net = nn.ModuleList(
+        [
+            layer.RecurrentContainer(nn.Sequential(neuron.IFNode())),
+            layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add),
+            layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2),
+            layer.DropConnectLinear(2, 2, activation=nn.Sequential(neuron.IFNode())),
+            TDMultiheadAttention(4, 2),
+        ]
+    )
+    for path, owner in net.named_modules():
+        if isinstance(owner, base.MemoryModule):
+            for name, child in owner.named_modules():
+                assert not name or not isinstance(child, base.MemoryModule), (
+                    f"{path}.{name}"
+                )
+
+
 def test_named_memories():
     """Test named_memories function."""
     # Test with simple model
@@ -494,6 +514,11 @@ def test_explicit_forward_rejects_aliased_state_owners(same_parent):
     shared = neuron.IFNode()
     left = shared if same_parent else nn.Sequential(shared)
     net = nn.Sequential(nn.Sequential(neuron.IFNode()), left, shared)
+    assert list(dict(base.named_memories(net))) == [
+        "0.0.v",
+        "1.v" if same_parent else "1.0.v",
+    ]
+    assert base.extract_memories(net) == [0.0, 0.0]
     with pytest.raises(ValueError, match="1.*2.*share"):
         base.to_functional_forward(net)
     assert all(state == 0.0 for state in base.memories(net))

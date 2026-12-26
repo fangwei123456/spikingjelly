@@ -83,7 +83,10 @@ New code should be readable, **well-documented**, and maintainable. Public APIs 
 In SpikingJelly's own code, `StepModule` is normally an atomic step-mode leaf:
 networks, blocks, and attention compositions remain plain `nn.Module` objects.
 Explicit step-mode containers and modules that own temporal state and dispatch
-are exceptions. This rule does not restrict user-defined modules.
+are exceptions. Built-in `MemoryModule` instances must have no `MemoryModule`
+descendants, even inside ordinary containers. Compose state leaves with
+`nn.Module` and use `base.to_functional_forward` for explicit network execution.
+These design rules do not restrict user-defined modules.
 
 Before committing, run `uv format --preview-features format` and
 `uvx ruff check .` at the project root.

@@ -72,19 +72,7 @@ to reset both, and ``functional.detach_net(net)`` to truncate both gradient path
 Reset the network before reuse if a normal call fails midway through a sequence.
 Explicit calls restore the original states even on failure.
 
-.. code-block:: python
-
-    import torch
-    from spikingjelly.activation_based import base, layer, neuron
-
-    net = layer.RecurrentContainer(neuron.IFNode())
-    step = base.to_functional_forward(net)
-    initial = tuple(base.extract_memories(net))
-    x = torch.tensor([[0.625]])
-    (first,), state = step((x,), initial)
-    (second,), _ = step((x,), state)
-    assert first.item() == 0 and second.item() == 1
-    assert tuple(base.extract_memories(net)) == initial
+See :doc:`../../APIs/spikingjelly.activation_based.base` for an explicit replay example.
 
 We can find that even when :math:`t \ge 1`, :math:`x[t]=0`, the neuron can still fire spikes because of the recurrent connection.
 

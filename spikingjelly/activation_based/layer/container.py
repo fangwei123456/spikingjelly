@@ -174,8 +174,10 @@ class StepModeContainer(nn.Sequential, base.StepModule):
 class _RecurrentContainer(nn.Module, base.StepModule):
     def __init__(self, out_features: Optional[int], step_mode: str) -> None:
         super().__init__()
-        if out_features is not None and out_features <= 0:
-            raise ValueError("out_features must be positive.")
+        if out_features is not None and (
+            type(out_features) is not int or out_features <= 0
+        ):
+            raise ValueError("out_features must be a positive integer.")
         self.step_mode = step_mode
         self.out_features = out_features
         self.history = base.MemoryModule()
@@ -187,16 +189,16 @@ class _RecurrentContainer(nn.Module, base.StepModule):
 
     def forward(self, x: Tensor) -> Tensor:
         sequence = self.step_mode == "m"
-        if sequence and x.shape[0] == 0:
+        if sequence and (x.ndim == 0 or x.shape[0] == 0):
             raise ValueError("Recurrent input must have a non-empty time dimension.")
         sample = x[0] if sequence else x
         shape = sample.shape
         if self.out_features is not None:
             shape = (*shape[:-1], self.out_features)
-        previous = self.history.y
-        if previous is None:
-            previous = sample.new_zeros(shape)
-        elif not isinstance(previous, Tensor) or previous.shape != shape:
+        y = self.history.y
+        if y is None:
+            y = sample.new_zeros(shape)
+        elif not isinstance(y, Tensor) or y.shape != shape:
             raise ValueError(
                 "Recurrent state shape does not match input; call reset_net(container) "
                 "before changing batch shape."
@@ -204,12 +206,12 @@ class _RecurrentContainer(nn.Module, base.StepModule):
 
         outputs = []
         for current in x if sequence else (x,):
-            y = self.sub_module(self._combine(previous, current))
+            y = self.sub_module(self._combine(y, current))
             if not isinstance(y, Tensor) or y.shape != shape:
                 raise ValueError(f"Recurrent output must have feedback shape {shape}.")
-            self.history.y = previous = y
+            self.history.y = y
             outputs.append(y)
-        return torch.stack(outputs) if sequence else previous
+        return torch.stack(outputs) if sequence else y
 
     def extra_repr(self) -> str:
         return f"step_mode={self.step_mode}"
@@ -238,7 +240,8 @@ class RecurrentContainer(_RecurrentContainer):
         子模块始终按单步运行。首步反馈为与输入同设备、同类型的零张量，
         之后使用 ``history.y`` 保存的上一步输出。输出保留输入的时间维和批维。
         调用 :func:`~spikingjelly.activation_based.functional.reset_net` 重置整个容器，
-        或调用 ``history.reset()`` 仅清空反馈。显式计算请使用 :func:`~spikingjelly.activation_based.base.to_functional_forward`。
+        或调用 ``history.reset()`` 仅清空反馈。属性 ``y`` 只读，普通前向失败后请重置整个容器。
+        显式计算请使用 :func:`~spikingjelly.activation_based.base.to_functional_forward`。
 
         :param sub_module: 将组合后的输入映射为当前输出的单步模块。
         :type sub_module: torch.nn.Module
@@ -265,7 +268,8 @@ class RecurrentContainer(_RecurrentContainer):
         ``history.y`` for the next step. Outputs retain the time and batch axes.
         Use :func:`~spikingjelly.activation_based.functional.reset_net` to reset
         the whole container or ``history.reset()`` to clear feedback alone.
-        For explicit execution use :func:`~spikingjelly.activation_based.base.to_functional_forward`.
+        The ``y`` property is read-only. Reset the whole container after a failed
+        managed call. For explicit execution use :func:`~spikingjelly.activation_based.base.to_functional_forward`.
 
         :param sub_module: Single-step module mapping the combined input to the output.
         :type sub_module: torch.nn.Module

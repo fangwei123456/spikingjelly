@@ -376,6 +376,10 @@ def test_recurrent_errors_do_not_broadcast_or_leak_explicit_states():
         layer.LinearRecurrentContainer(nn.Identity(), 4, 2)(torch.rand(2, 4))
     with pytest.raises(ValueError, match="step_mode"):
         layer.RecurrentContainer(nn.Sequential(neuron.IFNode(step_mode="m")))
+    with pytest.raises(ValueError, match="out_features"):
+        layer.RecurrentContainer(nn.Identity(), out_features=0)
+    with pytest.raises(ValueError, match="non-empty time"):
+        net(torch.empty(0, 2, 1))
 
 
 @pytest.mark.parametrize("chunks", [1, 2])

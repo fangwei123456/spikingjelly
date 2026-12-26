@@ -71,19 +71,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 若普通前向在序列中途失败，请在复用前重置网络。显式调用时即使抛出异常，
 也会恢复调用前的状态。
 
-.. code-block:: python
-
-    import torch
-    from spikingjelly.activation_based import base, layer, neuron
-
-    net = layer.RecurrentContainer(neuron.IFNode())
-    step = base.to_functional_forward(net)
-    initial = tuple(base.extract_memories(net))
-    x = torch.tensor([[0.625]])
-    (first,), state = step((x,), initial)
-    (second,), _ = step((x,), state)
-    assert first.item() == 0 and second.item() == 1
-    assert tuple(base.extract_memories(net)) == initial
+示例见 :doc:`../../APIs/spikingjelly.activation_based.base`。
 
 可以发现，由于存在自连接，即便 :math:`t \ge 1` 时 :math:`x[t]=0`，由于输出的脉冲能传回到输入，神经元也能持续释放脉冲。
 
