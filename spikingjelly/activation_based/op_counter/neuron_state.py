@@ -393,11 +393,10 @@ class NeuronStateCounter(BaseCounter):
         self._functional_state_refs = live_refs
         state_tensor_keys.update(_storage_key(tensor) for tensor in live_states)
 
-        # Other live tensors do not mean this node's states are initialized.
-        if func in _STATE_MATERIALIZATION_OPS and any(
-            value is None or isinstance(value, (int, float))
-            for module in active_base_nodes
-            for value in module.memories()
+        # BaseNode materializes a float voltage even when other states are live.
+        if func in _STATE_MATERIALIZATION_OPS and (
+            not state_tensor_keys
+            or any(isinstance(m._memories.get("v"), float) for m in active_base_nodes)
         ):
             materialized_state = _collect_tensors(out)[0]
             self._functional_state_refs.append(weakref.ref(materialized_state))
