@@ -20,7 +20,9 @@ parent: activation-based
 
 - `checkpoint_module` keeps `state_dict` keys unchanged, so checkpoints and weights
   need no conversion. It commits neuron state once. Recomputing with explicit
-  states leaves the committed queue objects in place.
+  states leaves the committed queue objects in place. Modules with and
+  without buffers both run the normal forward hooks. Hooks may run again
+  during backward and must be safe to replay.
 - `optimize_memory` changes the model in place and must run before DDP or FSDP
   wrapping. During forward and backward probes, `base._temporary_memories`
   preserves differentiability in grad mode but disconnects the caller's graph.

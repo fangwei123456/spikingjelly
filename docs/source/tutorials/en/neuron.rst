@@ -314,15 +314,15 @@ neuron behavior or trying new dynamics.
 
     * - Base class
       - Forward model
-      - ``to_functional_forward``
+      - Local ``functional_forward``
       - Intended use
     * - :class:`SimpleBaseNode <spikingjelly.activation_based.neuron.SimpleBaseNode>`
       - ``neuronal_charge`` → ``neuronal_fire`` → ``neuronal_reset``
-      - General state-substitution path
+      - Unavailable
       - Teaching, dynamics experiments, and rapid prototypes
     * - :class:`BaseNode <spikingjelly.activation_based.neuron.BaseNode>`
       - Native functional state transition
-      - Direct functional-forward call
+      - Explicit local states
       - Production neuron implementations
 
 Inherit from ``SimpleBaseNode`` when only the neuron equation needs to change. Its
@@ -334,11 +334,10 @@ You only need to implement ``neuronal_charge``. ``SimpleIFNode`` and
 ``SimpleBaseNode`` does not define a native functional transition. Calling
 ``functional_forward`` directly raises an error. Calling
 :func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`
-on a module derived from ``SimpleBaseNode`` uses the general fallback, which
-temporarily substitutes explicit registered memories, runs the regular forward,
-and restores those memories. This preserves your custom equations but adds state-substitution overhead.
-For frequent explicit state transitions, use neurons such as ``LIFNode`` that
-implement the interface directly.
+on either kind of neuron temporarily substitutes explicit memories, runs the
+regular module call with hooks, and restores the saved memories and trajectories.
+For a single leaf such as ``LIFNode``, use its own ``functional_forward`` to
+run the transition directly without those hooks.
 
 ``MemoryModule`` implementations using explicit state transitions call
 ``materialize_states(inputs, states, step_mode)`` before functional forward. Its

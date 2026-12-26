@@ -302,15 +302,15 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
 
     * - 基类
       - 前向模型
-      - ``to_functional_forward``
+      - 局部 ``functional_forward``
       - 适用场景
     * - :class:`SimpleBaseNode <spikingjelly.activation_based.neuron.SimpleBaseNode>`
       - ``neuronal_charge`` → ``neuronal_fire`` → ``neuronal_reset``
-      - 通用状态替换路径
+      - 不支持
       - 教学、动力学实验和快速原型
     * - :class:`BaseNode <spikingjelly.activation_based.neuron.BaseNode>`
       - 原生 functional 状态转移
-      - 直接调用 functional forward
+      - 显式传递局部状态
       - 生产级神经元实现
 
 若只需要修改神经元方程，应继承 ``SimpleBaseNode``。其单步前向固定按照充电、放电、
@@ -318,11 +318,11 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
 ``neuronal_charge``。``SimpleIFNode`` 和 ``SimpleLIFNode`` 也是基于这一接口实现的。
 
 ``SimpleBaseNode`` 没有原生 functional 状态转移。直接调用 ``functional_forward`` 会报错。
-对其实例调用
+对这两类神经元调用
 :func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`
-时，会临时换入显式注册的状态，执行前向计算，再恢复模块状态。这个通用转换
-保留了自定义方程接口，但增加了状态替换的开销。频繁调用显式状态转移时，
-可使用 ``LIFNode`` 等直接实现该接口的神经元。
+时，会临时换入显式状态，按常规方式调用模块及其前向钩子，再恢复原始状态和轨迹。
+若只运行 ``LIFNode`` 等单个状态叶子，可直接调用其 ``functional_forward``，
+跳过这些钩子。
 
 使用显式状态转移的 ``MemoryModule`` 在计算前会调用
 ``materialize_states(inputs, states, step_mode)``。

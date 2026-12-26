@@ -506,6 +506,8 @@ class KLIFNode(BaseNode):
 
 
 class ComplementaryLIFNode(BaseNode):
+    _trace_attributes = ("v_seq", "state_seqs")
+
     def __init__(
         self,
         tau: float = 2.0,

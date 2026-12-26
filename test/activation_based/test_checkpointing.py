@@ -338,6 +338,32 @@ def test_temporal_chunks_require_matching_input_lengths():
         wrapped(torch.randn(4, 2), torch.randn(3, 2))
 
 
+@pytest.mark.parametrize("with_buffer", [False, True])
+def test_checkpoint_preserves_output_hooks_and_gradients(with_buffer):
+    module = nn.Sequential(neuron.IFNode(store_v_seq=True))
+    if with_buffer:
+        module.register_buffer("unused", torch.tensor(0.0))
+    module[0].register_forward_hook(lambda m, args, out: out * 2)
+    reference = copy.deepcopy(module)
+    x = torch.tensor([1.125, 0.625], requires_grad=True)
+    expected = reference(x)
+    actual = memopt.checkpoint_module(module)(x)
+    torch.testing.assert_close(actual, expected)
+    committed = module[0].v
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), x), torch.autograd.grad(expected.sum(), x)
+    )
+    assert module[0].v is committed
+    torch.testing.assert_close(committed, reference[0].v)
+
+
+def test_checkpoint_rejects_shared_state_before_execution():
+    node = neuron.IFNode()
+    net = nn.Sequential(nn.Sequential(neuron.IFNode()), node, node)
+    with pytest.raises(ValueError, match="1.*2.*share"):
+        memopt.checkpoint_module(net)
+
+
 def test_checkpoint_module_compiles_with_compression():
     module = memopt.checkpoint_module(
         nn.Linear(3, 2), compressor=memopt.BitSpikeCompressor()

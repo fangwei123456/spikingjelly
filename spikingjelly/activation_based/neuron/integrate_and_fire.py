@@ -423,6 +423,8 @@ class HalfThresholdIFNode(BaseNode):
 
 
 class ActivationAwareIFNode(base.MemoryModule):
+    _trace_attributes = ("v_seq",)
+
     def __init__(
         self,
         v_threshold: Union[float, torch.Tensor] = 1.0,

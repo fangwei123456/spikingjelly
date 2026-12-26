@@ -212,14 +212,15 @@ def test_to_functional_forward_nested_stateful():
         def __init__(self):
             super().__init__()
             self.register_memory("outer_counter", torch.tensor(0.0))
-            self.inner = InnerModule()
+            self.inner = nn.Sequential(InnerModule())
 
         def single_step_forward(self, x):
             self.outer_counter = self.outer_counter + 2.0
             return self.inner(x)
 
     module = OuterModule()
-    func_forward = base.to_functional_forward(module)
+    with pytest.warns(UserWarning, match="nested MemoryModule.*inner"):
+        func_forward = base.to_functional_forward(module)
     x = torch.randn(3, 10)
     outer_state = torch.tensor(5.0)
     inner_state = 3
@@ -433,83 +434,80 @@ def test_to_functional_forward_preserves_overridden_simple_forward():
     torch.testing.assert_close(node.v, torch.tensor([4.0]))
 
 
-def test_to_functional_forward_uses_default_multi_step_functional_forward():
-    class FunctionalOnlyModule(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("state", torch.tensor(0.0))
-            self.step_mode = "m"
-
-        def single_step_functional_forward(self, inputs, states, **kwargs):
-            state = states[0] + inputs[0]
-            return (state,), (state,)
-
-        def forward(self, *args, **kwargs):
-            raise AssertionError("to_functional_forward used the stateful path")
-
-    module = FunctionalOnlyModule()
-    functional_forward = base.to_functional_forward(module)
-    outputs, states = functional_forward(
-        (torch.tensor([1.0, 2.0, 3.0]),), (torch.tensor(4.0),)
-    )
-
-    torch.testing.assert_close(outputs[0], torch.tensor([5.0, 7.0, 10.0]))
-    torch.testing.assert_close(states[0], torch.tensor(10.0))
+@pytest.mark.parametrize("states", [(), (0.0, 0.0)])
+@pytest.mark.parametrize("mode", ["s", "m"])
+def test_functional_forward_checks_registered_state_count(mode, states):
+    node = neuron.IFNode(step_mode=mode)
+    x = torch.ones(2, 1)
+    with pytest.raises(ValueError, match="expected 1 states"):
+        node.functional_forward((x,), states)
+    assert node.v == 0.0
 
 
-def test_to_functional_forward_sequential_multiple_inputs_outputs_and_kwargs():
-    class Add(nn.Module):
-        def forward(self, x, y, *, scale=1.0):
-            return (x + y) * scale, x - y
+def test_functional_forward_rejects_incomplete_update():
+    class MissingState(neuron.IFNode):
+        def single_step_functional_forward(self, inputs, states):
+            return inputs, ()
+
+    with pytest.raises(ValueError, match="expected 1 states, but got 0"):
+        MissingState().functional_forward((torch.ones(1),), (0.0,))
+
+
+@pytest.mark.parametrize("flat", [True, False])
+def test_explicit_forward_preserves_overrides_and_hooks(flat):
+    class ScaledIF(neuron.IFNode):
+        def forward(self, x):
+            return 3 * super().forward(x)
+
+    node = ScaledIF(store_v_seq=True)
+    node(torch.tensor([0.25]))
+    voltage, trace = node.v, node.v_seq
+    net = nn.Sequential(node) if flat else node
+    run = base.to_functional_forward(net)
+    node.register_forward_pre_hook(lambda m, args: (args[0] + 0.25,))
+    net.register_forward_hook(lambda m, args, out: out * 2)
+    for _ in range(2):
+        (out,), (v,) = run((torch.tensor([0.5]),), (0.375,))
+        torch.testing.assert_close(out, torch.tensor([6.0]))
+        torch.testing.assert_close(v, torch.zeros(1))
+        assert node.v is voltage and node.v_seq is trace
+
+
+def test_explicit_forward_uses_sequential_tuple_input():
+    class Split(nn.Module):
+        def forward(self, x):
+            return x, x + 1
 
     class Combine(nn.Module):
-        def forward(self, total, difference):
-            return total + difference
+        def forward(self, pair):
+            return pair[0] + pair[1]
 
-    module = nn.Sequential(Add(), Combine())
-    functional_forward = base.to_functional_forward(module)
-    x = torch.tensor(3.0)
-    y = torch.tensor(2.0)
-    outputs, states = functional_forward((x, y), (), scale=2.0)
-
-    assert states == ()
-    torch.testing.assert_close(outputs[0], torch.tensor(11.0))
+    net = nn.Sequential(Split(), Combine(), neuron.IFNode())
+    x = torch.tensor([0.25])
+    (out,), states = base.to_functional_forward(net)((x,), (0.0,))
+    torch.testing.assert_close(out, net(x))
+    torch.testing.assert_close(states, (net[-1].v,))
 
 
-def test_to_functional_forward_flat_sequential_uses_functional_states():
-    class Split(nn.Module):
-        def forward(self, x, y, *, scale=1.0):
-            return (x + y) * scale, x - y
+@pytest.mark.parametrize("same_parent", [True, False])
+def test_explicit_forward_rejects_aliased_state_owners(same_parent):
+    shared = neuron.IFNode()
+    left = shared if same_parent else nn.Sequential(shared)
+    net = nn.Sequential(nn.Sequential(neuron.IFNode()), left, shared)
+    with pytest.raises(ValueError, match="1.*2.*share"):
+        base.to_functional_forward(net)
+    assert all(state == 0.0 for state in base.memories(net))
 
-    class Accumulator(base.MemoryModule):
-        def __init__(self):
-            super().__init__()
-            self.register_memory("left", torch.tensor(10.0))
-            self.register_memory("right", torch.tensor(20.0))
 
-        def single_step_functional_forward(self, inputs, states, **kwargs):
-            left = states[0] + inputs[0]
-            right = states[1] + inputs[1]
-            return (left, right), (left, right)
-
-        def forward(self, *args, **kwargs):
-            raise AssertionError("stateful forward should not be used")
-
-    accumulator = Accumulator()
-    module = nn.Sequential(Split(), accumulator)
-    functional_forward = base.to_functional_forward(module)
-    outputs, states = functional_forward(
-        (torch.tensor(3.0), torch.tensor(2.0)),
-        (torch.tensor(1.0), torch.tensor(4.0)),
-        scale=2.0,
-    )
-
-    torch.testing.assert_close(outputs[0], torch.tensor(11.0))
-    torch.testing.assert_close(outputs[1], torch.tensor(5.0))
-    torch.testing.assert_close(states[0], torch.tensor(11.0))
-    torch.testing.assert_close(states[1], torch.tensor(5.0))
-    torch.testing.assert_close(accumulator.left, torch.tensor(10.0))
-    torch.testing.assert_close(accumulator.right, torch.tensor(20.0))
+def test_explicit_forward_accepts_shared_parameters_and_stateless_layers():
+    a, b = nn.Linear(2, 2), nn.Linear(2, 2)
+    b.weight = a.weight
+    activation = nn.ReLU()
+    net = nn.Sequential(a, activation, neuron.IFNode(), b, activation, neuron.IFNode())
+    x = torch.randn(3, 2)
+    (out,), states = base.to_functional_forward(net)((x,), (0.0, 0.0))
+    torch.testing.assert_close(out, net(x))
+    torch.testing.assert_close(states, tuple(base.extract_memories(net)))
 
 
 @pytest.mark.parametrize(
@@ -535,7 +533,7 @@ def test_to_functional_forward_preserves_temporal_container_forward(
     torch.testing.assert_close(states[0], base.extract_memories(module)[0])
 
 
-def test_to_functional_forward_fallback_multiple_inputs_states_outputs_and_kwargs():
+def test_to_functional_forward_multiple_inputs_states_outputs_and_kwargs():
     class Accumulator(base.MemoryModule):
         def __init__(self):
             super().__init__()
@@ -563,7 +561,7 @@ def test_to_functional_forward_fallback_multiple_inputs_states_outputs_and_kwarg
     torch.testing.assert_close(module.right, torch.tensor(20.0))
 
 
-def test_to_functional_forward_fallback_restores_state_after_error():
+def test_to_functional_forward_restores_state_after_error():
     class FailingModule(base.MemoryModule):
         def __init__(self):
             super().__init__()

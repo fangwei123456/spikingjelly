@@ -1,6 +1,7 @@
 import copy
+import warnings
 from collections.abc import MutableSequence
-from contextlib import contextmanager
+from itertools import pairwise
 from typing import Callable, Generator, Iterable, Iterator, Optional, Sequence, Tuple
 
 import torch
@@ -478,6 +479,9 @@ def _commit_states(memories: dict, states: tuple[object, ...]) -> None:
 
 
 class MemoryModule(nn.Module, StepModule):
+    # Derived trajectories are visible to hooks but are not inputs to the next step.
+    _trace_attributes: tuple[str, ...] = ()
+
     def __init__(self) -> None:
         r"""
         **API Language** - :ref:`中文 <MemoryModule.__init__-cn>` | :ref:`English <MemoryModule.__init__-en>`
@@ -488,7 +492,10 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        SpikingJelly 中所有有状态模块的基类。
+        管理模块自身的时间状态。内置实现是状态叶子，其后代可以包含普通算子，
+        不能再包含其他 ``MemoryModule``。用 :class:`torch.nn.Module` 组合状态叶子，
+        必须自行调度时间步的容器还可实现 :class:`StepModule`。
+        只需存储状态时，可以直接实例化本类并注册 memory，无需实现前向计算。
 
         ``MemoryModule`` 通过 ``register_memory`` 注册内部状态变量，并提供
         ``reset``、``detach``、显式 memory 提取与恢复等通用能力。
@@ -504,7 +511,12 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Base class of all stateful modules in SpikingJelly.
+        Manage a module's own temporal state. Built-in implementations are
+        state leaves. Their descendants may include ordinary operators but no
+        other ``MemoryModule``. Compose leaves with :class:`torch.nn.Module`.
+        Containers that schedule time steps may also implement :class:`StepModule`.
+        For storage alone, instantiate this class and register memories without
+        implementing a forward computation.
 
         ``MemoryModule`` registers internal state variables via
         ``register_memory`` and provides common utilities such as ``reset``,
@@ -688,6 +700,15 @@ class MemoryModule(nn.Module, StepModule):
             states,
         )
 
+    def _check_local_states(self, states: tuple[object, ...]) -> None:
+        count = len(self._memories)
+        if len(states) != count:
+            raise ValueError(
+                f"{self._get_name()} expected {count} states, but got {len(states)}."
+            )
+        for (name, initial), value in zip(self._memories_rv.items(), states):
+            _memory_from_state(name, initial, value)
+
     def functional_forward(
         self,
         inputs: tuple[torch.Tensor, ...],
@@ -704,7 +725,8 @@ class MemoryModule(nn.Module, StepModule):
         * **中文**
 
         先调用 :meth:`materialize_states`，再按当前 ``step_mode`` 调用单步或
-        多步 functional forward。
+        多步 functional forward。状态按本模块的登记顺序传入和返回，队列可使用张量列表。
+        该接口不调用本模块的前向钩子。组合网络请使用 :func:`to_functional_forward`。
 
         :param inputs: 输入张量元组
         :type inputs: tuple[torch.Tensor, ...]
@@ -712,7 +734,8 @@ class MemoryModule(nn.Module, StepModule):
         :type states: tuple[object, ...]
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 当 ``step_mode`` 不是 ``"s"`` 或 ``"m"`` 时抛出
+        :raises ValueError: 步进模式无效，或输入或返回的状态数量与本模块的登记数量不符。
+        :raises TypeError: 状态类型与登记的队列或非队列类型不符。
 
         ----
 
@@ -722,6 +745,9 @@ class MemoryModule(nn.Module, StepModule):
 
         Call :meth:`materialize_states`, then dispatch to single-step or
         multi-step functional forward according to the current ``step_mode``.
+        Pass and return states in local registration order. Queues accept lists of
+        tensors. This method bypasses the module's own forward hooks. Use
+        :func:`to_functional_forward` for networks.
 
         :param inputs: Tuple of input tensors
         :type inputs: tuple[torch.Tensor, ...]
@@ -729,15 +755,25 @@ class MemoryModule(nn.Module, StepModule):
         :type states: tuple[object, ...]
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: If ``step_mode`` is neither ``"s"`` nor ``"m"``
+        :raises ValueError: If the step mode is invalid or either state count
+            differs from the number of local memories.
+        :raises TypeError: If a state is incompatible with its queue or non-queue slot.
         """
-        if self.step_mode == "s":
-            states = self.materialize_states(inputs, states, "s")
-            return self.single_step_functional_forward(inputs, states, **kwargs)
-        if self.step_mode == "m":
-            states = self.materialize_states(inputs, states, "m")
-            return self.multi_step_functional_forward(inputs, states, **kwargs)
-        raise ValueError(self.step_mode)
+        self._check_local_states(states)
+        mode = self.step_mode
+        states = self.materialize_states(inputs, states, mode)
+        if mode == "s":
+            outputs, updated = self.single_step_functional_forward(
+                inputs, states, **kwargs
+            )
+        elif mode == "m":
+            outputs, updated = self.multi_step_functional_forward(
+                inputs, states, **kwargs
+            )
+        else:
+            raise ValueError(mode)
+        self._check_local_states(updated)
+        return outputs, updated
 
     def single_step_forward(self, x: torch.Tensor, *args, **kwargs):
         r"""
@@ -1294,14 +1330,10 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
 
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
-    if isinstance(module, MemoryModule):
-        for name, value in module.named_memories():
-            full_name = f"{prefix}.{name}" if prefix else name
-            yield full_name, value
-
-    for child_name, child in module.named_children():
-        child_prefix = f"{prefix}.{child_name}" if prefix else child_name
-        yield from named_memories(child, prefix=child_prefix)
+    for path, owner in module.named_modules(prefix=prefix):
+        if isinstance(owner, MemoryModule):
+            for name, value in owner.named_memories():
+                yield (f"{path}.{name}" if path else name), value
 
 
 def memories(module: nn.Module) -> Generator:
@@ -1383,9 +1415,16 @@ def extract_memories(module: nn.Module) -> list:
 
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
+    return _snapshot_memories(
+        m for m in module.modules() if isinstance(m, MemoryModule)
+    )
+
+
+def _snapshot_memories(owners: Iterable[MemoryModule]) -> list:
     return [
         list(value) if isinstance(value, TensorQueue) else value
-        for value in memories(module)
+        for owner in owners
+        for value in owner._memories.values()
     ]
 
 
@@ -1432,27 +1471,28 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
         are interchanged, or a queue contains a non-tensor item.
     """
 
-    def _assign_memory_by_name(module: nn.Module, name: str, value):
-        parts = name.split(".")
-        obj = module
-        for p in parts[:-1]:
-            obj = getattr(obj, p)
-        setattr(obj, parts[-1], value)
+    owners = [m for m in module.modules() if isinstance(m, MemoryModule)]
+    prepared = _prepare_memories(owners, memory_list)
+    for owner, values in zip(owners, prepared):
+        owner._memories.update(values)
 
-    named = list(named_memories(module))
 
-    if len(named) != len(memory_list):
+def _prepare_memories(
+    owners: Sequence[MemoryModule], states: Sequence[object]
+) -> list[dict]:
+    count = sum(len(owner._memories) for owner in owners)
+    if count != len(states):
         raise ValueError(
-            f"Memory length mismatch: model has {len(named)} memories "
-            f"but list contains {len(memory_list)}"
+            f"Memory length mismatch: expected {count} states, but got {len(states)}."
         )
-
-    prepared = [
-        _memory_from_state(name, current, state)
-        for (name, current), state in zip(named, memory_list)
+    values = iter(states)
+    return [
+        {
+            name: _memory_from_state(name, current, next(values))
+            for name, current in owner._memories.items()
+        }
+        for owner in owners
     ]
-    for (name, _), value in zip(named, prepared):
-        _assign_memory_by_name(module, name, value)
 
 
 def _clone_memories(values: list, preserve_grad: bool) -> list:
@@ -1481,36 +1521,45 @@ def _clone_memories(values: list, preserve_grad: bool) -> list:
     ]
 
 
-@contextmanager
 def _temporary_memories(
     module: nn.Module,
     memory_list: Optional[Sequence[object]] = None,
     *,
     preserve_grad: bool = False,
-) -> Iterator[None]:
+) -> "_MemoryBinding":
     """Bind explicit states by reference, or probe on copies of the current states."""
     if memory_list is not None and preserve_grad:
         raise ValueError("preserve_grad applies only to copies of current memories.")
 
-    originals = [
-        (owner, owner._memories)
-        for owner in module.modules()
-        if isinstance(owner, MemoryModule) and owner._memories
-    ]
-    try:
-        for owner, memories in originals:
-            owner.__dict__["_memories"] = memories.copy()
-        if memory_list is not None:
-            load_memories(module, list(memory_list))
-        elif originals:
-            load_memories(
-                module, _clone_memories(extract_memories(module), preserve_grad)
-            )
-        yield
-    finally:
-        # Loading the original values would rebuild queues instead of restoring them.
-        for owner, memories in originals:
-            owner.__dict__["_memories"] = memories
+    owners = [m for m in module.modules() if isinstance(m, MemoryModule)]
+    if memory_list is None:
+        memory_list = _clone_memories(_snapshot_memories(owners), preserve_grad)
+    return _MemoryBinding(owners, memory_list)
+
+
+class _MemoryBinding:
+    # A generator context manager breaks full-graph tracing on PyTorch 2.6.
+    def __init__(self, owners: Sequence[MemoryModule], states: Sequence[object]):
+        self.owners = owners
+        self.values = _prepare_memories(owners, states)
+
+    def __enter__(self):
+        self.originals = [owner._memories.copy() for owner in self.owners]
+        self.traces = [
+            (owner, name, getattr(owner, name))
+            for owner in self.owners
+            for name in owner._trace_attributes
+        ]
+        for owner, values in zip(self.owners, self.values):
+            owner._memories.update(values)
+
+    def __exit__(self, *exc):
+        # Reloading snapshots would reconstruct queues and break external references.
+        for owner, memories in zip(self.owners, self.originals):
+            owner._memories.update(memories)
+        for owner, name, trace in self.traces:
+            if getattr(owner, name) is not trace:
+                setattr(owner, name, trace)
 
 
 def to_functional_forward(
@@ -1541,9 +1590,12 @@ def to_functional_forward(
 
     .. note::
 
-        转换优先直接使用 MemoryModule 的 functional 实现，并使用同一方式组合
-        扁平的 ``nn.Sequential``。其他模块临时换入显式状态，调用结束或抛出异常时
-        恢复模块原有的状态对象，包括队列。
+        转换时收集状态所有者。多个路径注册同一个有状态实例会报错；嵌套的
+        ``MemoryModule`` 会触发警告。改变网络结构或登记项后请重新转换。
+        默认调用 ``module(*inputs, **kwargs)``，保留前向钩子和自定义前向逻辑。
+        ``nn.Sequential`` 遵循 PyTorch 的单输入约定，包括传递元组时。
+        调用结束或抛出异常时恢复原来的状态对象（包括队列）和内置神经元记录的轨迹。
+        不隔离随机数、缓冲区或钩子的其他副作用。调用期间应独占模块。
 
     .. warning::
 
@@ -1553,7 +1605,7 @@ def to_functional_forward(
     :param module: 目标模块
     :type module: torch.nn.Module
 
-    :param fn: 含隐式状态的前向传播函数。若为 ``None`` ，则默认使用 ``module.forward`` 。
+    :param fn: 含隐式状态的前向传播函数。若为 ``None`` ，则默认调用 ``module`` 。
            该参数可用于指定特殊的前向传播函数（如， ``module`` 的父类的 ``forward`` ）。默认值
            为 ``None`` 。
     :type fn: Optional[Callable]
@@ -1561,7 +1613,8 @@ def to_functional_forward(
     :return: 带有显式输入输出状态的前向传播函数
     :rtype: Callable
 
-    :raises ValueError: 调用时的状态数量与模块的 memory 数量不一致
+    :raises ValueError: 有状态实例被重复注册，或调用时的状态数量与登记数量不一致。
+    :raises TypeError: 显式状态与登记的队列或非队列类型不符。
 
     ----
 
@@ -1587,10 +1640,15 @@ def to_functional_forward(
 
     .. note::
 
-        Conversion first uses a MemoryModule functional implementation directly and
-        composes flat ``nn.Sequential`` modules in the same way. Other modules
-        temporarily load explicit states and restore the module's original state
-        objects, including queues, on success or failure.
+        Conversion collects state owners. Registering one stateful instance under
+        multiple paths raises an error. Nested ``MemoryModule`` instances trigger
+        a warning. Convert again after changing the topology or registrations.
+        By default this calls ``module(*inputs, **kwargs)``, preserving forward
+        hooks and overrides. ``nn.Sequential`` follows PyTorch's single-input
+        convention, including for tuples. Original memories (including queues)
+        and built-in neuron traces are restored on success or failure. RNG,
+        buffers and other hook side effects are not isolated. The call requires
+        exclusive use of the module.
 
     .. warning::
 
@@ -1601,7 +1659,7 @@ def to_functional_forward(
     :param module: the target module
     :type module: torch.nn.Module
 
-    :param fn: the forward function to be used. If ``None``, ``module.forward`` is used
+    :param fn: the forward function to be used. If ``None``, ``module`` is called
            by default. This argument can be used to explicitly specify another forward
            function (e.g., the ``forward`` method of ``module``'s parent class).
            Defaults to ``None``.
@@ -1609,7 +1667,9 @@ def to_functional_forward(
 
     :return: a functional-style forward function with grouped inputs and states
     :rtype: Callable
-    :raises ValueError: If the state count differs from the module's memory count
+    :raises ValueError: If a stateful instance has multiple paths or the state
+        count differs from the registered count.
+    :raises TypeError: If a state is incompatible with its queue or non-queue slot.
 
     ----
 
@@ -1640,115 +1700,39 @@ def to_functional_forward(
         assert torch.equal(outputs[0], module.linear(x))
         assert torch.equal(new_states[0], initial_state + 1.0)
     """
-    memory_modules = [
-        child for child in module.modules() if isinstance(child, MemoryModule)
-    ]
-    num_states = sum(len(child._memories) for child in memory_modules)
-
-    def check_state_count(states: tuple[object, ...]) -> None:
-        if len(states) != num_states:
+    paths = {}
+    for path, child in module.named_modules(remove_duplicate=False):
+        if not isinstance(child, MemoryModule):
+            continue
+        if child in paths and child._memories:
             raise ValueError(
-                f"{module.__class__.__name__} expected {num_states} states, "
-                f"but got {len(states)}."
+                f"Modules {paths[child]!r} and {path!r} share a MemoryModule. "
+                "Use separate instances and share parameters instead."
             )
+        paths[child] = path
 
-    def has_functional_forward(memory_module: MemoryModule) -> bool:
-        return (
-            type(memory_module).functional_forward
-            is not MemoryModule.functional_forward
-            or type(memory_module).single_step_functional_forward
-            is not MemoryModule.single_step_functional_forward
-            or (
-                memory_module.step_mode == "m"
-                and type(memory_module).multi_step_functional_forward
-                is not MemoryModule.multi_step_functional_forward
+    owners = tuple(paths)
+    # In depth-first order a parent immediately precedes its first memory descendant.
+    for path, child_path in pairwise(paths.values()):
+        if not path or child_path.startswith(path + "."):
+            warnings.warn(
+                f"{path or '<root>'} has a nested MemoryModule at {child_path!r}. "
+                "Use nn.Module for composition and keep memories on leaves.",
+                stacklevel=2,
             )
-        )
+            break
+    forward = module if fn is None else fn
 
-    if fn is None and isinstance(module, MemoryModule):
-        if has_functional_forward(module) and len(memory_modules) == 1:
-
-            def direct_forward(
-                inputs: tuple[torch.Tensor, ...],
-                states: tuple[object, ...],
-                **kwargs: object,
-            ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
-                check_state_count(states)
-                return module.functional_forward(inputs, states, **kwargs)
-
-            return direct_forward
-
-    if (
-        fn is None
-        and isinstance(module, nn.Sequential)
-        and getattr(module.forward, "__func__", None) is nn.Sequential.forward
-    ):
-        children = list(module._modules.values())
-        child_state_counts = [
-            len(child._memories)
-            if isinstance(child, MemoryModule) and has_functional_forward(child)
-            else 0
-            for child in children
-        ]
-
-        if sum(child_state_counts) == num_states:
-
-            def sequential_forward(
-                inputs: tuple[torch.Tensor, ...],
-                states: tuple[object, ...],
-                **kwargs: object,
-            ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
-                check_state_count(states)
-                outputs = inputs
-                updated_states = []
-                offset = 0
-                for index, (child, state_count) in enumerate(
-                    zip(children, child_state_counts)
-                ):
-                    child_kwargs = kwargs if index == 0 else {}
-                    if state_count:
-                        child_states = states[offset : offset + state_count]
-                        outputs, child_updated_states = child.functional_forward(
-                            outputs, child_states, **child_kwargs
-                        )
-                        updated_states.extend(child_updated_states)
-                        offset += state_count
-                    else:
-                        result = child(*outputs, **child_kwargs)
-                        outputs = (
-                            tuple(result)
-                            if isinstance(result, (tuple, list))
-                            else (result,)
-                        )
-                return outputs, tuple(updated_states)
-
-            return sequential_forward
-
-        def forward_fn(*inputs, **kwargs):
-            outputs = inputs
-            for index, child in enumerate(module._modules.values()):
-                result = child(*outputs, **(kwargs if index == 0 else {}))
-                outputs = (
-                    tuple(result) if isinstance(result, (tuple, list)) else (result,)
-                )
-            return outputs[0] if len(outputs) == 1 else outputs
-
-    else:
-        forward_fn = module.forward if fn is None else fn
-
-    def fallback_forward(
+    def functional_forward(
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
-        check_state_count(states)
-        with _temporary_memories(module, states):
-            outputs = forward_fn(*inputs, **kwargs)
-            if isinstance(outputs, (tuple, list)):
-                outputs = tuple(outputs)
-            else:
-                outputs = (outputs,)
-            updated_states = tuple(extract_memories(module))
-        return outputs, updated_states
+        with _MemoryBinding(owners, states):
+            outputs = forward(*inputs, **kwargs)
+            updated = tuple(_snapshot_memories(owners))
+        if isinstance(outputs, (tuple, list)):
+            return tuple(outputs), updated
+        return (outputs,), updated
 
-    return fallback_forward
+    return functional_forward

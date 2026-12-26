@@ -254,6 +254,8 @@ class SimpleBaseNode(base.MemoryModule):
 
 
 class BaseNode(base.MemoryModule):
+    _trace_attributes = ("v_seq",)
+
     def __init__(
         self,
         v_threshold: float = 1.0,

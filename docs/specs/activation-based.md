@@ -53,6 +53,12 @@ optimization through model builders.
 
 - **Step modes.** `'s'` processes one step, `[N, *]`; `'m'` processes a time-major
   sequence, `[T, N, *]`.
+- **State ownership.** Each built-in `MemoryModule` is a leaf with respect to
+  memory. It may have ordinary child operators, but no `MemoryModule` descendant.
+  A storage-only leaf needs no forward method. Compose leaves with `nn.Module`
+  and use `StepModule` when a container must schedule its own time steps.
+  A leaf's optional `functional_forward` consumes and returns exactly its own
+  registered slots, in order, without reading or advancing live memories.
 - **Memory.** `MemoryModule` registers tensors and `base.TensorQueue` histories.
   `None` supports lazy tensor initialization. Python integers and floats support
   scalar initial values and counters. Registration fixes whether a memory is a
@@ -73,11 +79,11 @@ optimization through model builders.
   severing gradients. Deep copies use independent leaf tensors, preserving
   `requires_grad` and repeated references.
 - **Temporary memories.** With fixed registrations, `base._temporary_memories`
-  binds explicit states via `load_memories` (no in-place tensor writes allowed)
+  binds explicit states by reference (no in-place tensor writes allowed)
   or clones current tensors without autograd history. Repeated references share
   one copy; distinct views need not share storage. Nested scopes restore original
-  bindings and queue identities even on setup or execution failure. External
-  aliases and other attributes are not isolated. Evaluation fusion and NIR shape
+  bindings, queue identities and built-in neuron traces even on setup or
+  execution failure. External aliases and other attributes are not isolated. Evaluation fusion and NIR shape
   inference use detached copies and remove their FX tensor constants. NIRTorch
   retraces the resulting FX graph module, so its constants stay off the original model.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
@@ -94,7 +100,13 @@ optimization through model builders.
   networks before changing batch or feature shape; explicit-state calls must supply
   matching states. Scalar initialization and dtype/device conversion still apply.
 - **Managed and explicit forms.** `base.to_functional_forward` turns a managed network
-  into an explicit-state call, which `memopt` relies on.
+  into an explicit-state call, which `memopt` relies on. It collects owners once,
+  warns about user-defined nesting, and rejects multiple paths to the same
+  stateful instance. Sharing parameters and calling a leaf across time are valid.
+  Reconvert after changing topology or registrations. The default call uses
+  the ordinary PyTorch module, including hooks, overrides and tuple handling.
+  Temporary bindings require exclusive use. RNG, buffers and hook side effects
+  are separate from registered memories.
   `FlexSN.functional_forward` binds its current registered static tensors when
   omitted; its lower-level step methods require them explicitly.
   Checkpoint buffer snapshots preserve gradients and commit updates once.

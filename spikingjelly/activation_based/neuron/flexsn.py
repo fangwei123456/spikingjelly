@@ -107,6 +107,8 @@ def _infer_num_inputs(core: Callable, num_states: int, num_static: int) -> int:
 
 
 class FlexSN(base.MemoryModule):
+    _trace_attributes = ("state_seqs",)
+
     def __init__(
         self,
         core: Callable,
@@ -223,12 +225,10 @@ class FlexSN(base.MemoryModule):
     def static_inputs(self) -> tuple[torch.Tensor, ...]:
         return tuple(getattr(self, name) for name in self._static_input_names)
 
-    @property
-    def states(self) -> tuple[torch.Tensor | None, ...]:
+    def _get_states(self) -> tuple[torch.Tensor | None, ...]:
         return tuple(self._memories[name] for name in self._state_names)
 
-    @states.setter
-    def states(self, values: tuple[torch.Tensor, ...]) -> None:
+    def _set_states(self, values: tuple[torch.Tensor, ...]) -> None:
         values = tuple(values)
         if len(values) != self.num_states:
             raise ValueError(
@@ -238,6 +238,8 @@ class FlexSN(base.MemoryModule):
             if not isinstance(value, torch.Tensor):
                 raise TypeError("FlexSN states must be tensors.")
             self._memories[name] = value
+
+    states = property(_get_states, _set_states)
 
     @property
     def store_state_seqs(self) -> bool:
@@ -766,7 +768,8 @@ class FlexSN(base.MemoryModule):
             outputs, states, self.state_seqs = self._multi_step(
                 inputs, states, static_inputs, self.store_state_seqs
             )
-        self.states = states
+        # Dynamo can defer property setters until after explicit memories are restored.
+        self._set_states(states)
         return outputs[0] if len(outputs) == 1 else outputs
 
     def _release_triton_runtime(self) -> None:

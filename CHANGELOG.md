@@ -14,6 +14,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.base
 
+- `MemoryModule.functional_forward` checks local states. Use `base.to_functional_forward(net)` for networks and separate instances for independent states, even when sharing weights.
+- `to_functional_forward` follows PyTorch module calls, including hooks and overrides. Use a custom `forward` to unpack multiple arguments between sequential layers.
 - `MemoryModule` rejects ordinary container memories. Register independent states separately or store a tensor history in `base.TensorQueue`.
 - Registration fixes whether a memory is a queue. Register `base.TensorQueue()` for an empty history and reserve `None` for lazy tensor initialization.
 - `extract_memories` and `load_memories` copy queue containers while retaining tensor references. Use `module.queue` for live edits.
