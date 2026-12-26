@@ -228,12 +228,13 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
 
         :param inputs: 单步电流张量元组，形状为 ``[N, ...]``。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 首项为与电流同形、同类型和同设备的电压。
+        :param states: 按登记顺序排列的状态。首项为浮点电压初值或与电流同形的张量。
         :type states: tuple[object, ...]
         :param kwargs: 保留的关键字参数，本转移不使用。
         :type kwargs: object
         :return: 脉冲元组与更新后的状态元组。脉冲和电压的形状与电流一致。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: 登记数量、电压类型或形状不匹配。
 
         ----
 
@@ -247,16 +248,19 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
 
         :param inputs: Tuple containing the step current of shape ``[N, ...]``.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Voltage matching the current's shape, dtype and device first.
+        :param states: Registered states in order, starting with a float initial
+            voltage or a tensor matching the current shape.
         :type states: tuple[object, ...]
         :param kwargs: Additional keywords, unused by this transition.
         :type kwargs: object
         :return: Spike tuple and updated state tuple. Spikes and voltage have
             the same shape as the current.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: State count, voltage type or shape mismatch.
         """
-        x = inputs[0]
-        v = states[0]
+        _check_online_states(self, states)
+        (x,) = inputs
+        v = super().materialize_states(inputs, states, "s")[0]
         spike, v = functional.lif_step(
             x,
             v.detach() if self.training else v,

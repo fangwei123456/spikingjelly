@@ -235,11 +235,12 @@ def test_online_leaf_uses_only_its_registered_states(make_leaf, training):
     leaf = make_leaf().train(training)
     x = torch.randn(4, 3)
     initial = tuple(leaf.memories())
-    for wrong in (initial[:-1], initial + (None,)):
-        with pytest.raises(ValueError, match="states"):
-            leaf.functional_forward((x,), wrong)
-    with pytest.raises(ValueError, match="voltage"):
-        leaf.functional_forward((x,), (None, *initial[1:]))
+    for step in (leaf.functional_forward, leaf.single_step_functional_forward):
+        for wrong in (initial[:-1], initial + (None,)):
+            with pytest.raises(ValueError, match="states"):
+                step((x,), wrong)
+        with pytest.raises(ValueError, match="voltage"):
+            step((x,), (None, *initial[1:]))
 
     leaf.register_memory("aux", torch.tensor(1.0))
     aux = torch.tensor(2.0)
@@ -247,10 +248,15 @@ def test_online_leaf_uses_only_its_registered_states(make_leaf, training):
     outputs, updated = leaf.functional_forward((x,), states)
     assert len(updated) == len(states) and updated[-1] is aux
     torch.testing.assert_close(
-        leaf.functional_forward((x,), states), (outputs, updated)
+        leaf.single_step_functional_forward((x,), states), (outputs, updated)
     )
-    assert tuple(leaf.memories()) == (*initial, leaf.aux)
+    assert tuple(leaf.memories())[:-1] == initial
     assert leaf.aux.item() == 1
+    resumed = (updated[0].double(), *updated[1:])
+    torch.testing.assert_close(
+        leaf.single_step_functional_forward((x,), resumed),
+        leaf.functional_forward((x,), resumed),
+    )
     torch.testing.assert_close(leaf(x), outputs[0])
     torch.testing.assert_close(tuple(leaf.memories())[:-1], updated[:-1])
     assert leaf.aux.item() == 1

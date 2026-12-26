@@ -111,7 +111,6 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         step_mode: str,
     ) -> tuple[object, ...]:
         # Voltage has the shape and dtype of the current, known only after projection.
-        _check_online_states(self, states)
         return states
 
     def _project(self, x, trace, bias_trace=None):
@@ -130,6 +129,7 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        _check_online_states(self, states)
         (x,) = inputs
         p = self.projection
         if x.ndim < 2 or x.numel() == 0:
@@ -144,7 +144,7 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
             raise ValueError("projection.step_mode must be 's'")
         self._check_history(x, states)
         if self.training:
-            return self._training_step(x, *states)
+            return self._training_step(x, states)
         return self._lif_step(p(x), *states)
 
     def _check_history(self, x, states):
@@ -293,7 +293,8 @@ class OTTTLIF(_ProjectedLIF):
             store_v_seq=store_v_seq,
         )
 
-    def _training_step(self, x, v, trace, *extra):
+    def _training_step(self, x, states):
+        v, trace, *extra = states
         with torch.no_grad():
             trace = (
                 x.clone()
@@ -448,11 +449,10 @@ class DPETLIF(_ProjectedLIF):
         decay = phi.to(x).view(-1, *([1] * (x.ndim - 1)))
         return torch.addcmul(x, trace.to(x), decay), bias_trace
 
-    def _training_step(self, x, v, trace, phi, *extra):
+    def _training_step(self, x, states):
         self._check_surrogate()
-        bias_trace = None
-        if self.projection.bias is not None:
-            bias_trace, *extra = extra
+        v, trace, phi, *remaining = states
+        bias_trace = remaining[0] if self.projection.bias is not None else None
         trace, bias_trace = self._update_traces(x, trace, phi, bias_trace)
         current = self._project(x, trace, bias_trace)
         spike, v, h = _lif_step_with_charge(
@@ -472,7 +472,6 @@ class DPETLIF(_ProjectedLIF):
             )
             mean_sg = sg.flatten(1).mean(1)
             phi_next = (1.0 - 1.0 / self.tau) * (1.0 - self.v_threshold * mean_sg)
-        states = (v, trace, phi_next)
         if bias_trace is not None:
-            states += (bias_trace,)
-        return (spike,), (*states, *extra)
+            remaining[0] = bias_trace
+        return (spike,), (v, trace, phi_next, *remaining)

@@ -81,7 +81,7 @@ Conv → LIF → BN，或权重标准化投影。框架不移动 BN，不按注�
 | 模块 | 责任 |
 | --- | --- |
 | [layer.online_learning](../../spikingjelly/activation_based/layer/online_learning.py) | 持有投影、输入迹、LIF 电压及衰减状态，执行投影反向 |
-| [neuron.online_learning](../../spikingjelly/activation_based/neuron/online_learning.py) | 独立的单步 SLTT 神经元，无权重迹 |
+| [neuron.online_learning](../../spikingjelly/activation_based/neuron/online_learning.py) | 独立的单步 SLTT 神经元，无权重迹。三种在线 LIF 共用的状态叶和登记数量检查 |
 | [functional.neuron](../../spikingjelly/activation_based/functional/neuron.py)、[surrogate](../../spikingjelly/activation_based/surrogate.py) | 无状态的充电、放电、重置和替代梯度 |
 | [learning.online_learning](../../spikingjelly/activation_based/learning/online_learning.py) | 时间循环、损失、反传、断图和优化器调度 |
 | [model.spiking_vggws_ottt](../../spikingjelly/activation_based/model/spiking_vggws_ottt.py) | 配对位置、池化、缩放、Dropout 和读出 |

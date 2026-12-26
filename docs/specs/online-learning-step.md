@@ -208,7 +208,8 @@ g'(-1)=\frac{4\exp(4)}{(1+\exp(4))^2}.
   因此按训练和评估分别对齐三种规则。
   `eval()` 本身不清理历史。进入新序列、切换独立训练与评估流、改变批次形状或
   重排样本前，由调用方 `functional.reset_net`。`detach_net` 只断图，保留数值。
-- **显式状态。** 局部 `functional_forward` 要求状态数量与当前层的实际登记数一致。
+- **显式状态。** 局部 `functional_forward` 和 `single_step_functional_forward`
+  均要求状态数量与当前层的实际登记数一致。
   缺项或多项在执行前报 `ValueError`，用户追加登记的状态按原顺序透传。
   整网 `base.to_functional_forward` 的形式为
   `((x,), states) → ((spike,), next_states)`。输入状态和托管记忆不变。
