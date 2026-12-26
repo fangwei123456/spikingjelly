@@ -28,6 +28,22 @@ def test_online_pair_has_the_inference_cost_of_its_projection_and_lif(pair):
     )
 
 
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_lemaire_reports_omitted_training_projection(pair):
+    model = nn.Sequential(pair(nn.Linear(3, 2))).eval()
+    model[0].train()
+    x = torch.ones(2, 3)
+    with pytest.raises(ValueError, match=rf"{pair.__name__}.*eval"):
+        op_counter.estimate_lemaire_energy(model, x)
+    assert model[0].trace is None
+
+    with pytest.warns(RuntimeWarning, match="projection") as caught:
+        report = op_counter.estimate_lemaire_energy(
+            model, x, config=op_counter.LemaireEnergyConfig(strict=False)
+        )
+    assert report.warnings == [str(caught[0].message)]
+
+
 def test_lemaire_energy_report_uses_single_authoritative_total():
     model = nn.Sequential(nn.Linear(8, 8, bias=False), neuron.IFNode())
     x = torch.rand(4, 8)

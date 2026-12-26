@@ -117,6 +117,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - NeuroMC counts module and functional convolutions and linear products once through ATen, including their gradients. Use ATen names and the effective batch size in reports.
 - NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
 - Lemaire energy estimation accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
+- Lemaire requires OTTT and DPET pairs in evaluation mode and warns about omitted projection energy when `strict=False` encounters a training pair.
 
 #### spikingjelly.activation_based.neuron
 

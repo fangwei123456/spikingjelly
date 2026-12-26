@@ -26,7 +26,9 @@ depends-on: [neuron]
 - In evaluation, [OTTT and DPET pairs](online-learning.md) execute the original
   projection once. Lemaire and SpikeSim treat the remaining dynamics as one LIF.
   Reset the model before profiling an independent sequence. The inference models
-  do not estimate the cost of training traces.
+  do not estimate the cost of training traces. Training pairs bypass the
+  projection hook. Lemaire rejects them before the forward in strict mode
+  and reports the missing projection energy otherwise.
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
 

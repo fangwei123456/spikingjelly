@@ -316,12 +316,12 @@ class _LemaireCounter(ModuleCounter):
         self.paper_acc_addr = 0
         self.paper_mac_addr = 0
 
-    def _warn_or_raise_unsupported(self, module: nn.Module):
+    def _warn_or_raise_unsupported(self, module: nn.Module, message: str = ""):
         module_type = type(module)
         if module_type in self._warned_module_types:
             return
         self._warned_module_types.add(module_type)
-        message = (
+        message = message or (
             f"Lemaire formulas do not support {module_type.__name__}; "
             "its energy is omitted."
         )
@@ -567,7 +567,14 @@ class _LemaireCounter(ModuleCounter):
                 module_type in _EVAL_IDENTITY_LEMAIRE_MODULES and not module.training
             ):
                 continue
-            if isinstance(module, _UNSUPPORTED_LEMAIRE_MEMORY_MODULES):
+            if isinstance(module, (OTTTLIF, DPETLIF)) and module.training:
+                self._warn_or_raise_unsupported(
+                    module,
+                    f"Lemaire requires {module_type.__name__} in eval mode. "
+                    "Training bypasses the projection hook, omitting its energy. "
+                    "Call model.eval() before profiling.",
+                )
+            elif isinstance(module, _UNSUPPORTED_LEMAIRE_MEMORY_MODULES):
                 self._warn_or_raise_unsupported(module)
             elif isinstance(module, BaseNode):
                 if not isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
@@ -771,6 +778,7 @@ def estimate_lemaire_energy(
     * **中文**
 
     对一次前向推理执行 Lemaire 对齐的解析式能耗估计。
+    OTTT 和 DPET 配对层须处于评估模式。训练时非严格模式会告警并省略投影能耗。
 
     :param model: 待分析的 PyTorch 模型
     :type model: torch.nn.Module
@@ -783,6 +791,7 @@ def estimate_lemaire_energy(
 
     :return: Lemaire 对齐的解析式能耗报告
     :rtype: LemaireEnergyReport
+    :raises ValueError: 严格模式下存在不支持的模块或训练态配对层。
 
     ----
 
@@ -791,7 +800,8 @@ def estimate_lemaire_energy(
     * **English**
 
     Run one forward inference pass and return a Lemaire-aligned analytical
-    energy report.
+    energy report. OTTT and DPET pairs require evaluation mode. In training
+    mode, non-strict profiling warns and omits their projection energy.
 
     :param model: PyTorch model to profile
     :type model: torch.nn.Module
@@ -805,6 +815,8 @@ def estimate_lemaire_energy(
 
     :return: Lemaire-aligned analytical energy report
     :rtype: LemaireEnergyReport
+    :raises ValueError: Strict mode encounters an unsupported module or an
+        online pair in training mode.
     """
 
     profiler = LemaireEnergyProfiler(config=config)
