@@ -39,6 +39,7 @@ spikingjelly.activation_based.layer
 spikingjelly.activation_based.ann2snn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- ``TDMultiheadAttention`` keeps projected accumulators in ``attention`` and retains the flat state order. Select the mode with ``functional.set_step_mode`` and call the module directly.
 - Built-in multi-input TD operators store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
 - Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
 

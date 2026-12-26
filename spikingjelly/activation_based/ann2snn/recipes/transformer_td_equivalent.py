@@ -341,7 +341,7 @@ class TransformerTDEquivalentRecipe(ConversionRecipe):
         module: nn.Module,
         node: Optional[fx.Node] = None,
     ) -> Optional[nn.Module]:
-        if isinstance(module, TDModule):
+        if isinstance(module, (TDModule, TDMultiheadAttention)):
             return None
 
         td_module = _td_module_from_ann(module)

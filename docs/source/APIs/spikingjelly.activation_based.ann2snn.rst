@@ -107,28 +107,30 @@ SpikingJelly step-mode semantics:
 
 * ``ann_forward(...)`` runs the ordinary stateless ANN/PyTorch operation and
   does not read or write module memory.
-* ``step_mode="s"`` / ``single_step_forward(...)`` consumes one differential
+* ``step_mode="s"`` consumes one differential
   timestep, updates cumulative memory, and returns one differential output.
-* ``step_mode="m"`` / ``multi_step_forward(...)`` consumes a complete sequence
+* ``step_mode="m"`` consumes a time sequence
   whose first dimension is time, uses vectorized cumulative-sum /
   temporal-difference execution where implemented, and leaves the final memory.
-* Call ``reset()`` before starting an independent sequence.
+* Call ``functional.reset_net(op)`` before starting an independent sequence.
 
-This means ``single_step_forward`` is not the ordinary ANN forward path for TD
-operators. Use ``ann_forward`` when comparing a TD module with the source
-PyTorch module at one non-temporal input.
+Use ``functional.set_step_mode(op, mode)`` followed by ``op(...)`` for TD layers
+and composite attention. Use ``ann_forward`` to compare a TD module with its
+source PyTorch module at a single non-temporal input.
 
 多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
 本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
-``(q_cum, k_cum, v_cum, y_cum)``。多头注意力保存投影并分头后的 Q/K/V。
+``(q_cum, k_cum, v_cum, y_cum)``。多头注意力由多个叶子组成，
+``op.attention`` 保存投影并分头后的 Q/K/V，``op.attention.x_cum`` 可读取它们。
 ``base.extract_memories`` 还会在其后依次提取 Q、K、V 和输出投影各自的
 ``(x_cum, y_cum)``。恢复旧的显式状态时，展开原来的输入元组。若尚未初始化，
 请从重置后的模块重新提取状态。
 
 Multi-input TD operators store one cumulative tensor per input in argument
 order, followed by ``y_cum``. Products use ``(a_cum, b_cum, y_cum)``. Attention
-uses ``(q_cum, k_cum, v_cum, y_cum)``. Multi-head attention stores projected
-Q/K/V split into heads. For this operator, ``base.extract_memories`` also appends
+uses ``(q_cum, k_cum, v_cum, y_cum)``. In multi-head attention, ``op.attention`` stores
+projected Q/K/V split into heads. Read them via ``op.attention.x_cum``.
+For this operator, ``base.extract_memories`` also appends
 the ``(x_cum, y_cum)`` pair for each projection in Q, K, V and output order.
 To restore an old explicit state, unpack the input tuple.
 For uninitialized states, extract fresh values from the reset module.
@@ -175,7 +177,6 @@ Construction registers ``y_cum`` last.
 .. py:property:: SNNMatrixOperator.x_cum
                  SNNElementWiseProduct.x_cum
                  TDScaledDotProductAttention.x_cum
-                 TDMultiheadAttention.x_cum
    :module: spikingjelly.activation_based.ann2snn.operators
 
    只读属性。初始化前或重置后为 ``None``，初始化后按输入顺序返回累计张量的元组。

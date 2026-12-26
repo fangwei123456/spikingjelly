@@ -119,7 +119,6 @@ def test_td_modules_support_step_mode_switching():
     ]
 
     for module in modules:
-        assert isinstance(module, TDModule)
         assert isinstance(module, base.StepModule)
         assert module.step_mode == "m"
 
@@ -215,9 +214,10 @@ def test_td_multistep_state_owns_only_final_step_storage():
 def test_td_multi_input_state_roundtrip(factory, input_names):
     op = factory()
     op.step_mode = "s"
-    assert tuple(dict(op.named_memories())) == (*input_names, "y_cum")
+    core = op.attention if isinstance(op, TDMultiheadAttention) else op
+    assert tuple(dict(core.named_memories())) == (*input_names, "y_cum")
     initial = tuple(base.extract_memories(op))
-    assert op.x_cum is None and all(state is None for state in initial)
+    assert core.x_cum is None and all(state is None for state in initial)
     inputs = tuple(torch.randn(2, 4, 4, requires_grad=True) for _ in input_names)
     forward = base.to_functional_forward(op)
     expected, states = forward(inputs, initial)
@@ -229,11 +229,16 @@ def test_td_multi_input_state_roundtrip(factory, input_names):
         output if isinstance(output, tuple) else (output,), expected
     )
     torch.testing.assert_close(tuple(base.extract_memories(op)), states)
-    assert isinstance(op.x_cum, tuple)
-    for name, state in zip(input_names, op.x_cum, strict=True):
-        assert getattr(op, name) is state
+    assert isinstance(core.x_cum, tuple)
+    for name, state in zip(input_names, core.x_cum, strict=True):
+        assert getattr(core, name) is state
     if isinstance(op, TDMultiheadAttention):
-        assert tuple(dict(base.named_memories(op)))[4:] == tuple(
+        assert not isinstance(op, base.MemoryModule)
+        names = tuple(dict(base.named_memories(op)))
+        assert names[:4] == tuple(
+            f"attention.{name}" for name in (*input_names, "y_cum")
+        )
+        assert names[4:] == tuple(
             f"{projection}.{state}"
             for projection in ("q_proj", "k_proj", "v_proj", "out_proj")
             for state in ("x_cum", "y_cum")
@@ -242,15 +247,15 @@ def test_td_multi_input_state_roundtrip(factory, input_names):
             projection.y_cum.view(2, 4, 2, 2).transpose(1, 2)
             for projection in (op.q_proj, op.k_proj, op.v_proj)
         )
-        torch.testing.assert_close(op.x_cum, projected)
+        torch.testing.assert_close(core.x_cum, projected)
     else:
-        torch.testing.assert_close(op.x_cum, inputs)
+        torch.testing.assert_close(core.x_cum, inputs)
 
     functional.detach_net(op)
     assert all(not state.requires_grad for state in base.memories(op))
     assert all(tensor.requires_grad for tensor in inputs)
     functional.reset_net(op)
-    assert op.x_cum is None and tuple(base.extract_memories(op)) == initial
+    assert core.x_cum is None and tuple(base.extract_memories(op)) == initial
 
     base.load_memories(op, list(states))
     op.step_mode = "m"
@@ -274,8 +279,8 @@ def test_td_rejects_old_nested_explicit_state_instead_of_restarting():
 def test_td_mha_rejects_old_state_before_updating_projections(step_mode):
     op = TDMultiheadAttention(4, 2, step_mode=step_mode)
     x = torch.randn(2, 3, 4) if step_mode == "s" else torch.randn(2, 2, 3, 4)
-    with pytest.raises(ValueError, match="expected 4 states"):
-        op.functional_forward((x, x, x), (None, None))
+    with pytest.raises(ValueError, match="expected 12 states"):
+        base.to_functional_forward(op)((x, x, x), (None,) * 4)
     assert all(value is None for value in base.memories(op))
 
 
@@ -1417,38 +1422,38 @@ class TestTDMultiheadAttention:
         op = TDMultiheadAttention(embed_dim=8, num_heads=2)
 
         y_seq, _ = op(x.unsqueeze(0), x.unsqueeze(0), x.unsqueeze(0))
-        op.reset()
+        functional.reset_net(op)
         functional.set_step_mode(op, "s")
         y, _ = op(x, x, x)
 
         assert torch.allclose(y_seq[0], y, atol=1e-5, rtol=1e-5)
 
-    def test_direct_step_entrypoints_force_projection_step_modes(self):
-        x = torch.randn(2, 4, 8)
-        op = TDMultiheadAttention(embed_dim=8, num_heads=2)
-
-        y, _ = op.single_step_forward(x, x, x)
-        expected = _ann_mha_reference(op, x, x, x)
-
-        assert torch.allclose(y, expected, atol=1e-5, rtol=1e-5)
-        assert op.step_mode == "m"
-        assert op.q_proj.step_mode == "m"
-        assert op.k_proj.step_mode == "m"
-        assert op.v_proj.step_mode == "m"
-        assert op.out_proj.step_mode == "m"
-
-        op.reset()
-        functional.set_step_mode(op, "s")
-        x_seq = x.unsqueeze(0)
-        y_seq, _ = op.multi_step_forward(x_seq, x_seq, x_seq)
-        expected_seq = _mha_cumulative_reference(op, x_seq, x_seq, x_seq)
-
-        assert torch.allclose(y_seq, expected_seq, atol=1e-5, rtol=1e-5)
-        assert op.step_mode == "s"
-        assert op.q_proj.step_mode == "s"
-        assert op.k_proj.step_mode == "s"
-        assert op.v_proj.step_mode == "s"
-        assert op.out_proj.step_mode == "s"
+    def test_chunked_explicit_attention_preserves_projection_hooks_and_gradients(self):
+        torch.manual_seed(42)
+        op = TDMultiheadAttention(8, 2)
+        x = torch.randn(5, 2, 3, 8, requires_grad=True)
+        mask = torch.tensor([[False, False, True]]).expand(3, 3)
+        run = base.to_functional_forward(op)
+        initial = tuple(base.extract_memories(op))
+        op.q_proj.register_forward_hook(lambda m, args, out: out * 2)
+        parts = []
+        state = initial
+        for chunk in (x[:2], x[2:]):
+            (y, weights), state = run((chunk, chunk, chunk), state, attn_mask=mask)
+            assert weights is None
+            parts.append(y)
+        assert tuple(base.extract_memories(op)) == initial
+        actual = torch.cat(parts)
+        expected, _ = op(x, x, x, attn_mask=mask)
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(state, tuple(base.extract_memories(op)))
+        parameters = (x, *op.parameters())
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.square().sum(), parameters),
+            torch.autograd.grad(expected.square().sum(), parameters),
+            rtol=1e-4,
+            atol=1e-5,
+        )
 
     def test_parent_step_mode_propagates_to_projection_modules(self):
         x = torch.randn(2, 4, 8)
@@ -1631,6 +1636,13 @@ class TestTDMultiheadAttention:
         expected, _ = op(x, x, x, need_weights=False, is_causal=True)
 
         torch.testing.assert_close(y, expected, rtol=0.0, atol=0.0)
+
+        functional.reset_net(op)
+        unmasked, _ = op(x, x, x)
+        functional.reset_net(op)
+        with_mask, _ = op(x, x, x, attn_mask=attn_mask)
+        torch.testing.assert_close(with_mask, expected)
+        assert not torch.allclose(unmasked, expected)
 
     def test_rejects_unsupported_forward_options(self):
         op = TDMultiheadAttention(embed_dim=8, num_heads=2)
