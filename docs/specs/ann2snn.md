@@ -49,5 +49,7 @@ the source length (K/V) to clear all projections and the attention state.
 ## Known limitations
 
 - Rate coding has no max-pooling rule.
+- SpikeZIP attention modules reject a multi-step call from a non-reset state. Other
+  SpikeZIP modules resume from their stored state.
 - Qwen2 conversion is experimental and establishes no latency or energy gain.
 - FX tracing has Torch 2.6 and 2.7 workarounds that patch `torch.reshape`.

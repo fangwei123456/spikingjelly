@@ -456,6 +456,7 @@ The ``vit-small-imagenet-relu-q32-81.59.pth`` checkpoint used in this tutorial c
       --step-mode m \
       --batch-size 16 \
       --snn-batch-size 4 \
+      --sequence-loop-bottlenecks attention \
       --samples 50000 \
       --output benchmark/output/spikezip_vit_small_imagenet_t64.json
 
@@ -484,7 +485,7 @@ Reference results (commit `39ba6e93 <https://github.com/fangwei123456/spikingjel
       - 96.034
       - ``step_mode="m"`` with automatic CUDA execution
 
-The Top-1 difference is ``+0.090`` percentage points, and the Top-1 prediction agreement is ``97.34%``. QANN inference took ``79.20`` seconds; SNN inference took ``3719.15`` seconds (``61.99`` minutes), using ``snn_batch_size=4`` and peaking at ``25.63`` GiB of allocated CUDA memory. In the benchmark output, ``parity_pass=false`` because that field checks logits with ``torch.allclose(snn_logits, qann_logits, atol=parity_atol, rtol=1e-5)``; this run used ``parity_atol=1e-4``.
+The Top-1 difference is ``+0.090`` percentage points, and the Top-1 prediction agreement is ``97.34%``. QANN inference took ``79.20`` seconds; SNN inference took ``3719.15`` seconds (``61.99`` minutes), using ``snn_batch_size=4`` without ``--sequence-loop-bottlenecks`` and peaking at ``25.63`` GiB of allocated CUDA memory. In the benchmark output, ``parity_pass=false`` because that field checks logits with ``torch.allclose(snn_logits, qann_logits, atol=parity_atol, rtol=1e-5)``; this run used ``parity_atol=1e-4``.
 
 Path 4: Qwen2 Offline Multi-step Conversion
 -------------------------------------------

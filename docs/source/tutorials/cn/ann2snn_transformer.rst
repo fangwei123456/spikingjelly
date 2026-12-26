@@ -458,6 +458,7 @@ SpikeZIP ViT-Small ImageNet 评测
       --step-mode m \
       --batch-size 16 \
       --snn-batch-size 4 \
+      --sequence-loop-bottlenecks attention \
       --samples 50000 \
       --output benchmark/output/spikezip_vit_small_imagenet_t64.json
 
@@ -486,7 +487,7 @@ SpikeZIP ViT-Small ImageNet 评测
       - 96.034
       - ``step_mode="m"``，CUDA 实现自动选择
 
-Top-1 差值为 ``+0.090`` 个百分点，Top-1 预测一致率为 ``97.34%``。QANN 推理耗时 ``79.20`` 秒；SNN 推理耗时 ``3719.15`` 秒（``61.99`` 分钟），使用 ``snn_batch_size=4``，峰值 CUDA 已分配显存为 ``25.63`` GiB。评测中 ``parity_pass=false`` 是因为该字段使用 ``torch.allclose(snn_logits, qann_logits, atol=parity_atol, rtol=1e-5)`` 检查分类得分；本次记录的 ``parity_atol`` 为 ``1e-4``。
+Top-1 差值为 ``+0.090`` 个百分点，Top-1 预测一致率为 ``97.34%``。QANN 推理耗时 ``79.20`` 秒；SNN 推理耗时 ``3719.15`` 秒（``61.99`` 分钟），使用 ``snn_batch_size=4``，未使用 ``--sequence-loop-bottlenecks``，峰值 CUDA 已分配显存为 ``25.63`` GiB。评测中 ``parity_pass=false`` 是因为该字段使用 ``torch.allclose(snn_logits, qann_logits, atol=parity_atol, rtol=1e-5)`` 检查分类得分；本次记录的 ``parity_atol`` 为 ``1e-4``。
 
 路径 4： Qwen2 离线多步转换
 ---------------------------

@@ -1073,6 +1073,21 @@ def test_spikezip_embedding_multi_step_matches_single_step_loop():
     assert torch.count_nonzero(y_seq[1:]) == 0
 
 
+@torch.inference_mode()
+def test_spikezip_embedding_chunked_multi_step_matches_full_sequence():
+    torch.manual_seed(285)
+    spike = SpikeZIPEmbedding(nn.Embedding(12, 5)).eval()
+    x_seq = torch.randint(0, 12, (2, 3)).expand(6, 2, 3)
+    functional.set_step_mode(spike, "m")
+    expected = spike(x_seq)
+    functional.reset_net(spike)
+
+    chunked = functional.chunk_multi_step_forward(3, x_seq, spike)
+
+    assert torch.equal(chunked, expected)
+    assert spike.t == 6
+
+
 def test_spikezip_embedding_single_step_zero_shape_tracks_current_input():
     source = nn.Embedding(12, 5).eval()
     spike = SpikeZIPEmbedding(copy.deepcopy(source)).eval()
@@ -1416,6 +1431,72 @@ def test_spikezip_qann_vit_blocks_single_step_matches_multi_step():
     assert torch.allclose(multi, expected, atol=1e-5, rtol=1e-5)
     assert torch.allclose(multi, loop, atol=1e-6, rtol=1e-6)
     assert torch.allclose(sequence.sum(dim=0), loop, atol=1e-6, rtol=1e-6)
+
+
+def _converted_tiny_vit_blocks() -> nn.Module:
+    qann = _TinySpikeZIPViTBlocksQANNClassifier().eval()
+    nn.init.normal_(qann.cls_token)
+    nn.init.normal_(qann.pos_embed)
+    return ModuleConverter(
+        recipe=SpikeZIPTFQANNRecipe(time_steps=16, model_family="vit")
+    ).convert(qann)
+
+
+@torch.inference_mode()
+def test_spikezip_qann_vit_without_attention_supports_chunked_multi_step():
+    torch.manual_seed(286)
+    converted = _converted_tiny_vit_blocks()
+    converted.blocks = nn.AvgPool2d((5, 1))
+    x_seq = torch.randn(16, 2, 3, 4, 4) * 0.2
+    functional.set_step_mode(converted, "m")
+    expected = converted(x_seq)
+    functional.reset_net(converted)
+
+    chunked = functional.chunk_multi_step_forward(4, x_seq, converted)
+
+    assert torch.allclose(chunked, expected, atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_spikezip_qann_vit_single_step_resumes_after_multi_step():
+    torch.manual_seed(287)
+    converted = _converted_tiny_vit_blocks()
+    x_seq = torch.randn(16, 2, 3, 4, 4) * 0.2
+    functional.set_step_mode(converted, "m")
+    expected = converted(x_seq)
+    functional.reset_net(converted)
+
+    first = converted(x_seq[:4])
+    functional.set_step_mode(converted, "s")
+    rest = torch.stack([converted(x) for x in x_seq[4:]])
+
+    assert torch.allclose(torch.cat((first, rest)), expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("first_step_mode", ("s", "m"))
+@pytest.mark.parametrize(
+    "make_attention",
+    (
+        lambda: SpikeZIPRobertaSelfAttention(_TinyQRobertaSelfAttention(), level=8),
+        lambda: SpikeZIPViTSelfAttention(_TinyQViTSelfAttention(), level=8),
+    ),
+    ids=("roberta", "vit"),
+)
+@torch.inference_mode()
+def test_spikezip_attention_rejects_multi_step_from_non_reset_state(
+    make_attention, first_step_mode
+):
+    snn = make_attention().eval()
+    x_seq = torch.randn(8, 2, 5, 8) * 0.2
+    functional.set_step_mode(snn, first_step_mode)
+    snn(x_seq[0] if first_step_mode == "s" else x_seq[:4])
+
+    functional.set_step_mode(snn, "m")
+    with pytest.raises(RuntimeError, match="non-reset state"):
+        snn(x_seq[4:])
+
+    functional.reset_net(snn)
+    snn(x_seq)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
