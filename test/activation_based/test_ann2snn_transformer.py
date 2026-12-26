@@ -1071,6 +1071,7 @@ def test_spikezip_embedding_multi_step_matches_single_step_loop():
     assert torch.allclose(y_seq, loop_seq)
     assert torch.allclose(y_seq[0], source(x))
     assert torch.count_nonzero(y_seq[1:]) == 0
+    assert torch.count_nonzero(multi(x_seq)) == 0
 
 
 def test_spikezip_embedding_single_step_zero_shape_tracks_current_input():
@@ -1372,6 +1373,52 @@ def test_spikezip_qann_recipe_converts_tiny_vit_classifier():
     actual = sequence.sum(dim=0)
     assert sequence.shape[0] == 32
     assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_spikezip_vit_replays_tokens_and_resumes_across_chunks():
+    torch.manual_seed(277)
+    qann = _TinySpikeZIPViTQANNClassifier().eval()
+    qann.cls_token.normal_(0.0, 0.1)
+    qann.pos_embed.normal_(0.0, 0.1)
+    net = ModuleConverter(
+        recipe=SpikeZIPTFQANNRecipe(time_steps=16, model_family="vit")
+    ).convert(qann)
+    x = _first_real_then_zero_sequence(torch.randn(2, 3, 4, 4) * 0.2, 16)
+    run = base.to_functional_forward(net)
+    initial = tuple(base.extract_memories(net))
+    out, state = run((x[0],), initial)
+    replay, replay_state = run((x[0],), initial)
+    torch.testing.assert_close((replay, replay_state), (out, state))
+    functional.set_step_mode(net, "m")
+    (tail,), _ = run((x[1:],), state)
+    assert tuple(base.extract_memories(net)) == initial
+    torch.testing.assert_close(torch.cat((out[0].unsqueeze(0), tail)), net(x))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("family", ["roberta", "vit", "vit-no-softmax"])
+def test_spikezip_attention_resumes_product_history(family):
+    torch.manual_seed(277)
+    if family == "roberta":
+        op = SpikeZIPRobertaSelfAttention(_TinyQRobertaSelfAttention(), 8)
+    else:
+        qann = _TinyQViTSelfAttention()
+        qann.is_softmax = family == "vit"
+        op = SpikeZIPViTSelfAttention(qann, 8)
+    op.eval()
+    functional.set_step_mode(op, "m")
+    x = torch.randn(8, 2, 5, 8) * 0.25
+    kwargs = (
+        {"attention_mask": torch.randn(2, 1, 1, 5) * 0.3} if family == "roberta" else {}
+    )
+    run = base.to_functional_forward(op)
+    initial = tuple(base.extract_memories(op))
+    (expected,), final = run((x,), initial, **kwargs)
+    (head,), state = run((x[:3],), initial, **kwargs)
+    (tail,), chunked = run((x[3:],), state, **kwargs)
+    torch.testing.assert_close(torch.cat((head, tail)), expected)
+    torch.testing.assert_close(chunked, final)
 
 
 @torch.inference_mode()

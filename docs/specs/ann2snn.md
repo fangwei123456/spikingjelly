@@ -54,7 +54,12 @@ the source length (K/V) to clear all projections and the attention state.
 ViT and RoBERTa attention are plain modules. Select the step mode on the tree
 with `functional.set_step_mode`. The attention blocks do not traverse children
 or change their modes during forward. RoBERTa's `mask_time.t` counts steps so
-the static mask is added once between resets.
+the static mask is added once between resets. For a resumed sequence, use
+the incoming ST-BIF accumulators for both operands and subtract the previous
+product from the first cumulative product. Embeddings and the ViT class and
+position tokens are emitted only on the first step after reset. Converted
+ViT models register the token step in `_spikezip_tokens.t` rather than
+keeping a counter outside the explicit state.
 
 ## Known limitations
 

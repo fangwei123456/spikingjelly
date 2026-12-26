@@ -90,6 +90,11 @@ spikingjelly.activation_based.nir_exchange
 Fixes
 ~~~~~
 
+spikingjelly.activation_based.ann2snn
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- SpikeZIP now carries attention products and first-step inputs across chunks. Reinitialize converted ViT states to include the registered token step.
+
 spikingjelly.activation_based.quantize
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

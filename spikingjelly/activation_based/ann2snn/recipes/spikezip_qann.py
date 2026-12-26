@@ -51,14 +51,27 @@ def _matmul_delta(
 def _matmul_sequence_delta(
     a_seq: torch.Tensor,
     b_seq: torch.Tensor,
+    a_start: Optional[torch.Tensor],
+    b_start: Optional[torch.Tensor],
     transpose_b: bool = False,
 ) -> torch.Tensor:
     a_sum = a_seq.cumsum(0)
     b_sum = b_seq.cumsum(0)
+    if a_start is not None:
+        a_sum = a_sum + a_start
+    if b_start is not None:
+        b_sum = b_sum + b_start
     if transpose_b:
         b_sum = b_sum.transpose(-1, -2)
     product_sum = a_sum @ b_sum
-    return torch.diff(product_sum, dim=0, prepend=torch.zeros_like(product_sum[:1]))
+    # The first delta of a resumed chunk is relative to the previous product.
+    if a_start is None or b_start is None:
+        previous = torch.zeros_like(product_sum[:1])
+    else:
+        if transpose_b:
+            b_start = b_start.transpose(-1, -2)
+        previous = (a_start @ b_start).unsqueeze(0)
+    return torch.diff(product_sum, dim=0, prepend=previous)
 
 
 class SpikeZIPLinear(TDLinear):
@@ -239,15 +252,10 @@ class SpikeZIPEmbedding(base.MemoryModule):
         x_seq = inputs[0]
         if x_seq.shape[0] == 0:
             raise ValueError("SpikeZIPEmbedding expects a non-empty sequence.")
-        y0 = self.embedding(x_seq[0])
-        y_seq = torch.zeros(
-            x_seq.shape[0],
-            *y0.shape,
-            device=y0.device,
-            dtype=y0.dtype,
-        )
+        (y0,), updated = self.single_step_functional_forward((x_seq[0],), states)
+        y_seq = y0.new_zeros((x_seq.shape[0], *y0.shape))
         y_seq[0] = y0
-        return (y_seq,), (x_seq.shape[0],)
+        return (y_seq,), updated
 
 
 class SpikeZIPLayerNorm(TDLayerNorm):
@@ -384,6 +392,16 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
             encoder_attention_mask,
             past_key_value,
         )
+        if sequence:
+            q_start, k_start, v_start = (
+                self.transpose_for_scores(node.accumulated)
+                if node.acc_q is not None
+                else None
+                for node in (self.query_if, self.key_if, self.value_if)
+            )
+            attn_start = (
+                self.attn_if.accumulated if self.attn_if.acc_q is not None else None
+            )
         query_layer = self.transpose_for_scores(
             self.query_if(self.query(hidden_states))
         )
@@ -393,7 +411,9 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
         )
 
         if sequence:
-            scores = _matmul_sequence_delta(query_layer, key_layer, transpose_b=True)
+            scores = _matmul_sequence_delta(
+                query_layer, key_layer, q_start, k_start, transpose_b=True
+            )
         else:
             q_sum = self.transpose_for_scores(self.query_if.accumulated)
             k_sum = self.transpose_for_scores(self.key_if.accumulated)
@@ -406,7 +426,9 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
                 scores = scores + attention_mask
         attention_probs = self.attn_if(self.dropout(self.softmax(scores)))
         if sequence:
-            context = _matmul_sequence_delta(attention_probs, value_layer)
+            context = _matmul_sequence_delta(
+                attention_probs, value_layer, attn_start, v_start
+            )
         else:
             context = _matmul_delta(
                 attention_probs,
@@ -484,13 +506,24 @@ class SpikeZIPViTSelfAttention(nn.Module):
         :rtype: torch.Tensor
         """
         sequence = self.qkv.step_mode == "m"
+        if sequence:
+            q_start, k_start, v_start, attn_start = (
+                node.accumulated if node.acc_q is not None else None
+                for node in (self.q_if, self.k_if, self.v_if, self.attn_if)
+            )
+            if q_start is not None:
+                q_start = q_start * self.scale
+            if not self.is_softmax and attn_start is not None:
+                attn_start = attn_start / x.shape[-2]
         query, key, value = self._split_qkv(x)
         query = self.q_if(query) * self.scale
         key = self.k_if(key)
         value = self.v_if(value)
 
         if sequence:
-            attention = _matmul_sequence_delta(query, key, transpose_b=True)
+            attention = _matmul_sequence_delta(
+                query, key, q_start, k_start, transpose_b=True
+            )
         else:
             attention = _matmul_delta(
                 query,
@@ -505,7 +538,7 @@ class SpikeZIPViTSelfAttention(nn.Module):
             attention = self.attn_if(attention) / x.shape[-2]
         attention = self.attn_drop(attention)
         if sequence:
-            context = _matmul_sequence_delta(attention, value)
+            context = _matmul_sequence_delta(attention, value, attn_start, v_start)
         else:
             attention_sum = self.attn_if.accumulated
             if not self.is_softmax:
@@ -586,42 +619,19 @@ def _spikezip_vit_forward_features(self: nn.Module, x: torch.Tensor) -> torch.Te
         raise ValueError("SpikeZIP ViT forward expects [B,C,H,W] or [T,B,C,H,W].")
 
     hidden = _spikezip_vit_patch_embed(self, x)
+    cls = self.cls_token.expand(hidden.shape[-3], -1, -1)
+    first = self._spikezip_tokens.t == 0
     if x.dim() == 5:
-        time_steps, batch_size = hidden.shape[:2]
-        cls = self.cls_token.expand(batch_size, -1, -1)
-        cls_input = torch.zeros(
-            time_steps,
-            *cls.shape,
-            device=cls.device,
-            dtype=cls.dtype,
-        )
-        pos_input = torch.zeros(
-            time_steps,
-            *self.pos_embed.shape,
-            device=self.pos_embed.device,
-            dtype=self.pos_embed.dtype,
-        )
-        cls_input[0] = cls
-        pos_input[0] = self.pos_embed
-        token_dim = 2
+        cls_input = cls.new_zeros((x.shape[0], *cls.shape))
+        pos_input = self.pos_embed.new_zeros((x.shape[0], *self.pos_embed.shape))
+        if first:
+            cls_input[0] = cls
+            pos_input[0] = self.pos_embed
     else:
-        batch_size = hidden.shape[0]
-        if self._spikezip_t == 0:
-            cls_input = self.cls_token.expand(batch_size, -1, -1)
-            pos_input = self.pos_embed
-        else:
-            cls_input = torch.zeros(
-                batch_size,
-                *self.cls_token.shape[1:],
-                device=self.cls_token.device,
-                dtype=self.cls_token.dtype,
-            )
-            pos_input = torch.zeros_like(self.pos_embed)
-        self._spikezip_t += 1
-        token_dim = 1
-
-    hidden = torch.cat((cls_input, hidden), dim=token_dim)
-    hidden = hidden + pos_input
+        cls_input = cls if first else torch.zeros_like(cls)
+        pos_input = self.pos_embed if first else torch.zeros_like(self.pos_embed)
+    self._spikezip_tokens.t += x.shape[0] if x.dim() == 5 else 1
+    hidden = torch.cat((cls_input, hidden), dim=-2) + pos_input
     pos_drop = getattr(self, "pos_drop", None)
     if pos_drop is not None:
         hidden = pos_drop(hidden)
@@ -631,7 +641,7 @@ def _spikezip_vit_forward_features(self: nn.Module, x: torch.Tensor) -> torch.Te
         hidden = self.norm(hidden + self.attn(self.attn_norm(hidden)))
     else:
         raise ValueError("SpikeZIP ViT model expects blocks or attn.")
-    return hidden.select(token_dim, 0)
+    return hidden.select(-2, 0)
 
 
 def _spikezip_vit_forward(self: nn.Module, x: torch.Tensor) -> torch.Tensor:
@@ -649,17 +659,10 @@ def _patch_spikezip_vit_forward(model: nn.Module) -> None:
     if not (hasattr(model, "blocks") or hasattr(model, "attn")):
         raise ValueError("SpikeZIP ViT model expects top-level blocks or attn.")
 
-    model._spikezip_t = 0
     if hasattr(model, "attn"):
         model.attn_norm = copy.deepcopy(model.norm)
-    original_reset = getattr(model, "reset", None)
-
-    def _spikezip_vit_reset(self: nn.Module) -> None:
-        self._spikezip_t = 0
-        if original_reset is not None:
-            original_reset()
-
-    model.reset = types.MethodType(_spikezip_vit_reset, model)
+    model._spikezip_tokens = base.MemoryModule()
+    model._spikezip_tokens.register_memory("t", 0)
     model.forward_features = types.MethodType(_spikezip_vit_forward_features, model)
     model.forward = types.MethodType(_spikezip_vit_forward, model)
 
@@ -692,6 +695,8 @@ class SpikeZIPTFQANNRecipe(ModuleConversionRecipe):
         ``num_heads``、``head_dim``、``scale``、``attn_drop`` 与
         ``proj_drop``。RoBERTa attention mask 仅在第一个时间步加入，随后由
         temporal-difference softmax 的累计状态传播该静态 mask 影响。
+        分段执行时延续上段的注意力累计量，嵌入、分类标记和位置编码只在重置后首步注入。
+        新版 ViT 模型登记了标记的时间步，请从重置后的模型重新提取显式状态。
         若 quantizer 未显式暴露 ``level``，则按 ``pos_max - neg_min + 1`` 推断。
 
         :param time_steps: 记录在转换后模型上的时间步元数据。用户仍需显式构造
@@ -722,7 +727,10 @@ class SpikeZIPTFQANNRecipe(ModuleConversionRecipe):
         ``num_heads``, ``head_dim``, ``scale``, ``attn_drop`` and
         ``proj_drop``. RoBERTa attention masks are added only at the first
         timestep; the temporal-difference softmax state carries the static mask
-        effect afterwards. If a quantizer does not expose ``level`` explicitly,
+        effect afterwards. Chunks resume the attention accumulators. Embeddings,
+        class tokens and position encodings are emitted only on the first step
+        after reset. Extract fresh states from reset ViT models to include the
+        registered token step. If a quantizer does not expose ``level`` explicitly,
         the recipe infers it as ``pos_max - neg_min + 1``.
 
         :param time_steps: Timestep metadata stored on the converted model.
