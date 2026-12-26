@@ -434,6 +434,14 @@ def test_clamp_by_linear_maps_constant_input_to_zero(dtype, value):
     assert torch.equal(quantize.clamp_by_linear(x), torch.zeros_like(x))
 
 
+def test_clamp_by_linear_does_not_overflow_small_integers():
+    x = torch.tensor([-128, -127, 0, 127], dtype=torch.int8)
+
+    torch.testing.assert_close(
+        quantize.clamp_by_linear(x), quantize.clamp_by_linear(x.float())
+    )
+
+
 def test_multi_level_spike_count_quantizer_uses_windowed_gradient():
     x = torch.tensor([[-0.25, 0.5, 4.25]], requires_grad=True)
 

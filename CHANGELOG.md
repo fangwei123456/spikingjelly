@@ -64,7 +64,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.quantize
 
-- `clamp_by_linear` returns zeros instead of `nan` for constant inputs whose magnitude or precision rounded `eps` away.
+- `clamp_by_linear` returns zeros instead of `nan` for constant inputs whose magnitude or precision rounded the default `eps` away, and no longer overflows on small integer types.
 
 #### spikingjelly.activation_based.encoding
 
