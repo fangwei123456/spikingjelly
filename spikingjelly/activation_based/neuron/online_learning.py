@@ -23,6 +23,8 @@ def _check_online_states(module: base.MemoryModule, states: tuple[object, ...]) 
         raise ValueError(
             f"{module._get_name()} expected {expected} states, got {len(states)}."
         )
+    if not isinstance(states[0], (float, torch.Tensor)):
+        raise ValueError("The voltage must be a float or a tensor.")
 
 
 class SLTTLIFNode(LIFNode, base.SingleStepModule):
@@ -179,7 +181,7 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
         :type step_mode: str
         :return: 与电流形状、设备和类型匹配的电压，后接其余原状态。
         :rtype: tuple[object, ...]
-        :raises ValueError: 登记数量或电压形状不匹配。
+        :raises ValueError: 登记数量、电压类型或形状不匹配。
 
         ----
 
@@ -198,7 +200,7 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
         :return: Voltage matching the current shape, device and dtype, followed by
             the remaining states unchanged.
         :rtype: tuple[object, ...]
-        :raises ValueError: State count or voltage shape mismatch.
+        :raises ValueError: State count, voltage type or shape mismatch.
         """
         _check_online_states(self, states)
         return super().materialize_states(inputs, states, step_mode)

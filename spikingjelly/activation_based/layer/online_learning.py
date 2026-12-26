@@ -142,16 +142,22 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
             )
         if getattr(p, "step_mode", "s") != "s":
             raise ValueError("projection.step_mode must be 's'")
+        self._check_history(x, states)
         if self.training:
-            trace = states[1]
-            if trace is not None and trace.shape != x.shape:
-                raise ValueError(
-                    f"Trace shape {tuple(trace.shape)} does not match "
-                    f"input {tuple(x.shape)}. "
-                    "Call reset_net before changing input shape."
-                )
             return self._training_step(x, *states)
         return self._lif_step(p(x), *states)
+
+    def _check_history(self, x, states):
+        trace = states[1]
+        if trace is None:
+            return
+        if not isinstance(trace, torch.Tensor):
+            raise ValueError("trace must be a tensor or None")
+        if trace.shape != x.shape:
+            raise ValueError(
+                f"Trace shape {tuple(trace.shape)} does not match input {tuple(x.shape)}. "
+                "Call reset_net before changing input shape."
+            )
 
     def _voltage(self, current, v):
         (v,) = super().materialize_states((current,), (v,), "s")
@@ -412,24 +418,30 @@ class DPETLIF(_ProjectedLIF):
                 f"Sigmoid alpha must be finite and positive, got {sg.alpha}"
             )
 
-    @torch.no_grad()
-    def _update_traces(self, x, trace, phi, bias_trace):
+    def _check_history(self, x, states):
+        super()._check_history(x, states)
+        trace, phi = states[1:3]
         biased = self.projection.bias is not None
+        bias_trace = states[3] if biased else None
         if trace is None:
             if phi is not None or bias_trace is not None:
                 raise ValueError(
                     "DPET traces and phi_next must be initialized together"
                 )
-            if biased:
+        elif not isinstance(phi, torch.Tensor) or phi.shape != (x.size(0),):
+            raise ValueError(f"phi_next must have shape {(x.size(0),)}")
+        elif biased and (not isinstance(bias_trace, torch.Tensor) or bias_trace.ndim):
+            raise ValueError("bias_trace must be a scalar tensor")
+
+    @torch.no_grad()
+    def _update_traces(self, x, trace, phi, bias_trace):
+        if trace is None:
+            if self.projection.bias is not None:
                 dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
                 bias_trace = x.new_ones((), dtype=dtype)
             return x.clone(), bias_trace
 
-        if not isinstance(phi, torch.Tensor) or phi.shape != (x.size(0),):
-            raise ValueError(f"phi_next must have shape {(x.size(0),)}")
-        if biased:
-            if not isinstance(bias_trace, torch.Tensor) or bias_trace.ndim != 0:
-                raise ValueError("bias_trace must be a scalar tensor")
+        if bias_trace is not None:
             bias_trace = 1.0 + phi.mean() * bias_trace
         decay = phi.to(x).view(-1, *([1] * (x.ndim - 1)))
         return torch.addcmul(x, trace.to(x), decay), bias_trace

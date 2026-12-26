@@ -238,6 +238,8 @@ def test_online_leaf_uses_only_its_registered_states(make_leaf, training):
     for wrong in (initial[:-1], initial + (None,)):
         with pytest.raises(ValueError, match="states"):
             leaf.functional_forward((x,), wrong)
+    with pytest.raises(ValueError, match="voltage"):
+        leaf.functional_forward((x,), (None, *initial[1:]))
 
     leaf.register_memory("aux", torch.tensor(1.0))
     aux = torch.tensor(2.0)
@@ -297,14 +299,16 @@ def test_explicit_steps_leave_caller_and_managed_state_unchanged(pair):
 
 
 @pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
-def test_online_layer_rejects_broadcastable_state_without_advancing(pair):
+@pytest.mark.parametrize("training", [True, False])
+def test_online_layer_rejects_broadcastable_state_without_advancing(pair, training):
     net = pair(nn.Linear(3, 2))
     x = torch.randn(1, 3)
     net(x)
+    net.train(training)
     snapshot = net.trace.clone()
     x.zero_()
     torch.testing.assert_close(net.trace, snapshot)
-    with pytest.raises(ValueError, match="shape"):
+    with pytest.raises(ValueError, match="Trace shape"):
         net(torch.ones(4, 3))
     torch.testing.assert_close(net.trace, snapshot)
     net.v = torch.ones(1, 1)
@@ -431,12 +435,16 @@ def test_dpet_requires_the_spiking_sigmoid_used_by_the_decay():
         net(torch.ones(2, 2))
 
 
-def test_dpet_rejects_inconsistent_explicit_history():
+@pytest.mark.parametrize("training", [True, False])
+def test_dpet_rejects_inconsistent_explicit_history(training):
     net = layer.DPETLIF(nn.Linear(3, 2))
     step = base.to_functional_forward(net)
     x = torch.ones(2, 3)
     _, (v, trace, phi, bias) = step((x,), tuple(net.memories()))
+    net.train(training)
     for invalid in (
+        (v, None, phi, bias),
+        (v, 3.0, phi, bias),
         (v, trace, None, bias),
         (v, trace, phi, None),
         (v, trace, phi[:, None], bias),
