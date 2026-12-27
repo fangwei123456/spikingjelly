@@ -8,7 +8,8 @@ spikingjelly.activation_based.base module
 对整棵子树使用 ``functional.reset_net`` 和 ``functional.detach_net``。
 ``module.functional_forward(inputs, states)`` 使用整棵子树的扁平状态元组，不改变
 已登记的状态。顺序是本层登记顺序，随后按子模块登记顺序深度优先遍历。
-每个队列占一项。不要把同一个有状态实例登记在两条路径上，参数可以共享。
+每个队列占一项。自定义转移应返回新队列，避免原地修改输入。
+不要把同一个有状态实例登记在两条路径上，参数可以共享。
 
 A ``MemoryModule`` can contain other memory modules. ``register_memory``,
 ``reset`` and ``detach`` act locally. Use ``functional.reset_net`` and
@@ -16,7 +17,8 @@ A ``MemoryModule`` can contain other memory modules. ``register_memory``,
 ``module.functional_forward(inputs, states)`` takes a flat tuple for the entire
 subtree and leaves registered memories unchanged. Local slots come first in
 registration order, followed by the children in depth-first registration order.
-A queue occupies one slot. Give each state owner one path. Parameters can be shared.
+A queue occupies one slot. Return a new history instead of mutating a supplied
+queue in place. Give each state owner one path. Parameters can be shared.
 
 .. code-block:: python
 

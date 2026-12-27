@@ -732,6 +732,7 @@ class MemoryModule(nn.Module, StepModule):
         先调用 :meth:`materialize_states`，再按当前 ``step_mode`` 调用单步或
         多步显式前向。按 :func:`extract_memories` 的扁平顺序传入并返回整棵子树
         的状态，每个队列占一项。此调用不更新登记的状态。
+        自定义转移应返回新的队列列表，不得原地修改传入的列表或张量。
         该接口不调用本模块的前向钩子。需要重放普通前向时使用 :func:`to_functional_forward`。
 
         :param inputs: 输入张量元组
@@ -754,8 +755,10 @@ class MemoryModule(nn.Module, StepModule):
         Call :meth:`materialize_states`, then dispatch to single-step or
         multi-step functional forward according to the current ``step_mode``.
         Pass and return the full subtree in the flat order of
-        :func:`extract_memories`, one slot per queue. Registered states stay unchanged. This method bypasses the module's own forward hooks. Use
-        :func:`to_functional_forward` to replay ordinary module calls.
+        :func:`extract_memories`, one slot per queue. Registered states stay unchanged.
+        Custom transitions must return new queue lists and leave supplied lists
+        and tensors untouched. This method bypasses the module's own forward
+        hooks. Use :func:`to_functional_forward` to replay ordinary module calls.
 
         :param inputs: Tuple of input tensors
         :type inputs: tuple[torch.Tensor, ...]
