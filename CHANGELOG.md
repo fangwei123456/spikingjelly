@@ -16,7 +16,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - `MemoryModule.functional_forward` now takes the entire nested state tuple. Replace local-only tuples with `tuple(base.extract_memories(module))` after resetting the network.
 - State enumeration and replay reject multiple paths to one stateful instance. Use distinct modules and share their parameters instead.
-- `functional.set_step_mode` stops at modules with `propagate_step_mode = False`. Direct `step_mode` assignment affects only the receiver.
+- Direct `step_mode` assignment is local, and `functional.set_step_mode` stops at modules with `propagate_step_mode = False`.
 - `to_functional_forward` follows PyTorch module calls, including hooks and overrides. Use a custom `forward` to unpack multiple arguments between sequential layers.
 - `MemoryModule` rejects ordinary container memories. Register independent states separately or store a tensor history in `base.TensorQueue`.
 - Registration fixes whether a memory is a queue. Register `base.TensorQueue()` for an empty history and reserve `None` for lazy tensor initialization.
@@ -33,8 +33,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 - TD accumulators reject scalar placeholders. Pass tensors or `None`, and keep SpikeZIP step counters as integers.
 - SpikeZIP attention `reset()` clears only local slots. Use `functional.reset_net(op)` between independent sequences.
 - SpikeZIP attention resumes cumulative products and static inputs across chunks. Reinitialize converted ViT runtime states for the token counter and pass nonempty sequences.
-- Native `TDMultiheadAttention.functional_forward` returns `((out, None), next_states)`. Use `functional.reset_net(op)` to reset all five children.
-- The first four `TDMultiheadAttention` slots (`q_cum`, `k_cum`, `v_cum`, `y_cum`) gained the `attention.` prefix. Flat order is unchanged. Attach hooks and checkpointing to the whole MHA.
+- Native `TDMultiheadAttention.functional_forward` returns `((out, None), next_states)`.
+- `TDMultiheadAttention.reset()` now leaves all five children unchanged. Replace `op.reset()` with `functional.reset_net(op)` between independent sequences.
+- The first four `TDMultiheadAttention` slots (`q_cum`, `k_cum`, `v_cum`, `y_cum`) gained the `attention.` prefix without changing flat order. Attach hooks and checkpointing to the whole MHA.
 - Built-in multi-input TD operators store cumulative inputs separately and expose `x_cum` as a read-only property. Unpack the old tuple before `y_cum` when restoring initialized explicit states.
 - Custom multi-input `TDModule` subclasses must now declare `input_memory_names` in positional input order, for example `("a_cum", "b_cum")`.
 
@@ -140,7 +141,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.neuron
 
-- DSR and GatedLIF reject single-step assignment. Surrogate functions and LIAF activation callbacks reject hidden temporal states.
+- DSR and GatedLIF reject single-step assignment.
+- Surrogate functions and LIAF activation callbacks reject hidden temporal states.
 - Simple IF and LIF support native explicit states. Override `single_step_functional_forward` when customizing their mutable dynamics.
 - FlexSN now defaults to registered static tensors in both low-level step methods.
 - Each neuron now creates its own default surrogate. Pass the same object explicitly to share it across neurons.

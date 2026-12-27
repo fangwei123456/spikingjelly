@@ -138,12 +138,12 @@ class LIFNode(BaseNode):
         若 ``decay_input == True``:
 
             .. math::
-                H[t] = V[t-1] + \\frac{1}{\\tau}(X[t] - (V[t-1] - V_{reset}))
+                H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
 
         若 ``decay_input == False``:
 
             .. math::
-                H[t] = V[t-1] - \\frac{1}{\\tau}(V[t-1] - V_{reset}) + X[t]
+                H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
 
         :param tau: 膜电位时间常数
         :type tau: float
@@ -186,12 +186,12 @@ class LIFNode(BaseNode):
         If ``decay_input == True``:
 
             .. math::
-                H[t] = V[t-1] + \\frac{1}{\\tau}(X[t] - (V[t-1] - V_{reset}))
+                H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
 
         If ``decay_input == False``:
 
             .. math::
-                H[t] = V[t-1] - \\frac{1}{\\tau}(V[t-1] - V_{reset}) + X[t]
+                H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
 
         :param tau: membrane time constant
         :type tau: float
