@@ -2475,7 +2475,7 @@ class TDMultiheadAttention(base.MemoryModule):
         spike-driven attention。输出 dtype 跟随 PyTorch Linear / SDPA；
         推荐使用 ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。
         该算子由 PyTorch 可微算子组成。四个投影和 ``attention`` 分别管理其累计状态。
-        独立序列之间或改变 Q、K/V 长度前，用 ``functional.reset_net(op)`` 重置全部状态。
+        本层 ``reset()`` 不清除子层状态。独立序列之间或改变 Q、K/V 长度前，用 ``functional.reset_net(op)`` 重置全部状态。
         通过 ``op.functional_forward`` 按注意力层、Q、K、V、输出投影顺序
         显式传递 12 个状态，返回 ``((out, None), next_states)``。支持 CPU 与 CUDA，
         后端与 :mod:`torch` 一致，无 CuPy / Triton 专用路径。当前只支持
@@ -2547,7 +2547,8 @@ class TDMultiheadAttention(base.MemoryModule):
         ``float32``, ``float16``, ``bfloat16`` and ``float64`` inputs are
         recommended. The operator is composed entirely of differentiable
         PyTorch operations. The four projections and ``attention`` own separate
-        accumulators. Use ``functional.reset_net(op)`` between independent sequences
+        accumulators. Local ``reset()`` leaves all five children unchanged.
+        Use ``functional.reset_net(op)`` between independent sequences
         or before changing query or source lengths. Pass all 12 states to
         ``op.functional_forward`` in the order attention, Q, K, V, output projection.
         It returns ``((out, None), next_states)``. The operator supports

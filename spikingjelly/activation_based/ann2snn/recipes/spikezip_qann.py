@@ -350,7 +350,8 @@ class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
         * **中文**
 
         从 RoBERTa 量化注意力层复制投影与量化参数，初始为单步模式。
-        ``t`` 记录已完成的步数。调用 ``functional.reset_net`` 重置全层。
+        ``reset()`` 只清零本层的步数 ``t``。独立序列之间请调用
+        ``functional.reset_net(op)`` 重置所有投影、神经元和注意力状态。
 
         :param source: 具有 :class:`SpikeZIPTFQANNRecipe` 所需投影和量化器的源层。
         :type source: torch.nn.Module
@@ -365,8 +366,9 @@ class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
         * **English**
 
         Copy projections and quantizer settings from a quantized RoBERTa
-        attention layer. Start in single-step mode. ``t`` counts
-        completed steps. Call ``functional.reset_net`` to reset the whole layer.
+        attention layer. Start in single-step mode. ``reset()`` clears only
+        the local step counter ``t``. Call ``functional.reset_net(op)`` between
+        independent sequences to reset all projections and neuron states.
 
         :param source: Source layer with projections and quantizers required by
             :class:`SpikeZIPTFQANNRecipe`.
@@ -541,7 +543,8 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
         * **中文**
 
         从量化 ViT 注意力层复制投影和量化设置，初始为单步模式。
-        偏置仅在重置后的首步释放。
+        偏置仅在重置后的首步释放。此模块没有本地状态，``reset()`` 不会清除
+        子层状态。独立序列之间请调用 ``functional.reset_net(op)``。
 
         :param source: 具有 :class:`SpikeZIPTFQANNRecipe` 所需投影和量化器的源层。
         :type source: torch.nn.Module
@@ -556,7 +559,8 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
 
         Copy projections and quantization settings from a quantized ViT attention
         layer. Start in single-step mode and release biases on the first step
-        after reset.
+        after reset. This module has no local slots. Its ``reset()`` leaves child
+        states intact. Call ``functional.reset_net(op)`` between sequences.
 
         :param source: Source layer with projections and quantizers required by
             :class:`SpikeZIPTFQANNRecipe`.

@@ -228,13 +228,12 @@ def _explicit_step(module, inputs, states, parts):
             updated.extend(child_states)
             offset += width
         return x, tuple(updated)
-    transition = getattr(module, "functional_forward", None)
-    if transition is None:
+    if not states and not isinstance(module, base.MemoryModule):
         # Delay can return a tensor from the caller's history by reference.
         if getattr(module, "inplace", False):
             inputs = tuple(x.clone() for x in inputs)
         return module(*inputs), ()
-    (out,), updated = transition(inputs, states)
+    (out,), updated = module.functional_forward(inputs, states)
     if len(updated) != len(states):
         raise ValueError(f"{type(module).__name__} changed the state count.")
     return out, updated

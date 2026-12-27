@@ -1209,6 +1209,13 @@ def test_spikezip_attention_explicit_replay(family):
         )
         torch.testing.assert_close(updated, saved)
         assert all(a is b for a, b in zip(saved, base.memories(op)))
+    op.reset()
+    if family == "roberta":
+        assert op.t == 0 and op.query.x_cum is not None
+    else:
+        assert op.qkv.x_cum is not None
+    functional.reset_net(op)
+    assert tuple(base.extract_memories(op)) == initial
 
 
 @torch.inference_mode()

@@ -498,6 +498,14 @@ def test_functional_forward_checks_registered_state_count(mode, states):
     assert node.v == 0.0
 
 
+def test_nested_missing_voltage_reports_the_invalid_slot():
+    inner = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add)
+    outer = layer.ElementWiseRecurrentContainer(inner, torch.add)
+    with pytest.raises(TypeError, match="IFNode.*v"):
+        outer.functional_forward((torch.ones(2),), (None, None, None))
+    assert tuple(base.extract_memories(outer)) == (None, None, 0.0)
+
+
 def test_functional_forward_rejects_incomplete_update():
     class MissingState(neuron.IFNode):
         def single_step_functional_forward(self, inputs, states):

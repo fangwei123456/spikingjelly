@@ -62,7 +62,10 @@ state. RoBERTa's local `t` precedes the projection and neuron slots so
 the static mask is added once between resets. For a resumed sequence, use
 the incoming ST-BIF accumulators for both operands and subtract the previous
 product from the first cumulative product. Embeddings and the ViT class and
-position tokens are emitted only on the first step after reset. Converted
+position tokens are emitted only on the first step after reset. Embedding
+`t` records whether the initial emission has happened. Use `reset_net`
+between sequences. A local reset clears only the RoBERTa counter and
+leaves all ViT attention state intact. Converted
 ViT models register the token step in `_spikezip_tokens.t` rather than
 keeping a counter outside the explicit state.
 

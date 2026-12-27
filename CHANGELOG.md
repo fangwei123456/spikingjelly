@@ -25,13 +25,15 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.layer
 
 - Containers now check single-step mode through ordinary nested blocks. Set `functional.set_step_mode(block, "s")` before wrapping the block.
+- Recurrent containers reject mismatched feedback shapes from the first step. Use `LinearRecurrentContainer` for different input and output widths.
 - Recurrent containers and `DropConnectLinear` include child states in explicit calls. Use `functional.reset_net(module)` to reset both local and child states.
 
 #### spikingjelly.activation_based.ann2snn
 
+- SpikeZIP attention `reset()` clears only local slots. Use `functional.reset_net(op)` between independent sequences.
 - SpikeZIP attention accepts explicit state and resumes cumulative products and static inputs across chunks. Reinitialize converted ViT runtime states to include the token counter.
 - Native `TDMultiheadAttention.functional_forward` returns `((out, None), next_states)`. Use `functional.reset_net(op)` to reset all five children.
-- `TDMultiheadAttention` keeps projected accumulators in `attention` and retains the flat state order. Set the mode, attach hooks and apply checkpointing on the whole MHA.
+- The first four `TDMultiheadAttention` slots (`q_cum`, `k_cum`, `v_cum`, `y_cum`) gained the `attention.` prefix. Flat order is unchanged. Attach hooks and checkpointing to the whole MHA.
 - Built-in multi-input TD operators store cumulative inputs separately and expose `x_cum` as a read-only property. Unpack the old tuple before `y_cum` when restoring initialized explicit states.
 - Custom multi-input `TDModule` subclasses must now declare `input_memory_names` in positional input order, for example `("a_cum", "b_cum")`.
 

@@ -706,6 +706,10 @@ class BaseNode(base.MemoryModule):
             else x.dtype
         )
         v = states[0]
+        if v is None:
+            raise TypeError(
+                f"{self._get_name()} requires a scalar or tensor for state 'v'."
+            )
         if isinstance(v, float):
             v = torch.full_like(x, v, dtype=state_dtype, requires_grad=False)
         elif isinstance(v, torch.Tensor):

@@ -229,11 +229,15 @@ class MultiStepModule(StepModule):
         return ("m",)
 
 
-def _checked_tensors(tensors: Iterable[torch.Tensor]) -> list[torch.Tensor]:
-    items = list(tensors)
+def _check_queue_items(items: Iterable[torch.Tensor]) -> None:
     for item in items:
         if not isinstance(item, torch.Tensor):
             raise TypeError(f"TensorQueue requires tensors, got {type(item).__name__}.")
+
+
+def _checked_tensors(tensors: Iterable[torch.Tensor]) -> list[torch.Tensor]:
+    items = list(tensors)
+    _check_queue_items(items)
     return items
 
 
@@ -486,7 +490,7 @@ def _commit_states(memories: dict, states: tuple[object, ...]) -> None:
 
 
 class MemoryModule(nn.Module, StepModule):
-    # Derived trajectories are visible to hooks but are not inputs to the next step.
+    # Initialize these observations in __init__ so replay can restore their identities.
     _trace_attributes: tuple[str, ...] = ()
 
     def __init__(self) -> None:
@@ -770,7 +774,11 @@ class MemoryModule(nn.Module, StepModule):
                 f"{self._get_name()} expected {len(self._memories)} states, but got {count}."
             )
         for name, state in zip(self._memories, states):
-            _memory_from_state(name, self._memories_rv[name], state)
+            reset = self._memories_rv[name]
+            if isinstance(reset, TensorQueue) and type(state) in (list, tuple):
+                _check_queue_items(state)
+            else:
+                _check_memory(name, state, reset)
         mode = self.step_mode
         states = self.materialize_states(inputs, states, mode)
         if mode == "s":

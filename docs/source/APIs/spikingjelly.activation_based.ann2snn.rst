@@ -135,6 +135,13 @@ state extraction still reach all children.
 ``((out, None), next_states)``. Use ``functional.reset_net(op)`` to reset
 the entire operator. A local ``op.reset()`` leaves the children unchanged.
 
+SpikeZIP 注意力的 ``reset()`` 仅清除本地状态。RoBERTa 只清零步数，
+ViT 注意力没有本地状态。独立序列之间用 ``functional.reset_net(op)`` 重置子层。
+
+On SpikeZIP attention blocks, ``reset()`` clears only the RoBERTa step
+counter. ViT attention has no local state. Use ``functional.reset_net(op)``
+between independent sequences to reset all children.
+
 多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
 本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
 ``(q_cum, k_cum, v_cum, y_cum)``。多头注意力的本地状态为空，

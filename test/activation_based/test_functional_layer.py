@@ -493,6 +493,21 @@ def test_recurrent_inplace_activation_does_not_mutate_incoming_delay_queue():
     torch.testing.assert_close(grad, torch.tensor([[0.0, 1.0]]))
 
 
+def test_stateless_child_uses_normal_call_even_with_unrelated_functional_method():
+    class Scale(nn.Module):
+        def forward(self, x):
+            return 2 * x
+
+        def functional_forward(self, inputs, states):
+            return inputs, states
+
+    net = layer.ElementWiseRecurrentContainer(Scale(), torch.add)
+    x = torch.ones(2)
+    (out,), (y,) = net.functional_forward((x,), (None,))
+    torch.testing.assert_close(out, net(x))
+    torch.testing.assert_close(y, net.y)
+
+
 def test_recurrent_rejects_sequential_with_custom_stateful_forward():
     body = nn.Sequential(neuron.IFNode())
     body.forward = lambda x: 2 * body[0](x)
