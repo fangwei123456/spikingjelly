@@ -61,7 +61,8 @@ ViT and RoBERTa attention implement explicit subtree transitions. They select
 the mode of each child call without changing child modes. ViT has no local
 state. RoBERTa's local `t` precedes the projection and neuron slots so
 the static mask is added once between resets. For a resumed sequence, use
-the incoming ST-BIF accumulators for both operands and subtract the previous
+the incoming ST-BIF accumulators after conversion to the corresponding input
+device and dtype for both operands. Subtract the previous
 product from the first cumulative product. Embeddings and the ViT class and
 position tokens are emitted only on the first step after reset. Embedding
 `t` records whether the initial emission has happened. Use `reset_net`

@@ -1479,6 +1479,26 @@ def test_spikezip_attention_resumes_product_history(family):
 
 
 @torch.inference_mode()
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_spikezip_resumes_with_stbif_states_from_another_dtype_or_device(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    torch.manual_seed(277)
+    op = SpikeZIPViTSelfAttention(_TinyQViTSelfAttention(), 8).eval().to(device)
+    op.step_mode = "m"
+    x = torch.randn(5, 2, 5, 8, device=device)
+    _, states = op.functional_forward((x[:2],), tuple(base.extract_memories(op)))
+    expected = op.functional_forward((x[2:],), states)
+    saved = tuple(
+        value.to(device="cpu", dtype=torch.float64)
+        if name.endswith((".q", ".acc_q"))
+        else value
+        for (name, _), value in zip(base.named_memories(op), states, strict=True)
+    )
+    torch.testing.assert_close(op.functional_forward((x[2:],), saved), expected)
+
+
+@torch.inference_mode()
 def test_spikezip_qann_vit_single_step_matches_multi_step():
     torch.manual_seed(282)
     qann = _TinySpikeZIPViTQANNClassifier().eval()

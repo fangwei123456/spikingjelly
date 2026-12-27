@@ -290,10 +290,16 @@ class SpikeZIPSoftmax(TDSoftmax):
 
 
 def _quantize(node, x, states, mode):
-    out, updated = _attention_step(node, x, states, mode)
-    # A sequence differences against the incoming sum. A single step uses
-    # the sum after the current spike in the product rule.
-    acc = states[1] if mode == "m" else updated[1]
+    inputs = (x,)
+    prepared = node.materialize_states(inputs, states, mode)
+    # Sequence deltas use the incoming sum. The single-step product rule
+    # includes the current spike.
+    if mode == "m":
+        (out,), updated = node.multi_step_functional_forward(inputs, prepared)
+        acc = prepared[1] if states[1] is not None else None
+    else:
+        (out,), updated = node.single_step_functional_forward(inputs, prepared)
+        acc = updated[1]
     total = None if acc is None else acc * node.q_threshold.to(dtype=acc.dtype)
     return out, total, updated
 
