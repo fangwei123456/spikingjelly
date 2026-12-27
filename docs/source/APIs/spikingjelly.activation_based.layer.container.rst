@@ -28,3 +28,12 @@ For more information, refer to :doc:`../tutorials/en/container` .
    :undoc-members:
    :show-inheritance:
    :exclude-members: extra_repr
+
+循环反馈 | Recurrent feedback
+-----------------------------
+
+``ElementWiseRecurrentContainer`` 和 ``LinearRecurrentContainer`` 共用以下方法。
+
+``ElementWiseRecurrentContainer`` and ``LinearRecurrentContainer`` share this method.
+
+.. automethod:: spikingjelly.activation_based.layer.container.LinearRecurrentContainer.materialize_states

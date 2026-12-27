@@ -482,9 +482,15 @@ def test_recurrent_sequence_keeps_queue_as_one_slot_across_chunks():
     )
 
 
-def test_recurrent_inplace_activation_does_not_mutate_incoming_delay_queue():
-    body = nn.Sequential(layer.Delay(1), nn.ReLU(inplace=True))
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_recurrent_inplace_activation_does_not_mutate_incoming_delay_queue(wrapped):
+    relu = nn.ReLU()
+    activation = (
+        layer.StepModeContainer(False, "s", nn.Sequential(relu)) if wrapped else relu
+    )
+    body = nn.Sequential(layer.Delay(1), activation)
     net = layer.ElementWiseRecurrentContainer(body, torch.add)
+    relu.inplace = True
     history = torch.tensor([[-1.0, 0.5]], requires_grad=True)
     (out,), _ = net.functional_forward((torch.ones_like(history),), (None, [history]))
     torch.testing.assert_close(history, torch.tensor([[-1.0, 0.5]]))

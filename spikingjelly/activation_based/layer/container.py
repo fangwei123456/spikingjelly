@@ -187,10 +187,9 @@ class StepModeContainer(nn.Sequential, base.StepModule):
 
 
 def _step_parts(module, path: str):
-    # Record only widths for ordinary sequences. Resolve children on the current
-    # instance so copies and replicas never call modules from the original tree.
+    # Keep module references out of the plan so replicas use their own children.
     if not isinstance(module, nn.Module):
-        return 0, ()
+        return 0, []
     if (
         isinstance(module, nn.Sequential)
         and getattr(module.forward, "__func__", None) is nn.Sequential.forward
@@ -200,9 +199,13 @@ def _step_parts(module, path: str):
             for name, child in module._modules.items()
         )
         return sum(width for width, _ in parts), parts
-    owners = [m for m in module.modules() if isinstance(m, base.MemoryModule)]
+    modules = tuple(module.named_modules())
+    owners = [m for _, m in modules if isinstance(m, base.MemoryModule)]
     if not owners:
-        return 0, ()
+        # Resolve mutable inplace flags on each replica without scanning its tree.
+        return 0, [
+            name.split(".") for name, m in modules if name and hasattr(m, "inplace")
+        ]
     cls = type(module)
     if not callable(getattr(module, "functional_forward", None)) or (
         isinstance(module, base.MemoryModule)
@@ -218,13 +221,12 @@ def _step_parts(module, path: str):
 
 def _explicit_step(module, inputs, states, parts):
     # None selects a native transition, including for zero-slot subtrees.
-    # An empty sequence and a stateless callable both use the ordinary call.
     if parts is None:
         (out,), updated = module.functional_forward(inputs, states)
         if len(updated) != len(states):
             raise ValueError(f"{type(module).__name__} changed the state count.")
         return out, updated
-    if parts:
+    if isinstance(parts, tuple):
         (x,) = inputs
         updated = []
         offset = 0
@@ -236,7 +238,15 @@ def _explicit_step(module, inputs, states, parts):
             offset += width
         return x, tuple(updated)
     # Delay can return a tensor from the caller's history by reference.
-    if getattr(module, "inplace", False):
+    inplace = getattr(module, "inplace", False)
+    for path in parts:
+        child = module
+        for name in path:
+            child = child._modules[name]
+        if child.inplace:
+            inplace = True
+            break
+    if inplace:
         inputs = tuple(x.clone() for x in inputs)
     return module(*inputs), ()
 
@@ -281,6 +291,55 @@ class _RecurrentContainer(base.MemoryModule):
         states: tuple[object, ...],
         step_mode: str,
     ) -> tuple[object, ...]:
+        r"""
+        **API Language** - :ref:`中文 <recurrent-materialize_states-cn>` | :ref:`English <recurrent-materialize_states-en>`
+
+        ----
+
+        .. _recurrent-materialize_states-cn:
+
+        * **中文**
+
+        准备反馈 ``y``，不改变模块状态。逐元素容器的反馈与单步输入同形。
+        线性容器将单步输入的末维替换为 ``out_features``。
+
+        :param inputs: 仅含一个输入张量的元组。多步输入的首维为非空时间维。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 完整扁平状态，依次为 ``y``、子模块状态和可选的逐元素函数状态。
+            ``y`` 为 ``None`` 时，使用输入的 dtype 和设备创建全零反馈。
+        :type states: tuple[object, ...]
+        :param step_mode: ``"s"`` 使用单步输入，``"m"`` 使用序列的第一步。
+        :type step_mode: str
+        :return: 首项为已准备好的反馈，其余状态原样保留。
+        :rtype: tuple[object, ...]
+        :raises ValueError: 输入或状态数量错误，多步输入缺少非空时间维，
+            反馈张量形状不匹配，反馈既非张量也非 ``None``，或子模块未使用单步模式。
+
+        ----
+
+        .. _recurrent-materialize_states-en:
+
+        * **English**
+
+        Prepare feedback ``y`` without changing the module. Element-wise feedback
+        matches one input step. Linear feedback replaces the last dimension of
+        that step with ``out_features``.
+
+        :param inputs: A tuple containing one input tensor. Sequences need a
+            nonempty leading time dimension.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Flat tuple of ``y``, the body's states and any states of
+            the element-wise function, in that order. If ``y`` is ``None``,
+            initialize it to zeros on the input device with the input dtype.
+        :type states: tuple[object, ...]
+        :param step_mode: ``"s"`` uses one input step and ``"m"`` uses the first step.
+        :type step_mode: str
+        :return: The prepared feedback followed by the unchanged child states.
+        :rtype: tuple[object, ...]
+        :raises ValueError: The input or state count is wrong, a sequence lacks a
+            nonempty time dimension, feedback is neither ``None`` nor a tensor
+            of the expected shape, or the body is not in single-step mode.
+        """
         if len(states) != self._num_states:
             raise ValueError(
                 f"Expected {self._num_states} recurrent states, got {len(states)}."
