@@ -190,7 +190,7 @@ def _step_parts(module, path: str):
     # Record only widths for ordinary sequences. Resolve children on the current
     # instance so copies and replicas never call modules from the original tree.
     if not isinstance(module, nn.Module):
-        return 0, None
+        return 0, ()
     if (
         isinstance(module, nn.Sequential)
         and getattr(module.forward, "__func__", None) is nn.Sequential.forward
@@ -202,7 +202,7 @@ def _step_parts(module, path: str):
         return sum(width for width, _ in parts), parts
     owners = [m for m in module.modules() if isinstance(m, base.MemoryModule)]
     if not owners:
-        return 0, None
+        return 0, ()
     cls = type(module)
     if not callable(getattr(module, "functional_forward", None)) or (
         isinstance(module, base.MemoryModule)
@@ -217,7 +217,14 @@ def _step_parts(module, path: str):
 
 
 def _explicit_step(module, inputs, states, parts):
-    if parts is not None:
+    # None selects a native transition, including for zero-slot subtrees.
+    # An empty sequence and a stateless callable both use the ordinary call.
+    if parts is None:
+        (out,), updated = module.functional_forward(inputs, states)
+        if len(updated) != len(states):
+            raise ValueError(f"{type(module).__name__} changed the state count.")
+        return out, updated
+    if parts:
         (x,) = inputs
         updated = []
         offset = 0
@@ -228,15 +235,10 @@ def _explicit_step(module, inputs, states, parts):
             updated.extend(child_states)
             offset += width
         return x, tuple(updated)
-    if not states and not isinstance(module, base.MemoryModule):
-        # Delay can return a tensor from the caller's history by reference.
-        if getattr(module, "inplace", False):
-            inputs = tuple(x.clone() for x in inputs)
-        return module(*inputs), ()
-    (out,), updated = module.functional_forward(inputs, states)
-    if len(updated) != len(states):
-        raise ValueError(f"{type(module).__name__} changed the state count.")
-    return out, updated
+    # Delay can return a tensor from the caller's history by reference.
+    if getattr(module, "inplace", False):
+        inputs = tuple(x.clone() for x in inputs)
+    return module(*inputs), ()
 
 
 class _RecurrentContainer(base.MemoryModule):

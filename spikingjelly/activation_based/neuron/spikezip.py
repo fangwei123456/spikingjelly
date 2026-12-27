@@ -145,9 +145,11 @@ class STBIFNode(base.MemoryModule):
     ) -> tuple[object, ...]:
         x = inputs[0] if step_mode == "s" else inputs[0][0]
         q, acc_q = states
-        if q is None:
+        if q is None and acc_q is None:
             q = torch.full_like(x, 0.5)
             acc_q = torch.zeros_like(x)
+        elif not isinstance(q, torch.Tensor) or not isinstance(acc_q, torch.Tensor):
+            raise TypeError("ST-BIF q and acc_q must both be tensors or both be None.")
         elif q.shape != x.shape:
             raise ValueError(
                 f"{type(self).__name__} state shape {tuple(q.shape)} does not "

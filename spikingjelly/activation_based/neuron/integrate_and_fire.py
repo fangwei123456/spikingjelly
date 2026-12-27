@@ -350,7 +350,7 @@ class HalfThresholdIFNode(BaseNode):
     ) -> tuple[object, ...]:
         x = inputs[0][0] if step_mode == "m" else inputs[0]
         v = states[0]
-        if isinstance(v, float):
+        if type(v) in (int, float):
             v = torch.full_like(x, v, requires_grad=False)
         elif isinstance(v, torch.Tensor):
             if v.shape != x.shape:
@@ -711,7 +711,7 @@ class ActivationAwareIFNode(base.MemoryModule):
     ) -> tuple[object, ...]:
         x = inputs[0][0] if step_mode == "m" else inputs[0]
         v = states[0]
-        if isinstance(v, float):
+        if type(v) in (int, float):
             v = torch.full_like(x, v, requires_grad=False)
         elif isinstance(v, torch.Tensor):
             if v.shape != x.shape:

@@ -1054,6 +1054,17 @@ def test_spikezip_linear_casts_single_step_bias_to_output_dtype():
     assert y.dtype == x.dtype
 
 
+def test_spikezip_rejects_invalid_counter_and_partial_neuron_state():
+    embedding = SpikeZIPEmbedding(nn.Embedding(4, 2))
+    with pytest.raises(TypeError, match="counter"):
+        embedding.functional_forward((torch.tensor([1]),), (None,))
+    node = STBIFNode(1.0, level=8, sym=True)
+    x = torch.ones(2, 3)
+    for bad in ((x, None), (None, x)):
+        with pytest.raises(TypeError, match="acc_q"):
+            node.functional_forward((x,), bad)
+
+
 def test_spikezip_embedding_multi_step_matches_single_step_loop():
     torch.manual_seed(281)
     source = nn.Embedding(12, 5).eval()
@@ -1197,9 +1208,14 @@ def test_spikezip_attention_explicit_replay(family):
     assert tuple(base.extract_memories(op)) == initial
     expected = op(x, **kwargs)
     saved = tuple(base.extract_memories(op))
-    for i in [1, 20] if family == "roberta" else [0, 18]:
+    invalid = (
+        [(1, [saved[1]]), (20, 0.5), (0, torch.tensor(1)), (3, None), (11, None)]
+        if family == "roberta"
+        else [(0, [saved[0]]), (18, 1), (2, False), (5, 1.5), (6, None)]
+    )
+    for i, value in invalid:
         malformed = list(saved)
-        malformed[i] = [saved[i]]
+        malformed[i] = value
         with pytest.raises(TypeError):
             run((x,), tuple(malformed), **kwargs)
     for _ in range(2):
@@ -1442,6 +1458,8 @@ def test_spikezip_attention_resumes_product_history(family):
     # Keep the quantization boundary stable when changing reduction order.
     op.double()
     x = x.double()
+    if family == "roberta":
+        kwargs["attention_mask"] = kwargs["attention_mask"].double()
     op.step_mode = "s"
     (first,), state = run((x[0],), initial, **kwargs)
     op.step_mode = "m"

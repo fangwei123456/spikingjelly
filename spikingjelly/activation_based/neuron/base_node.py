@@ -710,7 +710,7 @@ class BaseNode(base.MemoryModule):
             raise TypeError(
                 f"{self._get_name()} requires a scalar or tensor for state 'v'."
             )
-        if isinstance(v, float):
+        if type(v) in (int, float):
             v = torch.full_like(x, v, dtype=state_dtype, requires_grad=False)
         elif isinstance(v, torch.Tensor):
             if v.shape != x.shape:

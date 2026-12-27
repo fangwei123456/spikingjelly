@@ -498,6 +498,14 @@ def test_functional_forward_checks_registered_state_count(mode, states):
     assert node.v == 0.0
 
 
+def test_integer_voltage_materializes_like_float():
+    node = neuron.IFNode()
+    x = torch.full((1, 3), 0.625)
+    torch.testing.assert_close(
+        node.functional_forward((x,), (0,)), node.functional_forward((x,), (0.0,))
+    )
+
+
 def test_nested_missing_voltage_reports_the_invalid_slot():
     inner = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add)
     outer = layer.ElementWiseRecurrentContainer(inner, torch.add)

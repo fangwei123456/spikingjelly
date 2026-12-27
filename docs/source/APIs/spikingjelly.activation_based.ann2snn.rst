@@ -135,6 +135,13 @@ state extraction still reach all children.
 ``((out, None), next_states)``. Use ``functional.reset_net(op)`` to reset
 the entire operator. A local ``op.reset()`` leaves the children unchanged.
 
+TD 累计量只能使用张量或 ``None``。SpikeZIP 计数器使用 Python 整数。
+每个 ST-BIF 神经元的 ``q`` 和 ``acc_q`` 必须同时为张量或同时为 ``None``。
+
+TD accumulators accept tensors or ``None``. SpikeZIP counters are Python
+integers. Each ST-BIF neuron requires ``q`` and ``acc_q`` to be either both
+tensors or both ``None``.
+
 SpikeZIP 注意力的 ``reset()`` 仅清除本地状态。RoBERTa 只清零步数，
 ViT 注意力没有本地状态。独立序列之间用 ``functional.reset_net(op)`` 重置子层。
 

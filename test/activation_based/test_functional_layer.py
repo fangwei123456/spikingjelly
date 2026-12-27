@@ -508,6 +508,30 @@ def test_stateless_child_uses_normal_call_even_with_unrelated_functional_method(
     torch.testing.assert_close(y, net.y)
 
 
+def test_zero_slot_child_still_uses_its_explicit_transition():
+    class ZeroSlot(base.MemoryModule):
+        def single_step_functional_forward(self, inputs, states):
+            return (inputs[0] + 1,), states
+
+    class Body(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.op = ZeroSlot()
+
+        def forward(self, x):
+            return self.op(x)
+
+        def functional_forward(self, inputs, states):
+            return self.op.functional_forward(inputs, states)
+
+    net = layer.ElementWiseRecurrentContainer(Body(), torch.add)
+    net.sub_module.register_forward_hook(lambda m, args, out: 2 * out)
+    x = torch.ones(2)
+    (out,), _ = net.functional_forward((x,), (None,))
+    torch.testing.assert_close(out, x + 1)
+    torch.testing.assert_close(net(x), 2 * (x + 1))
+
+
 def test_recurrent_rejects_sequential_with_custom_stateful_forward():
     body = nn.Sequential(neuron.IFNode())
     body.forward = lambda x: 2 * body[0](x)

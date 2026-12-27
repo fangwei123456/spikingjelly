@@ -37,6 +37,19 @@ def _resolve_dim(dim: int, ndim: int) -> int:
     return resolved
 
 
+def _check_td_states(
+    states: tuple[object, ...], count: int, counters: tuple[int, ...] = ()
+) -> None:
+    if len(states) != count:
+        raise ValueError(f"TD operator expected {count} states, but got {len(states)}.")
+    for index, state in enumerate(states):
+        if index in counters:
+            if type(state) is not int:
+                raise TypeError(f"Expected an integer counter at state {index}.")
+        elif state is not None and not isinstance(state, torch.Tensor):
+            raise TypeError(f"Expected a Tensor or None at state {index}.")
+
+
 class TDModule(base.MemoryModule):
     input_memory_names: ClassVar[tuple[str, ...]] = ("x_cum",)
 
@@ -152,15 +165,6 @@ class TDModule(base.MemoryModule):
     def _same_tensor_meta(a: torch.Tensor, b: torch.Tensor) -> bool:
         return a.shape == b.shape and a.device == b.device and a.dtype == b.dtype
 
-    def _check_state_count(
-        self, inputs: tuple[torch.Tensor, ...], states: tuple[object, ...]
-    ) -> None:
-        if len(states) != len(inputs) + 1:
-            raise ValueError(
-                f"{self._get_name()} expected {len(inputs) + 1} states, "
-                f"but got {len(states)}."
-            )
-
     def _accumulate_inputs(
         self,
         inputs: tuple[torch.Tensor, ...],
@@ -168,7 +172,7 @@ class TDModule(base.MemoryModule):
         *,
         sequence: bool = False,
     ) -> tuple[tuple[torch.Tensor, ...], object]:
-        self._check_state_count(inputs, states)
+        _check_td_states(states, len(inputs) + 1)
         previous_inputs = states[:-1]
         if not all(
             isinstance(previous, torch.Tensor)
@@ -2425,16 +2429,6 @@ def _attention_step(
     return out, updated
 
 
-def _check_attention_states(states: tuple[object, ...], count: int) -> None:
-    if len(states) != count:
-        raise ValueError(f"Attention expected {count} states, but got {len(states)}.")
-    # Low-level child transitions bypass the public slot checks. All attention
-    # slots are non-queues, including SpikeZIP's scalar counters.
-    for index, state in enumerate(states):
-        if state is not None and type(state) is not torch.Tensor:
-            base._check_memory(f"attention[{index}]", state)
-
-
 class TDMultiheadAttention(base.MemoryModule):
     propagate_step_mode = False
 
@@ -2964,7 +2958,7 @@ class TDMultiheadAttention(base.MemoryModule):
         average_attn_weights=True,
         is_causal=False,
     ):
-        _check_attention_states(states, 12)
+        _check_td_states(states, 12)
         query, key, value = inputs
         self._check_forward_options(
             key_padding_mask, need_weights, average_attn_weights

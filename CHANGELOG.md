@@ -30,6 +30,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.ann2snn
 
+- TD accumulators reject scalar placeholders. Pass tensors or `None`, and keep SpikeZIP step counters as integers.
 - SpikeZIP attention `reset()` clears only local slots. Use `functional.reset_net(op)` between independent sequences.
 - SpikeZIP attention accepts explicit state and resumes cumulative products and static inputs across chunks. Reinitialize converted ViT runtime states to include the token counter.
 - Native `TDMultiheadAttention.functional_forward` returns `((out, None), next_states)`. Use `functional.reset_net(op)` to reset all five children.

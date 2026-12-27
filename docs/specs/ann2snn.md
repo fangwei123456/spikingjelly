@@ -40,7 +40,8 @@ use `(x_cum, y_cum)`, products use `(a_cum, b_cum, y_cum)`, and attention uses
 the entire operation. This composite has zero local slots. It passes the
 12 explicit states to five children and returns `((out, None), next_states)`.
 Validate the full state pack before projecting. An invalid slot type must not
-silently restart a child accumulator. Managed calls commit the results together. Individual child modes only apply
+silently restart a child accumulator. Accumulators accept tensors or `None`.
+SpikeZIP counters are Python integers. Each ST-BIF pair initializes together. Managed calls commit the results together. Individual child modes only apply
 to standalone calls. Attach hooks
 and checkpoint wrappers to the whole MHA. Its `attention` leaf accumulates
 projected heads. The four `TDLinear` projections own separate unary states.
