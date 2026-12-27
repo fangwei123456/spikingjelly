@@ -2413,6 +2413,28 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
         return f"is_causal={self.is_causal}, scale={self.scale}"
 
 
+def _attention_step(
+    module: base.MemoryModule, x: torch.Tensor, states: tuple[object, ...], mode: str
+) -> tuple[torch.Tensor, tuple[object, ...]]:
+    inputs = (x,)
+    prepared = module.materialize_states(inputs, states, mode)
+    if mode == "s":
+        (out,), updated = module.single_step_functional_forward(inputs, prepared)
+    else:
+        (out,), updated = module.multi_step_functional_forward(inputs, prepared)
+    return out, updated
+
+
+def _check_attention_states(states: tuple[object, ...], count: int) -> None:
+    if len(states) != count:
+        raise ValueError(f"Attention expected {count} states, but got {len(states)}.")
+    # Low-level child transitions bypass the public slot checks. All attention
+    # slots are non-queues, including SpikeZIP's scalar counters.
+    for index, state in enumerate(states):
+        if state is not None and type(state) is not torch.Tensor:
+            base._check_memory(f"attention[{index}]", state)
+
+
 class TDMultiheadAttention(base.MemoryModule):
     propagate_step_mode = False
 
@@ -2857,6 +2879,7 @@ class TDMultiheadAttention(base.MemoryModule):
         :return: ``((out, None), next_states)``，包含 12 个末态。
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
         :raises ValueError: 状态数量、输入形状或选项不合法。
+        :raises TypeError: 累计状态类型无效。
 
         ----
 
@@ -2875,8 +2898,9 @@ class TDMultiheadAttention(base.MemoryModule):
         :return: ``((out, None), next_states)`` with all 12 final slots.
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
         :raises ValueError: Invalid state count, shapes or options.
+        :raises TypeError: If an accumulator has an invalid type.
         """
-        return self._attention(inputs, states, False, **kwargs)
+        return self._attention(inputs, states, "s", **kwargs)
 
     def multi_step_functional_forward(
         self,
@@ -2904,6 +2928,7 @@ class TDMultiheadAttention(base.MemoryModule):
         :return: ``((out, None), next_states)``，包含 12 个末态。
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
         :raises ValueError: 状态数量、输入形状或选项不合法。
+        :raises TypeError: 累计状态类型无效。
 
         ----
 
@@ -2922,14 +2947,15 @@ class TDMultiheadAttention(base.MemoryModule):
         :return: ``((out, None), next_states)`` with all 12 final slots.
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
         :raises ValueError: Invalid state count, shapes or options.
+        :raises TypeError: If an accumulator has an invalid type.
         """
-        return self._attention(inputs, states, True, **kwargs)
+        return self._attention(inputs, states, "m", **kwargs)
 
     def _attention(
         self,
         inputs,
         states,
-        sequence,
+        mode,
         *,
         key_padding_mask=None,
         need_weights=False,
@@ -2937,30 +2963,20 @@ class TDMultiheadAttention(base.MemoryModule):
         average_attn_weights=True,
         is_causal=False,
     ):
-        if len(states) != 12:
-            raise ValueError(
-                f"TDMultiheadAttention expected 12 states, but got {len(states)}."
-            )
+        _check_attention_states(states, 12)
         query, key, value = inputs
         self._check_forward_options(
             key_padding_mask, need_weights, average_attn_weights
         )
-        self._check_inputs(query, key, value, sequence)
-
-        # Both TD kernels consume unmaterialized accumulators, including None.
-        project = (
-            TDLinear.multi_step_functional_forward
-            if sequence
-            else TDLinear.single_step_functional_forward
-        )
+        self._check_inputs(query, key, value, mode == "m")
         attend = (
             self.attention.multi_step_functional_forward
-            if sequence
+            if mode == "m"
             else self.attention.single_step_functional_forward
         )
-        (q,), qs = project(self.q_proj, (query,), states[4:6])
-        (k,), ks = project(self.k_proj, (key,), states[6:8])
-        (v,), vs = project(self.v_proj, (value,), states[8:10])
+        q, qs = _attention_step(self.q_proj, query, states[4:6], mode)
+        k, ks = _attention_step(self.k_proj, key, states[6:8], mode)
+        v, vs = _attention_step(self.v_proj, value, states[8:10], mode)
         mask = (
             None
             if is_causal
@@ -2972,8 +2988,8 @@ class TDMultiheadAttention(base.MemoryModule):
             attn_mask=mask,
             is_causal=is_causal,
         )
-        (out,), out_states = project(
-            self.out_proj, (self._merge_heads(attn),), states[10:]
+        out, out_states = _attention_step(
+            self.out_proj, self._merge_heads(attn), states[10:], mode
         )
         return (out, None), (*core, *qs, *ks, *vs, *out_states)
 

@@ -393,6 +393,30 @@ class STDPLearner(base.MemoryModule):
             pre.shape[2] != weight.shape[1] or post.shape[2] != weight.shape[0]
         ):
             raise ValueError("Spike shapes do not match weight or batch dimensions.")
+        if pre.shape[0] == 0:
+            # No single-step rule will run its usual trace and layout checks.
+            if pre.device != weight.device or post.device != weight.device:
+                raise ValueError("Spikes and weight must be on the same device.")
+            pre_shape = pre.shape[1:]
+            if isinstance(self.synapse, (nn.Conv1d, nn.Conv2d)):
+                padded = _padded_conv_input(self.synapse, pre.flatten(0, 1))
+                pre_shape = (pre.shape[1], *padded.shape[1:])
+                spatial = tuple(
+                    (size - kernel) // stride + 1
+                    for size, kernel, stride in zip(
+                        pre_shape[2:], self.synapse.kernel_size, self.synapse.stride
+                    )
+                )
+                if post.shape[3:] != spatial:
+                    raise ValueError("Output spatial shape does not match the synapse.")
+            for trace, shape in zip(states, (pre_shape, post.shape[1:]), strict=True):
+                if isinstance(trace, torch.Tensor):
+                    if trace.device != weight.device:
+                        raise ValueError(
+                            "Traces and weight must be on the same device."
+                        )
+                    if trace.shape != shape:
+                        raise ValueError("Invalid trace shape for spike sequence.")
         total = torch.zeros_like(weight)
         for x, y in zip(pre, post):
             (delta,), states = self.single_step_functional_forward((x, y), states)

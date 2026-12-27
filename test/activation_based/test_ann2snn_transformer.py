@@ -1197,6 +1197,11 @@ def test_spikezip_attention_explicit_replay(family):
     assert tuple(base.extract_memories(op)) == initial
     expected = op(x, **kwargs)
     saved = tuple(base.extract_memories(op))
+    for i in [1, 20] if family == "roberta" else [0, 18]:
+        malformed = list(saved)
+        malformed[i] = [saved[i]]
+        with pytest.raises(TypeError):
+            run((x,), tuple(malformed), **kwargs)
     for _ in range(2):
         outputs, updated = run((x,), initial, **kwargs)
         torch.testing.assert_close(
@@ -1389,6 +1394,11 @@ def test_spikezip_vit_replays_tokens_and_resumes_across_chunks():
     x = _first_real_then_zero_sequence(torch.randn(2, 3, 4, 4) * 0.2, 16)
     run = base.to_functional_forward(net)
     initial = tuple(base.extract_memories(net))
+    tokens = net._spikezip_tokens
+    with pytest.raises(ValueError, match="non-empty"):
+        tokens.multi_step_functional_forward(
+            (x.new_empty(0, 2, 4, 8), net.cls_token, net.pos_embed), (0,)
+        )
     out, state = run((x[0],), initial)
     replay, replay_state = run((x[0],), initial)
     torch.testing.assert_close((replay, replay_state), (out, state))
@@ -1421,6 +1431,26 @@ def test_spikezip_attention_resumes_product_history(family):
     (tail,), chunked = run((x[3:],), state, **kwargs)
     torch.testing.assert_close(torch.cat((head, tail)), expected)
     torch.testing.assert_close(chunked, final)
+
+    # Keep the quantization boundary stable when changing reduction order.
+    op.double()
+    x = x.double()
+    op.step_mode = "s"
+    (first,), state = run((x[0],), initial, **kwargs)
+    op.step_mode = "m"
+    if family == "roberta":
+        (middle,), state = run(
+            (x[1:-1],), state, attention_mask=torch.ones_like(kwargs["attention_mask"])
+        )
+    else:
+        (middle,), state = run((x[1:-1],), state)
+    op.step_mode = "s"
+    (last,), state = run((x[-1],), state, **kwargs)
+    op.step_mode = "m"
+    (whole,), end = run((x,), initial, **kwargs)
+    torch.testing.assert_close(torch.cat((first[None], middle, last[None])), whole)
+    torch.testing.assert_close(state, end)
+    assert tuple(base.extract_memories(op)) == initial
 
 
 @torch.inference_mode()

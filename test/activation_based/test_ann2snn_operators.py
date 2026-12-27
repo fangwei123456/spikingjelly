@@ -291,6 +291,21 @@ def test_td_mha_rejects_old_state_before_updating_projections(step_mode):
     assert all(value is None for value in base.memories(op))
 
 
+@pytest.mark.parametrize(
+    "index, invalid", [(0, "bad"), (4, [torch.zeros(1)]), (10, base.TensorQueue())]
+)
+def test_td_mha_rejects_malformed_child_state(index, invalid):
+    op = TDMultiheadAttention(8, 2)
+    x = torch.randn(2, 2, 3, 8)
+    op(x, x, x)
+    live = list(base.memories(op))
+    states = live.copy()
+    states[index] = invalid
+    with pytest.raises(TypeError):
+        op.functional_forward((x, x, x), tuple(states))
+    assert all(a is b for a, b in zip(live, base.memories(op)))
+
+
 def test_td_multistep_compact_state_preserves_chunked_gradients():
     full = TDLinear(3, 5)
     chunked = TDLinear(3, 5)

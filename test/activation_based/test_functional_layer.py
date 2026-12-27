@@ -722,6 +722,40 @@ def test_dropconnect_explicit_state_includes_single_step_activation(training):
     assert tuple(base.extract_memories(module)) == initial
 
 
+def test_dropconnect_native_eval_activates_before_averaging(monkeypatch):
+    module = layer.DropConnectLinear(
+        1, 1, p=0.5, samples_num=2, activation=nn.ReLU()
+    ).eval()
+    samples = torch.tensor([[[-1.0]], [[3.0]]])
+    monkeypatch.setattr(torch, "normal", lambda mean, std: samples)
+    x = torch.ones(1, 1)
+    (out,), _ = module.functional_forward((x,), (None, None))
+    torch.testing.assert_close(out, samples.relu().mean(0))
+    torch.testing.assert_close(module(x), out)
+
+
+def test_dropconnect_native_chunks_reuse_mask_and_activation_state():
+    module = layer.DropConnectLinear(
+        5, 4, p=0.5, invariant=True, activation=neuron.IFNode(), step_mode="m"
+    )
+    x = torch.rand(4, 2, 5)
+    initial = tuple(base.extract_memories(module))
+    rng = torch.get_rng_state()
+    (head,), first = module.functional_forward((x[:2],), initial)
+    after_first = torch.get_rng_state()
+    (tail,), final = module.functional_forward((x[2:],), first)
+    assert final[0] is first[0] and final[1] is first[1]
+    assert torch.equal(torch.get_rng_state(), after_first)
+    with pytest.raises(ValueError, match="non-empty"):
+        module.functional_forward((x[:0],), initial)
+    with pytest.raises(ValueError, match="non-empty"):
+        module(x[:0])
+    assert tuple(base.extract_memories(module)) == initial
+    torch.set_rng_state(rng)
+    torch.testing.assert_close(module(x), torch.cat((head, tail)))
+    torch.testing.assert_close(tuple(base.extract_memories(module)), final)
+
+
 def test_dropconnect_public_drop_uses_fresh_masks_without_caching(monkeypatch):
     monkeypatch.setattr(torch, "rand_like", torch.ones_like)
     module = layer.DropConnectLinear(3, 2, p=0.5, invariant=True, activation=None)

@@ -490,6 +490,8 @@ class DropConnectLinear(base.MemoryModule):
         return out if self.training else out.mean(dim=0)
 
     def multi_step_forward(self, x_seq: Tensor) -> Tensor:
+        if x_seq.ndim == 0 or x_seq.shape[0] == 0:
+            raise ValueError("DropConnectLinear requires a non-empty time dimension.")
         return functional.multi_step_forward(x_seq, self.single_step_forward)
 
     def single_step_functional_forward(
@@ -569,7 +571,7 @@ class DropConnectLinear(base.MemoryModule):
 
         传入掩码和激活层状态。评估时先激活再沿采样维求均值。
 
-        :param inputs: ``(x_seq,)``，形状为 ``[T, B, in_features]``。
+        :param inputs: ``(x_seq,)``，形状为 ``[T, B, in_features]``，T 必须为正。
         :type inputs: tuple[torch.Tensor, ...]
         :param states: 权重掩码、可选偏置掩码及激活层状态。初始掩码为 ``None``。
         :type states: tuple[object, ...]
@@ -587,7 +589,7 @@ class DropConnectLinear(base.MemoryModule):
 
         Pass the masks and activation state. Evaluation averages activated samples.
 
-        :param inputs: ``(x_seq,)`` of shape ``[T, B, in_features]``.
+        :param inputs: ``(x_seq,)`` of shape ``[T, B, in_features]`` with positive T.
         :type inputs: tuple[torch.Tensor, ...]
         :param states: Weight mask, optional bias mask, then activation states. Masks start at ``None``.
         :type states: tuple[object, ...]
@@ -598,6 +600,8 @@ class DropConnectLinear(base.MemoryModule):
         :raises ValueError: Invalid state count, training input, masks or evaluation probability.
         """
         (xs,) = inputs
+        if xs.ndim == 0 or xs.shape[0] == 0:
+            raise ValueError("DropConnectLinear requires a non-empty time dimension.")
         outputs = []
         for x in xs:
             (out,), states = self.single_step_functional_forward((x,), states)

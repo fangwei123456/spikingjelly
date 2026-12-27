@@ -1064,6 +1064,35 @@ def test_cuda_conv_and_eligibility_trace_match_cpu():
             learner.close()
 
 
+def test_empty_stdp_sequence_checks_explicit_trace_and_weight_device():
+    learner = learning.STDPLearner("m", nn.Linear(2, 3), nn.Identity(), 2.0, 2.0)
+    try:
+        inputs = (torch.empty(0, 4, 2), torch.empty(0, 4, 3))
+        with pytest.raises(ValueError, match="device"):
+            learner.functional_forward(inputs, (torch.empty(4, 2, device="meta"), None))
+        with pytest.raises(ValueError, match="trace shape"):
+            learner.functional_forward(inputs, (torch.zeros(1, 2), None))
+    finally:
+        learner.close()
+
+
+def test_empty_conv_stdp_validates_output_and_padded_trace_shapes():
+    layer = nn.Conv2d(2, 3, 3, padding=1)
+    learner = learning.STDPLearner("m", layer, nn.Identity(), 2.0, 2.0)
+    pre = torch.empty(0, 1, 2, 5, 5)
+    post = torch.empty(0, 1, 3, 5, 5)
+    states = (torch.zeros(1, 2, 7, 7), torch.zeros(1, 3, 5, 5))
+    try:
+        with pytest.raises(ValueError, match="spatial shape"):
+            learner.functional_forward((pre, post[..., :-1]), states)
+        (dw,), actual = learner.functional_forward((pre, post), states)
+        torch.testing.assert_close(
+            (dw, actual), (torch.zeros_like(layer.weight), states)
+        )
+    finally:
+        learner.close()
+
+
 def test_empty_stdp_sequence_still_validates_layout():
     fc, sn = nn.Linear(2, 3), nn.Identity()
     learner = learning.STDPLearner("m", fc, sn, 2.0, 2.0)

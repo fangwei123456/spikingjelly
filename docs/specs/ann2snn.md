@@ -39,7 +39,8 @@ use `(x_cum, y_cum)`, products use `(a_cum, b_cum, y_cum)`, and attention uses
 `(q_cum, k_cum, v_cum, y_cum)`. `TDMultiheadAttention` owns the step mode for
 the entire operation. This composite has zero local slots. It passes the
 12 explicit states to five children and returns `((out, None), next_states)`.
-Managed calls commit the results together. Individual child modes only apply
+Validate the full state pack before projecting. An invalid slot type must not
+silently restart a child accumulator. Managed calls commit the results together. Individual child modes only apply
 to standalone calls. Attach hooks
 and checkpoint wrappers to the whole MHA. Its `attention` leaf accumulates
 projected heads. The four `TDLinear` projections own separate unary states.

@@ -74,10 +74,6 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 ### Fixes
 
-#### spikingjelly.activation_based.ann2snn
-
-- SpikeZIP now carries attention products and first-step inputs across chunks. Reinitialize converted ViT states to include the registered token step.
-
 #### spikingjelly.activation_based.quantize
 
 - `clamp_by_linear` returns zeros instead of `nan` for constant inputs whose magnitude or precision rounded the default `eps` away, and no longer overflows on small integer types.

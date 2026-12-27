@@ -14,6 +14,8 @@ from spikingjelly.activation_based.ann2snn.operators import (
     TDLayerNorm,
     TDLinear,
     TDSoftmax,
+    _attention_step,
+    _check_attention_states,
 )
 from spikingjelly.activation_based.ann2snn.recipes.base import ModuleConversionRecipe
 from spikingjelly.activation_based.neuron import STBIFNode
@@ -108,11 +110,11 @@ class SpikeZIPLinear(TDLinear):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        x_cum, y_cum, realize_time = states
         outputs, td_states = super().single_step_functional_forward(
-            inputs, states[:2], **kwargs
+            inputs, (x_cum, y_cum), **kwargs
         )
         y = outputs[0]
-        realize_time = states[2]
         released_bias = self.spikezip_bias is not None and realize_time > 0
         if released_bias:
             y = (
@@ -129,12 +131,13 @@ class SpikeZIPLinear(TDLinear):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        x_cum, y_cum, realize_time = states
         (y_seq,), td_states = super().multi_step_functional_forward(
-            inputs, states[:2], **kwargs
+            inputs, (x_cum, y_cum), **kwargs
         )
         x_seq = inputs[0]
         bias_steps = (
-            min(x_seq.shape[0], states[2]) if self.spikezip_bias is not None else 0
+            min(x_seq.shape[0], realize_time) if self.spikezip_bias is not None else 0
         )
         if bias_steps > 0:
             bias = self.spikezip_bias.to(device=x_seq.device, dtype=x_seq.dtype)
@@ -142,7 +145,7 @@ class SpikeZIPLinear(TDLinear):
             y_seq[:bias_steps] = (
                 y_seq[:bias_steps] + bias.view(view_shape) / self.bias_steps
             )
-        return (y_seq,), (*td_states, states[2] - bias_steps)
+        return (y_seq,), (*td_states, realize_time - bias_steps)
 
 
 class SpikeZIPConv2d(TDConv2d):
@@ -185,11 +188,11 @@ class SpikeZIPConv2d(TDConv2d):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        x_cum, y_cum, realize_time = states
         outputs, td_states = super().single_step_functional_forward(
-            inputs, states[:2], **kwargs
+            inputs, (x_cum, y_cum), **kwargs
         )
         y = outputs[0]
-        realize_time = states[2]
         released_bias = self.spikezip_bias is not None and realize_time > 0
         if released_bias:
             bias = self.spikezip_bias.to(device=y.device, dtype=y.dtype)
@@ -203,19 +206,20 @@ class SpikeZIPConv2d(TDConv2d):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        x_cum, y_cum, realize_time = states
         (y_seq,), td_states = super().multi_step_functional_forward(
-            inputs, states[:2], **kwargs
+            inputs, (x_cum, y_cum), **kwargs
         )
         x_seq = inputs[0]
         bias_steps = (
-            min(x_seq.shape[0], states[2]) if self.spikezip_bias is not None else 0
+            min(x_seq.shape[0], realize_time) if self.spikezip_bias is not None else 0
         )
         if bias_steps > 0:
             bias = self.spikezip_bias.to(device=x_seq.device, dtype=x_seq.dtype)
             y_seq[:bias_steps] = (
                 y_seq[:bias_steps] + bias.view(1, 1, -1, 1, 1) / self.bias_steps
             )
-        return (y_seq,), (*td_states, states[2] - bias_steps)
+        return (y_seq,), (*td_states, realize_time - bias_steps)
 
 
 class SpikeZIPEmbedding(base.MemoryModule):
@@ -277,18 +281,8 @@ class SpikeZIPSoftmax(TDSoftmax):
         super().__init__(dim=dim, step_mode="s")
 
 
-def _step(module, x, states, mode):
-    inputs = (x,)
-    prepared = module.materialize_states(inputs, states, mode)
-    if mode == "s":
-        (out,), updated = module.single_step_functional_forward(inputs, prepared)
-    else:
-        (out,), updated = module.multi_step_functional_forward(inputs, prepared)
-    return out, updated
-
-
 def _quantize(node, x, states, mode):
-    out, updated = _step(node, x, states, mode)
+    out, updated = _attention_step(node, x, states, mode)
     # A sequence differences against the incoming sum. A single step uses
     # the sum after the current spike in the product rule.
     acc = states[1] if mode == "m" else updated[1]
@@ -336,10 +330,7 @@ class _SpikeZIPAttention(base.MemoryModule):
         return self._attention(inputs[0], states, "m", **kwargs)
 
     def _check_inputs(self, x, states, mode, count):
-        if len(states) != count:
-            raise ValueError(
-                f"{self._get_name()} expected {count} states, got {len(states)}."
-            )
+        _check_attention_states(states, count)
         if x.ndim != (4 if mode == "m" else 3):
             raise ValueError(
                 f"SpikeZIP attention received input shape {tuple(x.shape)} in mode {mode!r}. "
@@ -497,9 +488,9 @@ class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
         )
         sequence = mode == "m"
         matmul = _matmul_sequence_delta if sequence else _matmul_delta
-        query, qs = _step(self.query, hidden_states, states[1:4], mode)
-        key, ks = _step(self.key, hidden_states, states[4:7], mode)
-        value, vs = _step(self.value, hidden_states, states[7:10], mode)
+        query, qs = _attention_step(self.query, hidden_states, states[1:4], mode)
+        key, ks = _attention_step(self.key, hidden_states, states[4:7], mode)
+        value, vs = _attention_step(self.value, hidden_states, states[7:10], mode)
         q, q_sum, qi = _quantize(self.query_if, query, states[10:12], mode)
         k, k_sum, ki = _quantize(self.key_if, key, states[12:14], mode)
         v, v_sum, vi = _quantize(self.value_if, value, states[14:16], mode)
@@ -516,7 +507,7 @@ class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
                 scores[0] = scores[0] + attention_mask
             else:
                 scores = scores + attention_mask
-        probs, softmax = _step(self.softmax, scores, states[20:22], mode)
+        probs, softmax = _attention_step(self.softmax, scores, states[20:22], mode)
         probs, attn_sum, ai = _quantize(
             self.attn_if, self.dropout(probs), states[16:18], mode
         )
@@ -526,7 +517,9 @@ class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
             attn_sum,
             self.transpose_for_scores(v_sum) if v_sum is not None else None,
         )
-        context, after = _step(self.after_attn_if, context, states[18:20], mode)
+        context, after = _attention_step(
+            self.after_attn_if, context, states[18:20], mode
+        )
         context = context.transpose(-3, -2).contiguous()
         context = context.view(*context.size()[:-2], self.all_head_size)
         outputs = (
@@ -642,7 +635,7 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
     def _attention(self, x, states, mode):
         self._check_inputs(x, states, mode, 20 if self.is_softmax else 18)
         matmul = _matmul_sequence_delta if mode == "m" else _matmul_delta
-        qkv, qs = _step(self.qkv, x, states[:3], mode)
+        qkv, qs = _attention_step(self.qkv, x, states[:3], mode)
         qkv = qkv.reshape(*x.shape[:-1], 3, self.num_heads, self.head_dim)
         q, k, v = qkv.movedim(-3, 0).transpose(-3, -2).unbind(0)
         q, q_sum, qi = _quantize(self.q_if, q, states[6:8], mode)
@@ -653,7 +646,9 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
         attention = matmul(q * self.scale, k, q_sum, k_sum, transpose_b=True)
         softmax = ()
         if self.is_softmax:
-            attention, softmax = _step(self.softmax, attention, states[18:], mode)
+            attention, softmax = _attention_step(
+                self.softmax, attention, states[18:], mode
+            )
         attention, attn_sum, ai = _quantize(
             self.attn_if, attention, states[12:14], mode
         )
@@ -662,10 +657,14 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
             if attn_sum is not None:
                 attn_sum = attn_sum / x.shape[-2]
         context = matmul(self.attn_drop(attention), v, attn_sum, v_sum)
-        context, after = _step(self.after_attn_if, context, states[14:16], mode)
+        context, after = _attention_step(
+            self.after_attn_if, context, states[14:16], mode
+        )
         context = context.transpose(-3, -2).reshape(x.shape)
-        projection, ps = _step(self.proj, context, states[3:6], mode)
-        out, pi = _step(self.proj_if, self.proj_drop(projection), states[16:18], mode)
+        projection, ps = _attention_step(self.proj, context, states[3:6], mode)
+        out, pi = _attention_step(
+            self.proj_if, self.proj_drop(projection), states[16:18], mode
+        )
         return (out,), (*qs, *ps, *qi, *ki, *vi, *ai, *after, *pi, *softmax)
 
 
@@ -758,6 +757,8 @@ class _ViTTokens(base.MemoryModule):
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         hidden, token, pos = inputs
         (t,) = states
+        if hidden.shape[0] == 0:
+            raise ValueError("ViT tokens require a non-empty time dimension.")
         cls_input = token.new_zeros(
             (hidden.shape[0], hidden.shape[1], *token.shape[1:])
         )
