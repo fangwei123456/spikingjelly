@@ -118,6 +118,15 @@ Use ``functional.set_step_mode(op, mode)`` followed by ``op(...)`` for TD layers
 and composite attention. Use ``ann_forward`` to compare a TD module with its
 source PyTorch module at a single non-temporal input.
 
+``TDMultiheadAttention`` 只按整层的 ``step_mode`` 执行。模式切换停在该层，
+内部投影和注意力的模块钩子不会触发。请对整层使用监控和梯度检查点。
+重置、分离和提取状态仍会访问所有子层。
+
+``TDMultiheadAttention`` selects the step mode for the whole operation. Mode
+changes stop at the MHA. Internal steps bypass child module hooks, so apply
+monitors and gradient checkpointing to the whole MHA. Reset, detach and
+state extraction still reach all children.
+
 多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
 本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
 ``(q_cum, k_cum, v_cum, y_cum)``。多头注意力由多个叶子组成，

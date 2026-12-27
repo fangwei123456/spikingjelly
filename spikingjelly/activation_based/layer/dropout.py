@@ -194,6 +194,8 @@ class _DropConnectMasks(base.MemoryModule):
 
 
 class DropConnectLinear(nn.Module, base.StepModule):
+    _manages_child_step_mode = True
+
     def __init__(
         self,
         in_features: int,
@@ -312,7 +314,7 @@ class DropConnectLinear(nn.Module, base.StepModule):
         self.samples_num = samples_num
         self.invariant = invariant
         if isinstance(activation, nn.Module):
-            _check_step_mode(activation.modules())
+            _check_step_mode(activation)
         self.activation = activation
 
     def reset_parameters(self) -> None:

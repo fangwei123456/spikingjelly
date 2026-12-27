@@ -115,11 +115,14 @@ optimization through model builders.
   FlexSN tracing isolates compiler probes from the caller's saved-tensor hooks,
   and its one-time CUDA implementation selection runs eagerly while `torch.compile`
   traces (Torch 2.11 and later) or outside the compiled graph (earlier versions).
-- **Step-mode leaves.** Built-in `StepModule` implementations are atomic leaves whose
-  children are normally not `StepModule`s. Networks, blocks and attention stay plain
-  `nn.Module`s. Explicit scheduling containers and modules that own independent
-  temporal state may be exceptions, and must document why. The rule does not restrict
-  user modules. Evaluation Conv–BatchNorm fusion traces through built-in
+- **Step modes and nesting.** A `StepModule` selects how it processes an input.
+  Ordinary compositions use `nn.Module`. Nesting is valid when a module owns
+  the schedule for its children. Mode assignment and single-step validation
+  walk through ordinary blocks and stop at these schedulers, including
+  `TDMultiheadAttention`. User modules keep recursive mode configuration by
+  default. Reset, detach and memory traversal still visit all state owners.
+  Use separate instances when two paths require different modes.
+  Evaluation Conv–BatchNorm fusion traces through built-in
   `StepModeContainer` children in single-step mode, where they act as ordinary
   sequences. Multi-step containers and atomic step layers remain leaves.
 

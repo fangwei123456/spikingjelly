@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Iterator
+
 import torch.nn as nn
 
 from ...logger import logger
@@ -171,6 +173,15 @@ def reset_net(net: nn.Module) -> None:
     reset_collected_modules(collect_reset_modules(net))
 
 
+def _step_mode_modules(net: nn.Module) -> Iterator[nn.Module]:
+    modules = [net]
+    while modules:
+        m = modules.pop()
+        yield m
+        if not getattr(type(m), "_manages_child_step_mode", False):
+            modules.extend(reversed(tuple(m.children())))
+
+
 def set_step_mode(net: nn.Module, step_mode: str):
     r"""
     **API Language** - :ref:`中文 <set_step_mode-cn>` | :ref:`English <set_step_mode-en>`
@@ -191,6 +202,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
         :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
         :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
+        :class:`~spikingjelly.activation_based.ann2snn.operators.TDMultiheadAttention`,
         :class:`DropConnectLinear <spikingjelly.activation_based.layer.dropout.DropConnectLinear>`,
         :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
         :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
@@ -232,6 +244,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
         :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
         :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
         :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
+        :class:`~spikingjelly.activation_based.ann2snn.operators.TDMultiheadAttention`,
         :class:`DropConnectLinear <spikingjelly.activation_based.layer.dropout.DropConnectLinear>`,
         :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
         :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
@@ -257,32 +270,7 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     :raises ValueError: Propagated if a module rejects the provided ``step_mode`` in its setter
     """
-    from ..layer import (
-        DropConnectLinear,
-        LinearRecurrentContainer,
-        MultiStepContainer,
-        RecurrentContainer,
-        SeqToANNContainer,
-        StepModeContainer,
-        TLastMultiStepContainer,
-        TLastSeqToANNContainer,
-    )
-
-    keep_step_mode_instance = (
-        StepModeContainer,
-        MultiStepContainer,
-        SeqToANNContainer,
-        TLastMultiStepContainer,
-        TLastSeqToANNContainer,
-        RecurrentContainer,
-        LinearRecurrentContainer,
-        DropConnectLinear,
-    )
-    # step_mode of sub-modules in keep_step_mode_instance will not be changed
-
-    modules = [net]
-    while modules:
-        m = modules.pop()
+    for m in _step_mode_modules(net):
         if hasattr(m, "step_mode"):
             if not isinstance(m, base.StepModule):
                 logger.warning(
@@ -296,8 +284,6 @@ def set_step_mode(net: nn.Module, step_mode: str):
                     step_mode,
                 )
             m.step_mode = step_mode
-        if not isinstance(m, keep_step_mode_instance):
-            modules.extend(reversed(tuple(m.children())))
 
 
 def detach_net(net: nn.Module):

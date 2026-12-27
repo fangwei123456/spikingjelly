@@ -2,7 +2,14 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from spikingjelly.activation_based import base, functional, neuron, surrogate
+from spikingjelly.activation_based import (
+    base,
+    functional,
+    layer,
+    memopt,
+    neuron,
+    surrogate,
+)
 from spikingjelly.activation_based.ann2snn.operators import (
     TDGELU,
     SNNElementWiseProduct,
@@ -1428,14 +1435,14 @@ class TestTDMultiheadAttention:
 
         assert torch.allclose(y_seq[0], y, atol=1e-5, rtol=1e-5)
 
-    def test_chunked_explicit_attention_preserves_projection_hooks_and_gradients(self):
+    def test_chunked_explicit_attention_preserves_mha_hook_and_gradients(self):
         torch.manual_seed(42)
         op = TDMultiheadAttention(8, 2)
         x = torch.randn(5, 2, 3, 8, requires_grad=True)
         mask = torch.tensor([[False, False, True]]).expand(3, 3)
         run = base.to_functional_forward(op)
         initial = tuple(base.extract_memories(op))
-        op.q_proj.register_forward_hook(lambda m, args, out: out * 2)
+        handle = op.register_forward_hook(lambda m, args, out: (out[0] * 2, out[1]))
         parts = []
         state = initial
         for chunk in (x[:2], x[2:]):
@@ -1444,7 +1451,9 @@ class TestTDMultiheadAttention:
             parts.append(y)
         assert tuple(base.extract_memories(op)) == initial
         actual = torch.cat(parts)
+        handle.remove()
         expected, _ = op(x, x, x, attn_mask=mask)
+        expected = expected * 2
         torch.testing.assert_close(actual, expected)
         torch.testing.assert_close(state, tuple(base.extract_memories(op)))
         parameters = (x, *op.parameters())
@@ -1455,25 +1464,65 @@ class TestTDMultiheadAttention:
             atol=1e-5,
         )
 
-    def test_parent_step_mode_propagates_to_projection_modules(self):
-        x = torch.randn(2, 4, 8)
-        op = TDMultiheadAttention(embed_dim=8, num_heads=2)
+    def test_mha_owns_step_mode_across_mode_changes(self):
+        torch.manual_seed(7)
+        op = TDMultiheadAttention(8, 2)
+        x = torch.randn(4, 2, 3, 8)
+        expected = _mha_cumulative_reference(op, x, x, x)
+        op.q_proj.step_mode = "s"
+        op.attention.step_mode = "s"
+        assert op.step_mode == "m"
+        head, _ = op(x[:2], x[:2], x[:2])
+        assert op.q_proj.x_cum.shape == x[0].shape
 
-        op.step_mode = "s"
-        assert op.q_proj.step_mode == "s"
-        assert op.k_proj.step_mode == "s"
-        assert op.v_proj.step_mode == "s"
-        assert op.out_proj.step_mode == "s"
-        y, _ = op(x, x, x)
-        expected = _ann_mha_reference(op, x, x, x)
-
-        assert torch.allclose(y, expected, atol=1e-5, rtol=1e-5)
-
-        functional.set_step_mode(op, "m")
-        assert op.q_proj.step_mode == "m"
+        functional.set_step_mode(op, "s")
         assert op.k_proj.step_mode == "m"
-        assert op.v_proj.step_mode == "m"
-        assert op.out_proj.step_mode == "m"
+        third, _ = op(x[2], x[2], x[2])
+        op.step_mode = "m"
+        last, _ = op(x[3:], x[3:], x[3:])
+        actual = torch.cat((head, third.unsqueeze(0), last))
+        torch.testing.assert_close(actual.cumsum(0), expected, rtol=1e-5, atol=1e-5)
+        functional.reset_net(op)
+        assert base.extract_memories(op) == [None] * 12
+
+    def test_recurrent_container_only_schedules_the_whole_mha(self):
+        class SelfAttention(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.mha = TDMultiheadAttention(8, 2)
+
+            def forward(self, x):
+                return self.mha(x, x, x)[0]
+
+        body = SelfAttention()
+        functional.set_step_mode(body, "s")
+        net = layer.RecurrentContainer(body)
+        functional.set_step_mode(net, "m")
+        x = torch.randn(3, 2, 4, 8)
+        expected = net(x)
+        assert body.mha.step_mode == "s"
+        assert body.mha.q_proj.x_cum.shape == x[0].shape
+        functional.reset_net(net)
+        functional.set_step_mode(net, "s")
+        torch.testing.assert_close(torch.stack([net(t) for t in x]), expected)
+
+    def test_checkpoint_whole_mha_preserves_hook_and_gradients(self):
+        op = TDMultiheadAttention(8, 2)
+        x = torch.randn(4, 2, 3, 8, requires_grad=True)
+        reference, _ = op(x, x, x)
+        functional.reset_net(op)
+        op.register_forward_hook(lambda m, args, out: (out[0] * 2, out[1]))
+        wrapped = memopt.checkpoint_module(op)
+        actual, weights = wrapped(x, x, x)
+        assert weights is None
+        torch.testing.assert_close(actual, reference * 2)
+        committed = base.extract_memories(op)
+        inputs = (x, *op.parameters())
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.sum(), inputs),
+            torch.autograd.grad((reference * 2).sum(), inputs),
+        )
+        assert all(a is b for a, b in zip(committed, base.memories(op)))
 
     def test_cross_attention_matches_ann_mha(self):
         query_seq = torch.randn(4, 2, 3, 8)

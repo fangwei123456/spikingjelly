@@ -1,10 +1,11 @@
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 
 import torch
 import torch.nn as nn
 from torch import Tensor
 
 from .. import base, functional
+from ..functional.net_config import _step_mode_modules
 
 
 __all__ = [
@@ -19,15 +20,18 @@ __all__ = [
 ]
 
 
-def _check_step_mode(block: Iterable[nn.Module]) -> None:
-    for m in block:
-        if getattr(m, "step_mode", "s") != "s":
-            raise ValueError(
-                f"{type(m).__name__}.step_mode must be 's' inside this container."
-            )
+def _check_step_mode(*children: nn.Module) -> None:
+    for child in children:
+        for m in _step_mode_modules(child):
+            if getattr(m, "step_mode", "s") != "s":
+                raise ValueError(
+                    f"{type(m).__name__}.step_mode must be 's' inside this container."
+                )
 
 
 class MultiStepContainer(nn.Sequential, base.MultiStepModule):
+    _manages_child_step_mode = True
+
     def __init__(self, *args):
         r"""
         **API Language** - :ref:`中文 <MultiStepContainer.__init__-cn>` | :ref:`English <MultiStepContainer.__init__-en>`
@@ -51,7 +55,7 @@ class MultiStepContainer(nn.Sequential, base.MultiStepModule):
         Its constructor signature is the same as `torch.nn.Sequential`.
         """
         super().__init__(*args)
-        _check_step_mode(self)
+        _check_step_mode(*self)
 
     def forward(self, x_seq: Tensor):
         """
@@ -65,6 +69,8 @@ class MultiStepContainer(nn.Sequential, base.MultiStepModule):
 
 
 class SeqToANNContainer(nn.Sequential, base.MultiStepModule):
+    _manages_child_step_mode = True
+
     def __init__(self, *args):
         """
         **API Language** - :ref:`中文 <SeqToANNContainer-cn>` | :ref:`English <SeqToANNContainer-en>`
@@ -88,7 +94,7 @@ class SeqToANNContainer(nn.Sequential, base.MultiStepModule):
         Its constructor signature is the same as `torch.nn.Sequential`.
         """
         super().__init__(*args)
-        _check_step_mode(self)
+        _check_step_mode(*self)
 
     def forward(self, x_seq: Tensor):
         """
@@ -102,12 +108,14 @@ class SeqToANNContainer(nn.Sequential, base.MultiStepModule):
 
 
 class TLastSeqToANNContainer(nn.Sequential, base.MultiStepModule):
+    _manages_child_step_mode = True
+
     def __init__(self, *args):
         """
         See :func:`spikingjelly.activation_based.functional.forward.t_last_seq_to_ann_forward` .
         """
         super().__init__(*args)
-        _check_step_mode(self)
+        _check_step_mode(*self)
 
     def forward(self, x_seq: Tensor):
         """
@@ -121,12 +129,14 @@ class TLastSeqToANNContainer(nn.Sequential, base.MultiStepModule):
 
 
 class TLastMultiStepContainer(nn.Sequential, base.MultiStepModule):
+    _manages_child_step_mode = True
+
     def __init__(self, *args):
         """
         See :func:`spikingjelly.activation_based.functional.forward.t_last_multi_step_forward` .
         """
         super().__init__(*args)
-        _check_step_mode(self)
+        _check_step_mode(*self)
 
     def forward(self, x_seq: Tensor):
         """
@@ -140,6 +150,8 @@ class TLastMultiStepContainer(nn.Sequential, base.MultiStepModule):
 
 
 class StepModeContainer(nn.Sequential, base.StepModule):
+    _manages_child_step_mode = True
+
     def __init__(self, stateful: bool, step_mode: str = "s", *args):
         """
         Call single-step forward, multi-step forward or seq-to-ANN forward according to
@@ -160,7 +172,7 @@ class StepModeContainer(nn.Sequential, base.StepModule):
         """
         super().__init__(*args)
         self.stateful = stateful
-        _check_step_mode(self)
+        _check_step_mode(*self)
         self.step_mode = step_mode
 
     def forward(self, x: torch.Tensor):
@@ -172,6 +184,8 @@ class StepModeContainer(nn.Sequential, base.StepModule):
 
 
 class _RecurrentContainer(nn.Module, base.StepModule):
+    _manages_child_step_mode = True
+
     def __init__(self, out_features: Optional[int], step_mode: str) -> None:
         super().__init__()
         if out_features is not None and (
@@ -287,9 +301,9 @@ class RecurrentContainer(_RecurrentContainer):
             feedback or output shape does not match.
         """
         super().__init__(out_features, step_mode)
-        _check_step_mode(sub_module.modules())
+        _check_step_mode(sub_module)
         if isinstance(combine, nn.Module):
-            _check_step_mode(combine.modules())
+            _check_step_mode(combine)
         self.sub_module = sub_module
         # Keep the parameter paths of existing element-wise feedback modules.
         self.element_wise_function = combine
@@ -526,7 +540,7 @@ class LinearRecurrentContainer(_RecurrentContainer):
             functional.reset_net(net)
         """
         super().__init__(out_features, step_mode)
-        _check_step_mode(sub_module.modules())
+        _check_step_mode(sub_module)
         self.rc = nn.Linear(in_features + out_features, in_features, bias)
         self.sub_module = sub_module
 

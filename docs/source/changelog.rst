@@ -32,6 +32,7 @@ spikingjelly.activation_based.base
 spikingjelly.activation_based.layer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Containers now check single-step mode through ordinary nested blocks. Set ``functional.set_step_mode(block, "s")`` before wrapping the block.
 - ``RecurrentContainer`` combines the previous output with each input and supports unequal feature widths with custom feedback.
 - Both existing recurrent containers keep their weight keys and store feedback in ``history.y``. Use ``history.reset()`` to clear feedback or ``functional.reset_net(container)`` to reset all states.
 - ``DropConnectLinear`` stores connection masks under ``masks`` and keeps its activation in single-step mode. Use ``functional.reset_net(module)`` to clear both.
@@ -40,7 +41,7 @@ spikingjelly.activation_based.ann2snn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - SpikeZIP attention blocks now compose state leaves. Use ``functional.set_step_mode`` and ``functional.reset_net`` to configure or reset the whole tree.
-- ``TDMultiheadAttention`` keeps projected accumulators in ``attention`` and retains the flat state order. Select the mode with ``functional.set_step_mode`` and call the module directly.
+- ``TDMultiheadAttention`` keeps projected accumulators in ``attention`` and retains the flat state order. Set the mode, attach hooks and apply checkpointing on the whole MHA.
 - Built-in multi-input TD operators store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
 - Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
 

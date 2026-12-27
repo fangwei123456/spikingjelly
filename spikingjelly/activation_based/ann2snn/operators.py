@@ -2414,6 +2414,8 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
 
 
 class TDMultiheadAttention(nn.Module, base.StepModule):
+    _manages_child_step_mode = True
+
     def __init__(
         self,
         embed_dim: int,
@@ -2463,7 +2465,8 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
         神经形态硬件的 fully spike-driven MultiheadAttention。``bias=True``
         时 projection bias 由 ``TDLinear`` 在累积输入上处理，避免普通
         ``nn.Linear`` 直接作用在差分序列时产生重复累计 bias。
-        父模块根据步进模式校验时间维，并将 ``step_mode`` 同步到所有投影和注意力层。
+        整个算子按自身的 ``step_mode`` 统一执行所有投影和注意力计算，不读取或修改子层的
+        步进模式。内部步骤不触发子层的模块钩子。请在整个算子上设置监控或梯度检查点。
 
         .. code-block:: python
 
@@ -2537,8 +2540,9 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
         projection biases are handled by ``TDLinear`` on cumulative inputs,
         avoiding the repeated bias accumulation that would occur if ordinary
         ``nn.Linear`` were applied directly to differential sequences.
-        The parent checks the time axis for the selected mode and synchronizes
-        ``step_mode`` across the projections and attention layer.
+        The operator selects one ``step_mode`` for all projections and attention
+        without reading or changing child modes. Internal steps bypass child
+        module hooks. Apply monitors and gradient checkpointing to the whole operator.
 
         .. code-block:: python
 
@@ -2572,6 +2576,7 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
             or unsupported ``dropout`` / ``batch_first`` is passed.
         """
         super().__init__()
+        self.step_mode = step_mode
         if embed_dim <= 0:
             raise ValueError("embed_dim must be positive.")
         if num_heads <= 0:
@@ -2589,29 +2594,12 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
         self.batch_first = batch_first
         self.head_dim = embed_dim // num_heads
 
-        self.attention = TDScaledDotProductAttention(step_mode=step_mode)
+        self.attention = TDScaledDotProductAttention()
         factory_kwargs = {"device": device, "dtype": dtype}
-        self.q_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-        self.k_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-        self.v_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-        self.out_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-
-    @property
-    def step_mode(self) -> str:
-        return self.attention.step_mode
-
-    @step_mode.setter
-    def step_mode(self, value: str) -> None:
-        for module in self.children():
-            module.step_mode = value
+        self.q_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
+        self.k_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
+        self.v_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
+        self.out_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
 
     def _split_heads(self, x: torch.Tensor) -> torch.Tensor:
         return x.unflatten(-1, (self.num_heads, self.head_dim)).transpose(-3, -2)
@@ -2783,17 +2771,19 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
         self._check_forward_options(
             key_padding_mask, need_weights, average_attn_weights
         )
-        self._check_inputs(query, key, value, sequence=self.step_mode == "m")
-        q = self._split_heads(self.q_proj(query))
-        k = self._split_heads(self.k_proj(key))
-        v = self._split_heads(self.v_proj(value))
+        sequence = self.step_mode == "m"
+        self._check_inputs(query, key, value, sequence)
+        step = TDModule.multi_step_forward if sequence else TDModule.single_step_forward
+        q = self._split_heads(step(self.q_proj, query))
+        k = self._split_heads(step(self.k_proj, key))
+        v = self._split_heads(step(self.v_proj, value))
         mask = (
             None
             if is_causal
             else self._canonical_mha_attn_mask(attn_mask, query.shape[-3])
         )
-        attn = self.attention(q, k, v, attn_mask=mask, is_causal=is_causal)
-        return self.out_proj(self._merge_heads(attn)), None
+        attn = step(self.attention, q, k, v, attn_mask=mask, is_causal=is_causal)
+        return step(self.out_proj, self._merge_heads(attn)), None
 
     def extra_repr(self) -> str:
         return (

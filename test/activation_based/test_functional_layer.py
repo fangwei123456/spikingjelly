@@ -264,6 +264,17 @@ def test_multistep_and_seq_to_ann_containers_match_their_execution_models():
     torch.testing.assert_close(batch_container(x_seq), expected)
 
 
+def test_multistep_container_checks_mode_through_plain_blocks():
+    block = nn.Sequential(layer.Flatten(step_mode="m"))
+    with pytest.raises(ValueError, match="Flatten.step_mode"):
+        layer.MultiStepContainer(block)
+    functional.set_step_mode(block, "s")
+    net = layer.MultiStepContainer(block)
+    functional.set_step_mode(net, "m")
+    x = torch.randn(3, 2, 4, 5)
+    torch.testing.assert_close(net(x), x.flatten(2))
+
+
 def test_elementwise_recurrent_container_accumulates_and_reset_clears_state():
     module = layer.ElementWiseRecurrentContainer(
         nn.Identity(), lambda previous, current: previous + current, step_mode="m"

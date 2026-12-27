@@ -36,8 +36,10 @@ attribute, followed by `y_cum`. The default is `("x_cum",)`. Custom multi-input
 subclasses declare their names in positional input order before construction.
 The local explicit state follows the same order as registration. Unary operators
 use `(x_cum, y_cum)`, products use `(a_cum, b_cum, y_cum)`, and attention uses
-`(q_cum, k_cum, v_cum, y_cum)`. `TDMultiheadAttention` coordinates the time
-axis and step modes of five sibling leaves. Its `attention` leaf accumulates
+`(q_cum, k_cum, v_cum, y_cum)`. `TDMultiheadAttention` owns the step mode for
+the entire operation. It directly invokes the selected step on five sibling
+leaves. Their individual modes only apply to standalone calls. Attach hooks
+and checkpoint wrappers to the whole MHA. Its `attention` leaf accumulates
 projected heads. The four `TDLinear` projections own separate unary states.
 The whole-network order is attention, query, key, value, output. A causal
 request overrides the explicit MHA mask for that call only.
