@@ -42,31 +42,53 @@ class _AdaptiveLIFNode(neuron.SimpleLIFNode):
         self.register_memory("adaptation", 0.0)
         self.register_memory("refractory", 0.0)
 
-    def neuronal_charge(self, x: torch.Tensor) -> None:
-        super().neuronal_charge(x + self.bias_current - self.adaptation)
-        self.v = torch.where(
-            torch.as_tensor(self.refractory, device=x.device) > 0, 0.0, self.v
-        )
+    def _integrate(self, x, v, adaptation, refractory):
+        h = self._charge(x + self.bias_current - adaptation, v)
+        return torch.where(torch.as_tensor(refractory, device=x.device) > 0, 0.0, h)
 
-    def neuronal_fire(self) -> torch.Tensor:
+    def _fire(self, v, refractory):
         return (
-            (self.v >= self.v_threshold)
-            & (torch.as_tensor(self.refractory, device=self.v.device) <= 0)
-        ).to(self.v)
+            (v >= self.v_threshold)
+            & (torch.as_tensor(refractory, device=v.device) <= 0)
+        ).to(v)
 
-    def neuronal_reset(self, spike: torch.Tensor) -> None:
-        super().neuronal_reset(spike)
-        previous = torch.as_tensor(
-            self.refractory, device=spike.device, dtype=spike.dtype
-        )
-        self.refractory = torch.where(
+    def _adapt(self, spike, adaptation, refractory):
+        previous = torch.as_tensor(refractory, device=spike.device, dtype=spike.dtype)
+        refractory = torch.where(
             spike.bool(), self.refractory_steps, (previous - 1).clamp_min(0)
         )
-        self.adaptation = math.exp(-1 / 200) * self.adaptation + 0.01 * spike
+        adaptation = math.exp(-1 / 200) * adaptation + 0.01 * spike
         if self.training:
             self.bias_current.add_(
                 self.target_rate - spike.mean(0), alpha=self.homeostasis_gain
             )
+        return adaptation, refractory
+
+    def neuronal_charge(self, x: torch.Tensor) -> None:
+        self.v = self._integrate(x, self.v, self.adaptation, self.refractory)
+
+    def neuronal_fire(self) -> torch.Tensor:
+        return self._fire(self.v, self.refractory)
+
+    def neuronal_reset(self, spike: torch.Tensor) -> None:
+        super().neuronal_reset(spike)
+        self.adaptation, self.refractory = self._adapt(
+            spike, self.adaptation, self.refractory
+        )
+
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        v, adaptation, refractory = states
+        h = self._integrate(inputs[0], v, adaptation, refractory)
+        spike = self._fire(h, refractory)
+        v = functional.voltage_reset(
+            h, spike, self.v_threshold, self.v_reset, self.detach_reset
+        )
+        return (spike,), (v, *self._adapt(spike, adaptation, refractory))
 
 
 class _CurrentFilter(base.MemoryModule):
@@ -75,7 +97,12 @@ class _CurrentFilter(base.MemoryModule):
         self.tau = tau
         self.register_memory("current", 0.0)
 
-    def single_step_functional_forward(self, inputs, states, **kwargs):
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         current = states[0] + (inputs[0] - states[0]) / self.tau
         return (current,), (current,)
 

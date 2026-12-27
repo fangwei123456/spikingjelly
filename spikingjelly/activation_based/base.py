@@ -1,7 +1,5 @@
 import copy
-import warnings
 from collections.abc import MutableSequence
-from itertools import pairwise
 from typing import Callable, Generator, Iterable, Iterator, Optional, Sequence, Tuple
 
 import torch
@@ -22,6 +20,10 @@ class StepModule:
 
     实现该接口的模块通过 ``step_mode`` 区分单步模式 ``"s"`` 与多步模式 ``"m"``。
 
+    赋值只影响本模块。``propagate_step_mode`` 默认为 ``True``。
+    自行调度子模块的类将其设为 ``False``，使
+    :func:`~spikingjelly.activation_based.functional.set_step_mode` 在本层停止传播。
+
     ----
 
     .. _StepModule-en:
@@ -31,8 +33,13 @@ class StepModule:
     Base interface for step-mode aware modules.
 
     Modules implementing this interface distinguish single-step mode ``"s"``
-    from multi-step mode ``"m"`` through ``step_mode``.
+    from multi-step mode ``"m"`` through ``step_mode``. Assignment changes only this
+    module. Set ``propagate_step_mode`` (default ``True``) to ``False`` in classes
+    that schedule their own children. This stops
+    :func:`~spikingjelly.activation_based.functional.set_step_mode` at this module.
     """
+
+    propagate_step_mode = True
 
     def supported_step_mode(self) -> Tuple[str]:
         r"""
@@ -492,10 +499,9 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        管理模块自身的时间状态。内置实现是状态叶子，其后代可以包含普通算子，
-        不能再包含其他 ``MemoryModule``。用 :class:`torch.nn.Module` 组合状态叶子，
-        必须自行调度时间步的容器还可实现 :class:`StepModule`。
-        只需存储状态时，可以直接实例化本类并注册 memory，无需实现前向计算。
+        管理本模块登记的时间状态，允许嵌套。``reset()`` 和 ``detach()`` 只处理
+        本层。装配后，各模式共用固定的状态名称、顺序及归属。复合模块应显式
+        实现普通前向和完整子树的状态转移，按实际计算顺序传递子模块状态。
 
         ``MemoryModule`` 通过 ``register_memory`` 注册内部状态变量，并提供
         ``reset``、``detach``、显式 memory 提取与恢复等通用能力。
@@ -511,12 +517,11 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Manage a module's own temporal state. Built-in implementations are
-        state leaves. Their descendants may include ordinary operators but no
-        other ``MemoryModule``. Compose leaves with :class:`torch.nn.Module`.
-        Containers that schedule time steps may also implement :class:`StepModule`.
-        For storage alone, instantiate this class and register memories without
-        implementing a forward computation.
+        Own local temporal state. Memory modules can nest. ``reset()`` and
+        ``detach()`` act locally. Keep state names, order and owners fixed across
+        modes after construction. Composite modules implement managed forwards
+        and explicit transitions for the full subtree, passing child states in
+        the order required by the computation.
 
         ``MemoryModule`` registers internal state variables via
         ``register_memory`` and provides common utilities such as ``reset``,
@@ -551,7 +556,7 @@ class MemoryModule(nn.Module, StepModule):
         默认实现原样返回 ``states``。需要将标量或空状态转换为输入相关张量的
         模块可以重写本方法。``inputs`` 是当前前向传播的完整输入；实现根据
         ``step_mode`` 选择合适的形状和设备参照。实现不得修改模块 memory 或
-        传入的 ``states``。
+        传入的 ``states``。复合模块只物化本层状态，原样保留后代状态。
 
         :param inputs: 当前前向传播的完整输入元组
         :type inputs: tuple[object, ...]
@@ -573,7 +578,8 @@ class MemoryModule(nn.Module, StepModule):
         override this method. ``inputs`` contains the complete inputs of the
         current forward pass; implementations select an appropriate shape and
         device reference according to ``step_mode``. Implementations must not
-        mutate module memories or the supplied ``states``.
+        mutate module memories or the supplied ``states``. Materialize local
+        slots only and leave the descendant slots in place.
 
         :param inputs: Complete input tuple of the current forward pass
         :type inputs: tuple[object, ...]
@@ -601,15 +607,16 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        使用显式状态执行单步前向传播。实现不得修改本模块注册的 memory
-        或传入的 ``states``。``states`` 的顺序与当前模块的
-        ``self._memories`` 一致，不包含子模块状态。复合模块的完整状态由
-        :func:`to_functional_forward` 负责展开。
+        用已物化的本地状态和后代的输入状态执行单步转移。按
+        :func:`extract_memories` 的顺序传入和返回完整状态。
+        复合模块按实际数据流显式调用子层。不得读写实时状态或修改传入的张量。
 
         :param inputs: 单步输入张量元组
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 当前模块的显式状态元组
+        :param states: 当前模块及后代的扁平显式状态元组
         :type states: tuple[object, ...]
+        :param kwargs: 传给具体算子的额外关键字参数。
+        :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
         :raises NotImplementedError: 当子类未实现单步 functional forward 时抛出
@@ -620,16 +627,17 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Run a single-step forward pass with explicit state. The implementation
-        must not mutate this module's registered memories or the supplied
-        ``states``. State order follows ``self._memories`` and excludes states
-        owned by child modules. Use :func:`to_functional_forward` to flatten the
-        complete state of a composite module.
+        Run one step with materialized local slots and incoming descendant states.
+        Use :func:`extract_memories` order for the complete input and output state.
+        Composites call each child transition explicitly. Do not read or write
+        live memories or modify supplied tensors.
 
         :param inputs: Tuple of single-step input tensors
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Tuple of explicit states owned by this module
+        :param states: Flat tuple of explicit states for this module and its descendants
         :type states: tuple[object, ...]
+        :param kwargs: Additional keyword arguments for the operator.
+        :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
         :raises NotImplementedError: If the subclass does not implement single-step functional forward
@@ -653,15 +661,16 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        使用显式状态执行多步前向传播。输入张量的第 0 维为时间维。
-        默认实现逐时间步调用 :meth:`single_step_functional_forward`；具有
-        专用多步实现或 kernel 的子类可以重写本方法。实现不得修改本模块
-        注册的 memory 或传入的 ``states``。
+        默认实现沿每个输入的第 0 维逐步调用 :meth:`single_step_functional_forward`
+        并堆叠输出。复合模块和含静态输入的模块自行定义多步转移。
+        保持整棵子树的状态顺序，不读写实时状态，也不修改传入的 ``states``。
 
         :param inputs: 多步输入张量元组
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 当前模块的显式状态元组
+        :param states: 当前模块及后代的扁平显式状态元组
         :type states: tuple[object, ...]
+        :param kwargs: 传给具体算子的额外关键字参数。
+        :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
 
@@ -671,17 +680,18 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Run a multi-step forward pass with explicit state. Dimension 0 of each
-        input tensor is the time dimension. The default implementation calls
-        :meth:`single_step_functional_forward` at each time step. Subclasses with
-        a specialized sequence implementation or kernel may override this method.
-        The implementation must not mutate this module's registered memories or
-        the supplied ``states``.
+        The default implementation slices each input on dimension 0, calls
+        :meth:`single_step_functional_forward` for each step and stacks the outputs.
+        Composites and modules with static inputs define their own sequence
+        transition. Preserve subtree state order. Do not read or write live
+        memories or mutate the supplied ``states``.
 
         :param inputs: Tuple of multi-step input tensors
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Tuple of explicit states owned by this module
+        :param states: Flat tuple of explicit states for this module and its descendants
         :type states: tuple[object, ...]
+        :param kwargs: Additional keyword arguments for the operator.
+        :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
         """
@@ -700,15 +710,6 @@ class MemoryModule(nn.Module, StepModule):
             states,
         )
 
-    def _check_local_states(self, states: tuple[object, ...]) -> None:
-        count = len(self._memories)
-        if len(states) != count:
-            raise ValueError(
-                f"{self._get_name()} expected {count} states, but got {len(states)}."
-            )
-        for name, value in zip(self._memories, states):
-            _memory_from_state(name, self._memories_rv[name], value)
-
     def functional_forward(
         self,
         inputs: tuple[torch.Tensor, ...],
@@ -725,16 +726,19 @@ class MemoryModule(nn.Module, StepModule):
         * **中文**
 
         先调用 :meth:`materialize_states`，再按当前 ``step_mode`` 调用单步或
-        多步 functional forward。状态按本模块的登记顺序传入和返回，队列可使用张量列表。
-        该接口不调用本模块的前向钩子。组合网络请使用 :func:`to_functional_forward`。
+        多步显式前向。按 :func:`extract_memories` 的扁平顺序传入并返回整棵子树
+        的状态，每个队列占一项。此调用不更新登记的状态。
+        该接口不调用本模块的前向钩子。需要重放普通前向时使用 :func:`to_functional_forward`。
 
         :param inputs: 输入张量元组
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 当前模块的显式状态元组
+        :param states: 当前模块及后代的扁平显式状态元组
         :type states: tuple[object, ...]
+        :param kwargs: 传给具体算子的额外关键字参数。
+        :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 步进模式无效，或输入或返回的状态数量与本模块的登记数量不符。
+        :raises ValueError: 步进模式无效或转移改变了状态数量。
         :raises TypeError: 状态类型与登记的队列或非队列类型不符。
 
         ----
@@ -745,21 +749,28 @@ class MemoryModule(nn.Module, StepModule):
 
         Call :meth:`materialize_states`, then dispatch to single-step or
         multi-step functional forward according to the current ``step_mode``.
-        Pass and return states in local registration order. Queues accept lists of
-        tensors. This method bypasses the module's own forward hooks. Use
-        :func:`to_functional_forward` for networks.
+        Pass and return the full subtree in the flat order of
+        :func:`extract_memories`, one slot per queue. Registered states stay unchanged. This method bypasses the module's own forward hooks. Use
+        :func:`to_functional_forward` to replay ordinary module calls.
 
         :param inputs: Tuple of input tensors
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Tuple of explicit states owned by this module
+        :param states: Flat tuple of explicit states for this module and its descendants
         :type states: tuple[object, ...]
+        :param kwargs: Additional keyword arguments for the operator.
+        :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: If the step mode is invalid or either state count
-            differs from the number of local memories.
+        :raises ValueError: If the mode is invalid or the transition changes the state count.
         :raises TypeError: If a state is incompatible with its queue or non-queue slot.
         """
-        self._check_local_states(states)
+        count = len(states)
+        if count < len(self._memories):
+            raise ValueError(
+                f"{self._get_name()} expected {len(self._memories)} states, but got {count}."
+            )
+        for name, state in zip(self._memories, states):
+            _memory_from_state(name, self._memories_rv[name], state)
         mode = self.step_mode
         states = self.materialize_states(inputs, states, mode)
         if mode == "s":
@@ -772,7 +783,10 @@ class MemoryModule(nn.Module, StepModule):
             )
         else:
             raise ValueError(mode)
-        self._check_local_states(updated)
+        if len(updated) != count:
+            raise ValueError(
+                f"{self._get_name()} expected {count} states, but got {len(updated)}."
+            )
         return outputs, updated
 
     def single_step_forward(self, x: torch.Tensor, *args, **kwargs):
@@ -1288,6 +1302,31 @@ class MemoryModule(nn.Module, StepModule):
         return replica
 
 
+def _memory_owners(module: nn.Module) -> dict[MemoryModule, str]:
+    paths = {}
+    for path, child in module.named_modules(remove_duplicate=False):
+        if not isinstance(child, MemoryModule):
+            continue
+        if child in paths and child._memories:
+            raise ValueError(
+                f"Modules {paths[child]!r} and {path!r} share a MemoryModule. "
+                "Use separate instances and share parameters instead."
+            )
+        paths[child] = path
+
+    return paths
+
+
+def _check_stateless(fn: object, name: str) -> None:
+    # Tensor-only callbacks receive no state tuple.
+    if isinstance(fn, nn.Module) and any(
+        owner._memories for owner in _memory_owners(fn)
+    ):
+        raise TypeError(
+            f"{name} must not own temporal state. Use a composite MemoryModule."
+        )
+
+
 def named_memories(module: nn.Module, prefix: str = "") -> Generator:
     r"""
     **API Language** - :ref:`中文 <named_memories-cn>` | :ref:`English <named_memories-en>`
@@ -1298,7 +1337,7 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
 
     * **中文**
 
-    按 ``named_modules()`` 顺序遍历模块，每个实例仅列出第一次出现的路径。
+    按注册顺序深度优先遍历模块。每个持有状态的实例只能有一个路径。
     每个模块的状态按登记顺序列出。
 
     :param module: 目标模块
@@ -1310,6 +1349,7 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
     :return: 状态变量名称和值的生成器
     :rtype: Generator
 
+    :raises ValueError: 同一个有状态实例通过多个路径登记。
     :raises RecursionError: 若模块树存在异常递归结构，Python 递归遍历时会抛出异常
 
     ----
@@ -1318,8 +1358,8 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
 
     * **English**
 
-    Visit modules in ``named_modules()`` order, using only the first path to
-    each instance. Yield its states in registration order.
+    Visit modules depth first in registration order. Each state owner must have
+    a single path. Yield its states in registration order.
 
     :param module: the target module
     :type module: torch.nn.Module
@@ -1330,12 +1370,12 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
     :return: a generator of memory variable names and values
     :rtype: Generator
 
+    :raises ValueError: If one state owner has multiple registration paths.
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
-    for path, owner in module.named_modules(prefix=prefix):
-        if isinstance(owner, MemoryModule):
-            for name, value in owner.named_memories():
-                yield (f"{path}.{name}" if path else name), value
+    for owner, path in _memory_owners(module).items():
+        for name, value in owner.named_memories():
+            yield ".".join(part for part in (prefix, path, name) if part), value
 
 
 def memories(module: nn.Module) -> Generator:
@@ -1356,6 +1396,7 @@ def memories(module: nn.Module) -> Generator:
     :return: 状态变量值的生成器
     :rtype: Generator
 
+    :raises ValueError: 同一个有状态实例通过多个路径登记。
     :raises RecursionError: 若模块树存在异常递归结构，Python 递归遍历时会抛出异常
 
     ----
@@ -1372,6 +1413,7 @@ def memories(module: nn.Module) -> Generator:
     :return: a generator of memory variable values
     :rtype: Generator
 
+    :raises ValueError: If one state owner has multiple registration paths.
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
     for _, value in named_memories(module):
@@ -1397,6 +1439,7 @@ def extract_memories(module: nn.Module) -> list:
     :return: 状态变量值的列表
     :rtype: list
 
+    :raises ValueError: 同一个有状态实例通过多个路径登记。
     :raises RecursionError: 若模块树存在异常递归结构，Python 递归遍历时会抛出异常
 
     ----
@@ -1415,11 +1458,10 @@ def extract_memories(module: nn.Module) -> list:
     :return: a list of memory variable values
     :rtype: list
 
+    :raises ValueError: If one state owner has multiple registration paths.
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
-    return _snapshot_memories(
-        m for m in module.modules() if isinstance(m, MemoryModule)
-    )
+    return _snapshot_memories(_memory_owners(module))
 
 
 def _snapshot_memories(owners: Iterable[MemoryModule]) -> list:
@@ -1449,7 +1491,7 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     :param memory_list: 状态变量值列表
     :type memory_list: list
 
-    :raises ValueError: 状态数量与模块不一致时。
+    :raises ValueError: 状态数量与模块不一致或同一个有状态实例存在多个路径。
     :raises TypeError: 状态类型不受支持、与注册的队列类型不匹配或队列含非张量元素时。
 
     ----
@@ -1468,12 +1510,17 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     :param memory_list: list of memory variable values
     :type memory_list: list
 
-    :raises ValueError: If the number of states differs from the module's.
+    :raises ValueError: If the state count differs or one owner has multiple paths.
     :raises TypeError: If a state type is unsupported, a queue and a non-queue
         are interchanged, or a queue contains a non-tensor item.
     """
 
-    owners = [m for m in module.modules() if isinstance(m, MemoryModule)]
+    _load_memories(tuple(_memory_owners(module)), memory_list)
+
+
+def _load_memories(
+    owners: Sequence[MemoryModule], memory_list: Sequence[object]
+) -> None:
     prepared = _prepare_memories(owners, memory_list)
     for owner, values in zip(owners, prepared):
         owner._memories.update(values)
@@ -1533,9 +1580,13 @@ def _temporary_memories(
     if memory_list is not None and preserve_grad:
         raise ValueError("preserve_grad applies only to copies of current memories.")
 
-    owners = [m for m in module.modules() if isinstance(m, MemoryModule)]
     if memory_list is None:
+        # A probe copies each live owner once. Only external state packs
+        # require a unique registration path (FX diagnoses repeated calls).
+        owners = tuple(m for m in module.modules() if isinstance(m, MemoryModule))
         memory_list = _clone_memories(_snapshot_memories(owners), preserve_grad)
+    else:
+        owners = tuple(_memory_owners(module))
     return _MemoryBinding(owners, memory_list)
 
 
@@ -1592,8 +1643,8 @@ def to_functional_forward(
 
     .. note::
 
-        转换时收集状态所有者。多个路径注册同一个有状态实例会报错；嵌套的
-        ``MemoryModule`` 会触发警告。改变网络结构或登记项后请重新转换。
+        转换时收集状态所有者。多个路径注册同一个有状态实例会报错。
+        改变网络结构或登记项后请重新转换。
         默认调用 ``module(*inputs, **kwargs)``，保留前向钩子和自定义前向逻辑。
         ``nn.Sequential`` 遵循 PyTorch 的单输入约定，包括传递元组时。
         调用结束或抛出异常时恢复原来的状态对象（包括队列）和内置神经元记录的轨迹。
@@ -1643,8 +1694,8 @@ def to_functional_forward(
     .. note::
 
         Conversion collects state owners. Registering one stateful instance under
-        multiple paths raises an error. Nested ``MemoryModule`` instances trigger
-        a warning. Convert again after changing the topology or registrations.
+        multiple paths raises an error.
+        Convert again after changing the topology or registrations.
         By default this calls ``module(*inputs, **kwargs)``, preserving forward
         hooks and overrides. ``nn.Sequential`` follows PyTorch's single-input
         convention, including for tuples. Original memories (including queues)
@@ -1689,9 +1740,9 @@ def to_functional_forward(
                 self.register_memory("counter", torch.tensor(0.0))
                 self.linear = nn.Linear(10, 5)
 
-            def single_step_forward(self, x):
-                self.counter = self.counter + 1.0
-                return self.linear(x)
+            def single_step_functional_forward(self, inputs, states, **kwargs):
+                (counter,) = states
+                return (self.linear(inputs[0]),), (counter + 1.0,)
 
         module = StatefulModule()
         f_forward = base.to_functional_forward(module)
@@ -1702,27 +1753,7 @@ def to_functional_forward(
         assert torch.equal(outputs[0], module.linear(x))
         assert torch.equal(new_states[0], initial_state + 1.0)
     """
-    paths = {}
-    for path, child in module.named_modules(remove_duplicate=False):
-        if not isinstance(child, MemoryModule):
-            continue
-        if child in paths and child._memories:
-            raise ValueError(
-                f"Modules {paths[child]!r} and {path!r} share a MemoryModule. "
-                "Use separate instances and share parameters instead."
-            )
-        paths[child] = path
-
-    owners = tuple(paths)
-    # In depth-first order a parent immediately precedes its first memory descendant.
-    for path, child_path in pairwise(paths.values()):
-        if not path or child_path.startswith(path + "."):
-            warnings.warn(
-                f"{path or '<root>'} has a nested MemoryModule at {child_path!r}. "
-                "Use nn.Module for composition and keep memories on leaves.",
-                stacklevel=2,
-            )
-            break
+    owners = tuple(_memory_owners(module))
     forward = module if fn is None else fn
 
     def functional_forward(

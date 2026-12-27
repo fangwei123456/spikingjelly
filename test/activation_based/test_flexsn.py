@@ -133,8 +133,12 @@ def test_functional_static_defaults_follow_registration_and_preserve_overrides(
         if step_mode == "s"
         else module.multi_step_functional_forward
     )
-    with pytest.raises(TypeError, match="static_inputs"):
-        low_level((x,), (state,))
+    module.step_mode = "s" if step_mode == "m" else "m"
+    prepared = module.materialize_states((x,), (state,), step_mode)
+    torch.testing.assert_close(low_level((x,), prepared), default)
+    torch.testing.assert_close(
+        low_level((x,), prepared, static_inputs=(override,)), (outputs, updated)
+    )
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

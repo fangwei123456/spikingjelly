@@ -196,7 +196,7 @@ A static tensor must share that dtype and device and be a scalar or have the
 same number of elements as one input step. Arbitrary broadcasting is not supported.
 An explicit ``()`` means no static inputs and is valid only when none were
 registered. The lower-level ``single_step_functional_forward`` and
-``multi_step_functional_forward`` methods still require explicit ``static_inputs``.
+``multi_step_functional_forward`` methods also default to the registered ``static_inputs``.
 
 Automatic execution and ``torch.compile``
 -----------------------------------------

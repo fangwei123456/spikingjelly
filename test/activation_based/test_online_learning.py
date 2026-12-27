@@ -507,7 +507,7 @@ def test_fptt_reuses_invariant_dropconnect_masks_on_first_replay():
     masks = []
 
     def loss(y, target):
-        masks.append((model.masks.weight_mask, model.masks.bias_mask))
+        masks.append((model.weight_mask, model.bias_mask))
         return nn.functional.mse_loss(y, target)
 
     fptt_online_training(model, optimizer, x, torch.zeros_like(x), loss, 0.1, w_ra)

@@ -111,11 +111,11 @@ def run_functional_sequence(
 
     **中文**
 
-    从 ``module`` 自身注册 memory 的 reset value 执行 functional forward，
+    从 ``module`` 及后代注册 memory 的 reset value 执行 functional forward，
     返回输出并丢弃最终状态。该函数不会读写模块的当前 memory，适用于每个
     microbatch 都从零状态开始的完整 ``T`` 窗口。
 
-    :param module: 直接拥有待执行状态的 ``MemoryModule``。
+    :param module: 待执行子树的根 ``MemoryModule``。
     :type module: spikingjelly.activation_based.base.MemoryModule
     :param inputs: 传给 ``module.functional_forward`` 的输入元组。
     :type inputs: tuple[torch.Tensor, ...]
@@ -126,11 +126,11 @@ def run_functional_sequence(
 
     **English**
 
-    Run functional forward from the reset values registered by ``module`` and
+    Run functional forward from the reset values registered by ``module`` and its descendants and
     discard the final states. The current module memories are neither read nor
     written, matching complete ``T`` windows that restart at every microbatch.
 
-    :param module: ``MemoryModule`` that directly owns the executed states.
+    :param module: Root ``MemoryModule`` of the subtree to execute.
     :type module: spikingjelly.activation_based.base.MemoryModule
     :param inputs: Input tuple passed to ``module.functional_forward``.
     :type inputs: tuple[torch.Tensor, ...]
@@ -140,7 +140,9 @@ def run_functional_sequence(
     :rtype: tuple[torch.Tensor, ...]
     """
     reset_states = tuple(
-        module.get_reset_value(name) for name, _ in module.named_memories()
+        owner.get_reset_value(name)
+        for owner in base._memory_owners(module)
+        for name in owner._memories
     )
     outputs, _ = module.functional_forward(inputs, reset_states, **kwargs)
     return outputs

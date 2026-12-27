@@ -16,6 +16,21 @@ live in ``learning.online_learning``; their neurons and layers remain in
 ``learning.online_learning``，对应神经元和层仍位于 ``neuron.online_learning``、
 ``layer.online_learning``。两类方法分别管理自己的更新流程。
 
+**Explicit plasticity updates / 显式突触可塑性更新**
+
+``learner.functional_forward(inputs, states, scale=1.0)`` returns
+``((delta_w,), next_states)`` without consuming monitor records or writing
+weight gradients. Pass ``(pre, post)`` for STDP and ``(pre, post, reward)``
+for MSTDP or MSTDPET. STDP sums updates over time in multi-step mode.
+Both reward learners are single-step and use the previous eligibility.
+Use ``learner.step(...)`` to consume recorded activities and commit the update.
+
+``learner.functional_forward(inputs, states, scale=1.0)`` 返回
+``((delta_w,), next_states)``，不消费监控记录，也不写权重梯度。
+STDP 的输入为 ``(pre, post)``，多步时对时间求和。MSTDP 和 MSTDPET
+的输入为 ``(pre, post, reward)``，仅支持单步，奖励作用于上一步的资格值。
+用 ``learner.step(...)`` 消费活动记录并提交更新。
+
 **Migration / 迁移**
 
 Import ``online_learning`` with ``from spikingjelly.activation_based.learning import online_learning``.

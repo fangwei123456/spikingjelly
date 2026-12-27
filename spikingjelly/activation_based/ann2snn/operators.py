@@ -2413,8 +2413,8 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
         return f"is_causal={self.is_causal}, scale={self.scale}"
 
 
-class TDMultiheadAttention(nn.Module, base.StepModule):
-    _manages_child_step_mode = True
+class TDMultiheadAttention(base.MemoryModule):
+    propagate_step_mode = False
 
     def __init__(
         self,
@@ -2454,7 +2454,8 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
         推荐使用 ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。
         该算子由 PyTorch 可微算子组成。四个投影和 ``attention`` 分别管理其累计状态。
         独立序列之间或改变 Q、K/V 长度前，用 ``functional.reset_net(op)`` 重置全部状态。
-        通过 ``base.to_functional_forward(op)`` 显式传递状态。支持 CPU 与 CUDA，
+        通过 ``op.functional_forward`` 按注意力层、Q、K、V、输出投影顺序
+        显式传递 12 个状态，返回 ``((out, None), next_states)``。支持 CPU 与 CUDA，
         后端与 :mod:`torch` 一致，无 CuPy / Triton 专用路径。当前只支持
         ``dropout=0.0``、``batch_first=True`` 和 ``need_weights=False``。
 
@@ -2525,8 +2526,9 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
         recommended. The operator is composed entirely of differentiable
         PyTorch operations. The four projections and ``attention`` own separate
         accumulators. Use ``functional.reset_net(op)`` between independent sequences
-        or before changing query or source lengths. Use ``base.to_functional_forward(op)``
-        for explicit states. The operator supports
+        or before changing query or source lengths. Pass all 12 states to
+        ``op.functional_forward`` in the order attention, Q, K, V, output projection.
+        It returns ``((out, None), next_states)``. The operator supports
         CPU and CUDA, follows the :mod:`torch` backend behavior, and
         has no CuPy / Triton specific path. Currently only ``dropout=0.0``,
         ``batch_first=True`` and ``need_weights=False`` are supported.
@@ -2768,22 +2770,210 @@ class TDMultiheadAttention(nn.Module, base.StepModule):
         :rtype: tuple[torch.Tensor, None]
         :raises ValueError: For invalid input dimensions or unsupported options.
         """
+        return super().forward(
+            query,
+            key,
+            value,
+            key_padding_mask,
+            need_weights,
+            attn_mask,
+            average_attn_weights,
+            is_causal,
+        )
+
+    def single_step_forward(
+        self,
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        key_padding_mask: Optional[torch.Tensor] = None,
+        need_weights: bool = False,
+        attn_mask: Optional[torch.Tensor] = None,
+        average_attn_weights: bool = True,
+        is_causal: bool = False,
+    ) -> Tuple[torch.Tensor, None]:
+        return self._managed_attention(
+            self.single_step_functional_forward,
+            (query, key, value),
+            key_padding_mask=key_padding_mask,
+            need_weights=need_weights,
+            attn_mask=attn_mask,
+            average_attn_weights=average_attn_weights,
+            is_causal=is_causal,
+        )
+
+    def multi_step_forward(
+        self,
+        query_seq: torch.Tensor,
+        key_seq: torch.Tensor,
+        value_seq: torch.Tensor,
+        key_padding_mask: Optional[torch.Tensor] = None,
+        need_weights: bool = False,
+        attn_mask: Optional[torch.Tensor] = None,
+        average_attn_weights: bool = True,
+        is_causal: bool = False,
+    ) -> Tuple[torch.Tensor, None]:
+        return self._managed_attention(
+            self.multi_step_functional_forward,
+            (query_seq, key_seq, value_seq),
+            key_padding_mask=key_padding_mask,
+            need_weights=need_weights,
+            attn_mask=attn_mask,
+            average_attn_weights=average_attn_weights,
+            is_causal=is_causal,
+        )
+
+    def _managed_attention(self, transition, inputs, **kwargs):
+        owners = (self.attention, self.q_proj, self.k_proj, self.v_proj, self.out_proj)
+        outputs, updated = transition(
+            inputs, tuple(base._snapshot_memories(owners)), **kwargs
+        )
+        base._load_memories(owners, updated)
+        return outputs
+
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, None], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <TDMultiheadAttention.single_step_functional_forward-cn>` | :ref:`English <TDMultiheadAttention.single_step_functional_forward-en>`
+
+        ----
+
+        .. _TDMultiheadAttention.single_step_functional_forward-cn:
+
+        * **中文**
+
+        执行单步 TD 多头注意力。子层模式和实时累计量保持不变。
+
+        :param inputs: 按顺序传入 query、key、value，形状见 :meth:`forward`。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 注意力层的四项状态，随后为 Q、K、V、输出投影各两项。
+        :type states: tuple[object, ...]
+        :param kwargs: 与 :meth:`forward` 相同的掩码和权重选项。
+        :type kwargs: object
+        :return: ``((out, None), next_states)``，包含 12 个末态。
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: 状态数量、输入形状或选项不合法。
+
+        ----
+
+        .. _TDMultiheadAttention.single_step_functional_forward-en:
+
+        * **English**
+
+        Compute one step without modifying child modes or live accumulators.
+
+        :param inputs: Query, key and value with the shapes given in :meth:`forward`.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Four attention slots followed by two per Q, K, V and output projection.
+        :type states: tuple[object, ...]
+        :param kwargs: Mask and weight options from :meth:`forward`.
+        :type kwargs: object
+        :return: ``((out, None), next_states)`` with all 12 final slots.
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: Invalid state count, shapes or options.
+        """
+        return self._attention(inputs, states, False, **kwargs)
+
+    def multi_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, None], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <TDMultiheadAttention.multi_step_functional_forward-cn>` | :ref:`English <TDMultiheadAttention.multi_step_functional_forward-en>`
+
+        ----
+
+        .. _TDMultiheadAttention.multi_step_functional_forward-cn:
+
+        * **中文**
+
+        执行多步 TD 多头注意力。子层模式和实时累计量保持不变。
+
+        :param inputs: 按顺序传入 query、key、value，形状见 :meth:`forward`。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 注意力层的四项状态，随后为 Q、K、V、输出投影各两项。
+        :type states: tuple[object, ...]
+        :param kwargs: 与 :meth:`forward` 相同的掩码和权重选项。
+        :type kwargs: object
+        :return: ``((out, None), next_states)``，包含 12 个末态。
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: 状态数量、输入形状或选项不合法。
+
+        ----
+
+        .. _TDMultiheadAttention.multi_step_functional_forward-en:
+
+        * **English**
+
+        Compute a sequence without modifying child modes or live accumulators.
+
+        :param inputs: Query, key and value with the shapes given in :meth:`forward`.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Four attention slots followed by two per Q, K, V and output projection.
+        :type states: tuple[object, ...]
+        :param kwargs: Mask and weight options from :meth:`forward`.
+        :type kwargs: object
+        :return: ``((out, None), next_states)`` with all 12 final slots.
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: Invalid state count, shapes or options.
+        """
+        return self._attention(inputs, states, True, **kwargs)
+
+    def _attention(
+        self,
+        inputs,
+        states,
+        sequence,
+        *,
+        key_padding_mask=None,
+        need_weights=False,
+        attn_mask=None,
+        average_attn_weights=True,
+        is_causal=False,
+    ):
+        if len(states) != 12:
+            raise ValueError(
+                f"TDMultiheadAttention expected 12 states, but got {len(states)}."
+            )
+        query, key, value = inputs
         self._check_forward_options(
             key_padding_mask, need_weights, average_attn_weights
         )
-        sequence = self.step_mode == "m"
         self._check_inputs(query, key, value, sequence)
-        step = TDModule.multi_step_forward if sequence else TDModule.single_step_forward
-        q = self._split_heads(step(self.q_proj, query))
-        k = self._split_heads(step(self.k_proj, key))
-        v = self._split_heads(step(self.v_proj, value))
+
+        # Both TD kernels consume unmaterialized accumulators, including None.
+        project = (
+            TDLinear.multi_step_functional_forward
+            if sequence
+            else TDLinear.single_step_functional_forward
+        )
+        attend = (
+            self.attention.multi_step_functional_forward
+            if sequence
+            else self.attention.single_step_functional_forward
+        )
+        (q,), qs = project(self.q_proj, (query,), states[4:6])
+        (k,), ks = project(self.k_proj, (key,), states[6:8])
+        (v,), vs = project(self.v_proj, (value,), states[8:10])
         mask = (
             None
             if is_causal
             else self._canonical_mha_attn_mask(attn_mask, query.shape[-3])
         )
-        attn = step(self.attention, q, k, v, attn_mask=mask, is_causal=is_causal)
-        return step(self.out_proj, self._merge_heads(attn)), None
+        (attn,), core = attend(
+            (self._split_heads(q), self._split_heads(k), self._split_heads(v)),
+            states[:4],
+            attn_mask=mask,
+            is_causal=is_causal,
+        )
+        (out,), os = project(self.out_proj, (self._merge_heads(attn),), states[10:])
+        return (out, None), (*core, *qs, *ks, *vs, *os)
 
     def extra_repr(self) -> str:
         return (

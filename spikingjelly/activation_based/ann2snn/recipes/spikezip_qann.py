@@ -277,17 +277,77 @@ class SpikeZIPSoftmax(TDSoftmax):
         super().__init__(dim=dim, step_mode="s")
 
 
-def _attention_sequence(x: torch.Tensor, mode: str) -> bool:
-    sequence = mode == "m"
-    if x.ndim != (4 if sequence else 3):
-        raise ValueError(
-            f"SpikeZIP attention received input shape {tuple(x.shape)} in mode {mode!r}. "
-            "Use functional.set_step_mode for [B, L, E] or [T, B, L, E] inputs."
+def _step(module, x, states, mode):
+    inputs = (x,)
+    prepared = module.materialize_states(inputs, states, mode)
+    if mode == "s":
+        (out,), updated = module.single_step_functional_forward(inputs, prepared)
+    else:
+        (out,), updated = module.multi_step_functional_forward(inputs, prepared)
+    return out, updated
+
+
+def _quantize(node, x, states, mode):
+    out, updated = _step(node, x, states, mode)
+    # A sequence differences against the incoming sum. A single step uses
+    # the sum after the current spike in the product rule.
+    acc = states[1] if mode == "m" else updated[1]
+    total = None if acc is None else acc * node.q_threshold.to(dtype=acc.dtype)
+    return out, total, updated
+
+
+class _SpikeZIPAttention(base.MemoryModule):
+    propagate_step_mode = False
+
+    def _managed(self, x, mode, **kwargs):
+        owners = (
+            self,
+            *(m for m in self.children() if isinstance(m, base.MemoryModule)),
         )
-    return sequence
+        states = tuple(base._snapshot_memories(owners))
+        outputs, updated = self._attention(x, states, mode, **kwargs)
+        base._load_memories(owners, updated)
+        return outputs
+
+    def single_step_forward(
+        self, x: torch.Tensor, **kwargs: object
+    ) -> tuple[torch.Tensor, ...]:
+        return self._managed(x, "s", **kwargs)
+
+    def multi_step_forward(
+        self, x_seq: torch.Tensor, **kwargs: object
+    ) -> tuple[torch.Tensor, ...]:
+        return self._managed(x_seq, "m", **kwargs)
+
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        return self._attention(inputs[0], states, "s", **kwargs)
+
+    def multi_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        return self._attention(inputs[0], states, "m", **kwargs)
+
+    def _check_inputs(self, x, states, mode, count):
+        if len(states) != count:
+            raise ValueError(
+                f"{self._get_name()} expected {count} states, got {len(states)}."
+            )
+        if x.ndim != (4 if mode == "m" else 3):
+            raise ValueError(
+                f"SpikeZIP attention received input shape {tuple(x.shape)} in mode {mode!r}. "
+                "Use functional.set_step_mode for [B, L, E] or [T, B, L, E] inputs."
+            )
 
 
-class SpikeZIPRobertaSelfAttention(nn.Module):
+class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
     def __init__(self, source: nn.Module, level: int) -> None:
         r"""
         **API Language** - :ref:`中文 <spikezip-roberta-init-cn>` | :ref:`English <spikezip-roberta-init-en>`
@@ -299,7 +359,7 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
         * **中文**
 
         从 RoBERTa 量化注意力层复制投影与量化参数，初始为单步模式。
-        ``mask_time.t`` 记录已完成的步数。调用 ``functional.reset_net`` 重置全层。
+        ``t`` 记录已完成的步数。调用 ``functional.reset_net`` 重置全层。
 
         :param source: 具有 :class:`SpikeZIPTFQANNRecipe` 所需投影和量化器的源层。
         :type source: torch.nn.Module
@@ -314,7 +374,7 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
         * **English**
 
         Copy projections and quantizer settings from a quantized RoBERTa
-        attention layer. Start in single-step mode. ``mask_time.t`` counts
+        attention layer. Start in single-step mode. ``t`` counts
         completed steps. Call ``functional.reset_net`` to reset the whole layer.
 
         :param source: Source layer with projections and quantizers required by
@@ -334,8 +394,7 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
                 self.num_attention_heads * self.attention_head_size,
             )
         )
-        self.mask_time = base.MemoryModule()
-        self.mask_time.register_memory("t", 0)
+        self.register_memory("t", 0)
         self.query = SpikeZIPLinear(source.query, level)
         self.key = SpikeZIPLinear(source.key, level)
         self.value = SpikeZIPLinear(source.value, level)
@@ -346,6 +405,7 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
         self.after_attn_if = STBIFNode.from_quantizer(source.after_attn_quan)
         self.softmax = SpikeZIPSoftmax(dim=-1)
         self.dropout = copy.deepcopy(getattr(source, "dropout", nn.Identity()))
+        base._check_stateless(self.dropout, "dropout")
         self.position_embedding_type = getattr(
             source,
             "position_embedding_type",
@@ -425,70 +485,58 @@ class SpikeZIPRobertaSelfAttention(nn.Module):
         :raises ValueError: For an input rank inconsistent with the mode, cross
             attention, decoder caches or head masks.
         """
-        sequence = _attention_sequence(hidden_states, self.query.step_mode)
-        attention_mask = kwargs.get("attention_mask")
-        head_mask = kwargs.get("head_mask")
-        encoder_hidden_states = kwargs.get("encoder_hidden_states")
-        encoder_attention_mask = kwargs.get("encoder_attention_mask")
-        past_key_value = kwargs.get("past_key_value")
-        output_attentions = kwargs.get("output_attentions", False)
-        self._validate_inputs(
-            head_mask,
-            encoder_hidden_states,
-            encoder_attention_mask,
-            past_key_value,
-        )
-        if sequence:
-            q_start, k_start, v_start = (
-                self.transpose_for_scores(node.accumulated)
-                if node.acc_q is not None
-                else None
-                for node in (self.query_if, self.key_if, self.value_if)
-            )
-            attn_start = (
-                self.attn_if.accumulated if self.attn_if.acc_q is not None else None
-            )
-        query_layer = self.transpose_for_scores(
-            self.query_if(self.query(hidden_states))
-        )
-        key_layer = self.transpose_for_scores(self.key_if(self.key(hidden_states)))
-        value_layer = self.transpose_for_scores(
-            self.value_if(self.value(hidden_states))
-        )
+        return super().forward(hidden_states, **kwargs)
 
-        if sequence:
-            scores = _matmul_sequence_delta(
-                query_layer, key_layer, q_start, k_start, transpose_b=True
-            )
-        else:
-            q_sum = self.transpose_for_scores(self.query_if.accumulated)
-            k_sum = self.transpose_for_scores(self.key_if.accumulated)
-            scores = _matmul_delta(query_layer, key_layer, q_sum, k_sum, True)
-        scores = scores / math.sqrt(self.attention_head_size)
-        if attention_mask is not None and self.mask_time.t == 0:
+    def _attention(self, hidden_states, states, mode, **kwargs):
+        self._check_inputs(hidden_states, states, mode, 22)
+        self._validate_inputs(
+            kwargs.get("head_mask"),
+            kwargs.get("encoder_hidden_states"),
+            kwargs.get("encoder_attention_mask"),
+            kwargs.get("past_key_value"),
+        )
+        sequence = mode == "m"
+        matmul = _matmul_sequence_delta if sequence else _matmul_delta
+        query, qs = _step(self.query, hidden_states, states[1:4], mode)
+        key, ks = _step(self.key, hidden_states, states[4:7], mode)
+        value, vs = _step(self.value, hidden_states, states[7:10], mode)
+        q, q_sum, qi = _quantize(self.query_if, query, states[10:12], mode)
+        k, k_sum, ki = _quantize(self.key_if, key, states[12:14], mode)
+        v, v_sum, vi = _quantize(self.value_if, value, states[14:16], mode)
+        scores = matmul(
+            self.transpose_for_scores(q),
+            self.transpose_for_scores(k),
+            self.transpose_for_scores(q_sum) if q_sum is not None else None,
+            self.transpose_for_scores(k_sum) if k_sum is not None else None,
+            transpose_b=True,
+        ) / math.sqrt(self.attention_head_size)
+        attention_mask = kwargs.get("attention_mask")
+        if attention_mask is not None and states[0] == 0:
             if sequence:
                 scores[0] = scores[0] + attention_mask
             else:
                 scores = scores + attention_mask
-        attention_probs = self.attn_if(self.dropout(self.softmax(scores)))
-        if sequence:
-            context = _matmul_sequence_delta(
-                attention_probs, value_layer, attn_start, v_start
-            )
-        else:
-            context = _matmul_delta(
-                attention_probs,
-                value_layer,
-                self.attn_if.accumulated,
-                self.transpose_for_scores(self.value_if.accumulated),
-            )
-        context = self.after_attn_if(context).transpose(-3, -2).contiguous()
+        probs, softmax = _step(self.softmax, scores, states[20:22], mode)
+        probs, attn_sum, ai = _quantize(
+            self.attn_if, self.dropout(probs), states[16:18], mode
+        )
+        context = matmul(
+            probs,
+            self.transpose_for_scores(v),
+            attn_sum,
+            self.transpose_for_scores(v_sum) if v_sum is not None else None,
+        )
+        context, after = _step(self.after_attn_if, context, states[18:20], mode)
+        context = context.transpose(-3, -2).contiguous()
         context = context.view(*context.size()[:-2], self.all_head_size)
-        self.mask_time.t += hidden_states.shape[0] if sequence else 1
-        return (context, attention_probs) if output_attentions else (context,)
+        outputs = (
+            (context, probs) if kwargs.get("output_attentions", False) else (context,)
+        )
+        t = states[0] + (hidden_states.shape[0] if sequence else 1)
+        return outputs, (t, *qs, *ks, *vs, *qi, *ki, *vi, *ai, *after, *softmax)
 
 
-class SpikeZIPViTSelfAttention(nn.Module):
+class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
     def __init__(self, source: nn.Module, level: int) -> None:
         r"""
         **API Language** - :ref:`中文 <spikezip-vit-init-cn>` | :ref:`English <spikezip-vit-init-en>`
@@ -538,15 +586,11 @@ class SpikeZIPViTSelfAttention(nn.Module):
         self.after_attn_if = STBIFNode.from_quantizer(source.after_attn_quan)
         self.proj_if = STBIFNode.from_quantizer(source.quan_proj)
         self.attn_drop = copy.deepcopy(getattr(source, "attn_drop", nn.Identity()))
+        base._check_stateless(self.attn_drop, "attn_drop")
         self.proj_drop = copy.deepcopy(getattr(source, "proj_drop", nn.Identity()))
+        base._check_stateless(self.proj_drop, "proj_drop")
         if self.is_softmax:
             self.softmax = SpikeZIPSoftmax(dim=-1)
-
-    def _split_qkv(
-        self, x: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        qkv = self.qkv(x).reshape(*x.shape[:-1], 3, self.num_heads, self.head_dim)
-        return qkv.movedim(-3, 0).transpose(-3, -2).unbind(0)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         r"""
@@ -587,50 +631,42 @@ class SpikeZIPViTSelfAttention(nn.Module):
         :rtype: torch.Tensor
         :raises ValueError: If the input rank is inconsistent with the step mode.
         """
-        sequence = _attention_sequence(x, self.qkv.step_mode)
-        if sequence:
-            q_start, k_start, v_start, attn_start = (
-                node.accumulated if node.acc_q is not None else None
-                for node in (self.q_if, self.k_if, self.v_if, self.attn_if)
-            )
-            if q_start is not None:
-                q_start = q_start * self.scale
-            if not self.is_softmax and attn_start is not None:
-                attn_start = attn_start / x.shape[-2]
-        query, key, value = self._split_qkv(x)
-        query = self.q_if(query) * self.scale
-        key = self.k_if(key)
-        value = self.v_if(value)
+        return super().forward(x)
 
-        if sequence:
-            attention = _matmul_sequence_delta(
-                query, key, q_start, k_start, transpose_b=True
-            )
-        else:
-            attention = _matmul_delta(
-                query,
-                key,
-                self.q_if.accumulated * self.scale,
-                self.k_if.accumulated,
-                True,
-            )
+    def single_step_forward(self, x: torch.Tensor) -> torch.Tensor:
+        return super().single_step_forward(x)[0]
+
+    def multi_step_forward(self, x_seq: torch.Tensor) -> torch.Tensor:
+        return super().multi_step_forward(x_seq)[0]
+
+    def _attention(self, x, states, mode):
+        self._check_inputs(x, states, mode, 20 if self.is_softmax else 18)
+        matmul = _matmul_sequence_delta if mode == "m" else _matmul_delta
+        qkv, qs = _step(self.qkv, x, states[:3], mode)
+        qkv = qkv.reshape(*x.shape[:-1], 3, self.num_heads, self.head_dim)
+        q, k, v = qkv.movedim(-3, 0).transpose(-3, -2).unbind(0)
+        q, q_sum, qi = _quantize(self.q_if, q, states[6:8], mode)
+        k, k_sum, ki = _quantize(self.k_if, k, states[8:10], mode)
+        v, v_sum, vi = _quantize(self.v_if, v, states[10:12], mode)
+        if q_sum is not None:
+            q_sum = q_sum * self.scale
+        attention = matmul(q * self.scale, k, q_sum, k_sum, transpose_b=True)
+        softmax = ()
         if self.is_softmax:
-            attention = self.attn_if(self.softmax(attention))
-        else:
-            attention = self.attn_if(attention) / x.shape[-2]
-        attention = self.attn_drop(attention)
-        if sequence:
-            context = _matmul_sequence_delta(attention, value, attn_start, v_start)
-        else:
-            attention_sum = self.attn_if.accumulated
-            if not self.is_softmax:
-                attention_sum = attention_sum / x.shape[-2]
-            context = _matmul_delta(
-                attention, value, attention_sum, self.v_if.accumulated
-            )
-
-        context = self.after_attn_if(context).transpose(-3, -2).reshape(x.shape)
-        return self.proj_if(self.proj_drop(self.proj(context)))
+            attention, softmax = _step(self.softmax, attention, states[18:], mode)
+        attention, attn_sum, ai = _quantize(
+            self.attn_if, attention, states[12:14], mode
+        )
+        if not self.is_softmax:
+            attention = attention / x.shape[-2]
+            if attn_sum is not None:
+                attn_sum = attn_sum / x.shape[-2]
+        context = matmul(self.attn_drop(attention), v, attn_sum, v_sum)
+        context, after = _step(self.after_attn_if, context, states[14:16], mode)
+        context = context.transpose(-3, -2).reshape(x.shape)
+        projection, ps = _step(self.proj, context, states[3:6], mode)
+        out, pi = _step(self.proj_if, self.proj_drop(projection), states[16:18], mode)
+        return (out,), (*qs, *ps, *qi, *ki, *vi, *ai, *after, *pi, *softmax)
 
 
 def _is_roberta_qattention(module: nn.Module) -> bool:
@@ -696,24 +732,49 @@ def _spikezip_vit_patch_embed(model: nn.Module, x: torch.Tensor) -> torch.Tensor
     return x
 
 
+class _ViTTokens(base.MemoryModule):
+    def __init__(self):
+        super().__init__()
+        self.register_memory("t", 0)
+
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        hidden, token, pos = inputs
+        (t,) = states
+        cls = token.expand(hidden.shape[0], -1, -1)
+        if t:
+            cls, pos = torch.zeros_like(cls), torch.zeros_like(pos)
+        return (torch.cat((cls, hidden), dim=-2) + pos,), (t + 1,)
+
+    def multi_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        hidden, token, pos = inputs
+        (t,) = states
+        cls_input = token.new_zeros(
+            (hidden.shape[0], hidden.shape[1], *token.shape[1:])
+        )
+        pos_input = pos.new_zeros((hidden.shape[0], *pos.shape))
+        if t == 0:
+            cls_input[0], pos_input[0] = token, pos
+        return (torch.cat((cls_input, hidden), dim=-2) + pos_input,), (
+            t + hidden.shape[0],
+        )
+
+
 def _spikezip_vit_forward_features(self: nn.Module, x: torch.Tensor) -> torch.Tensor:
     if x.dim() not in (4, 5):
         raise ValueError("SpikeZIP ViT forward expects [B,C,H,W] or [T,B,C,H,W].")
 
     hidden = _spikezip_vit_patch_embed(self, x)
-    cls = self.cls_token.expand(hidden.shape[-3], -1, -1)
-    first = self._spikezip_tokens.t == 0
-    if x.dim() == 5:
-        cls_input = cls.new_zeros((x.shape[0], *cls.shape))
-        pos_input = self.pos_embed.new_zeros((x.shape[0], *self.pos_embed.shape))
-        if first:
-            cls_input[0] = cls
-            pos_input[0] = self.pos_embed
-    else:
-        cls_input = cls if first else torch.zeros_like(cls)
-        pos_input = self.pos_embed if first else torch.zeros_like(self.pos_embed)
-    self._spikezip_tokens.t += x.shape[0] if x.dim() == 5 else 1
-    hidden = torch.cat((cls_input, hidden), dim=-2) + pos_input
+    hidden = self._spikezip_tokens(hidden, self.cls_token, self.pos_embed)
     pos_drop = getattr(self, "pos_drop", None)
     if pos_drop is not None:
         hidden = pos_drop(hidden)
@@ -743,8 +804,7 @@ def _patch_spikezip_vit_forward(model: nn.Module) -> None:
 
     if hasattr(model, "attn"):
         model.attn_norm = copy.deepcopy(model.norm)
-    model._spikezip_tokens = base.MemoryModule()
-    model._spikezip_tokens.register_memory("t", 0)
+    model._spikezip_tokens = _ViTTokens()
     model.forward_features = types.MethodType(_spikezip_vit_forward_features, model)
     model.forward = types.MethodType(_spikezip_vit_forward, model)
 

@@ -46,8 +46,6 @@ SpikingJelly's **containers** wrap common network architectures and support both
      - SeqToANNContainer whose time dimension is placed at the last.
    * - :class:`StepModeContainer <spikingjelly.activation_based.layer.container.StepModeContainer>`
      - Container that sets the step mode for all contained modules.
-   * - :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`
-     - Feed the previous output into a custom input function at every step.
    * - :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`
      - Container for element-wise recurrent connections.
    * - :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`

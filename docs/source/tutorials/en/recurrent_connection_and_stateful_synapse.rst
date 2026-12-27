@@ -12,12 +12,11 @@ Recurrent connection is the connection from outputs to inputs, e.g., the SRNN(re
 .. image:: ../../_static/tutorials/15_recurrent_connection_and_stateful_synapse/SRNN_example.*
     :width: 100%
 
-:class:`~spikingjelly.activation_based.layer.RecurrentContainer` calls
-``combine(previous, current)`` with the previous output and current input, then
-passes the result to ``sub_module``. The default ``torch.add`` expects matching
-input and output shapes. For a different output width, specify ``out_features``
-and a ``combine`` that handles both widths. Implement stateful feedback as an
-``nn.Module`` so the network can manage its states.
+:class:`~spikingjelly.activation_based.layer.ElementWiseRecurrentContainer`
+calls ``element_wise_function(previous, current)`` before running the body.
+Input and output must have the same shape. A stateful body or feedback
+function must supply an explicit transition. A standard single-input,
+single-output ``nn.Sequential`` can also serve as the body.
 
 Let :math:`x[t]` denote the external input and :math:`i[t]` and :math:`y[t]`
 the input and output of the wrapped module at step :math:`t`.
@@ -28,7 +27,7 @@ the input and output of the wrapped module at step :math:`t`.
 
 where :math:`f` is a user-defined element-wise function. We regard :math:`y[-1] = 0`.
 
-Use ``RecurrentContainer`` to wrap one IF neuron. We set the element-wise function as addition:
+Use ``ElementWiseRecurrentContainer`` to wrap one IF neuron. We set the element-wise function as addition:
 
 .. math::
 
@@ -44,7 +43,7 @@ The external inputs are :math:`x[t]=[1.5, 0, ..., 0]`:
     T = 8
     N = 1
 
-    net = layer.RecurrentContainer(neuron.IFNode())
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add)
     print(net)
     x = torch.zeros([T, N])
     x[0] = 1.5
@@ -66,8 +65,8 @@ The network produces the following spikes.
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
 
-The feedback ``history.y`` and the voltage ``sub_module.v`` have separate owners.
-Use ``net.history.reset()`` to clear only feedback, ``functional.reset_net(net)``
+The feedback ``y`` and the voltage ``sub_module.v`` have separate owners.
+Use ``net.reset()`` to clear only feedback, ``functional.reset_net(net)``
 to reset both, and ``functional.detach_net(net)`` to truncate both gradient paths.
 Reset the network before reuse if a normal call fails midway through a sequence.
 Explicit calls restore the original states even on failure.

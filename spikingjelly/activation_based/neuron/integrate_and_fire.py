@@ -24,7 +24,7 @@ class SimpleIFNode(SimpleBaseNode):
         detach_reset: bool = False,
         step_mode: str = "s",
     ) -> None:
-        """
+        r"""
         **API Language** - :ref:`中文 <SimpleIFNode.__init__-cn>` | :ref:`English <SimpleIFNode.__init__-en>`
 
         ----
@@ -34,6 +34,11 @@ class SimpleIFNode(SimpleBaseNode):
         * **中文**
 
         基于 :class:`SimpleBaseNode` 充电-放电-重置接口的纯 PyTorch IF 实现。
+
+        神经元充电的微分方程：
+
+        .. math::
+            H[t] = V[t-1] + X[t]
 
         :param v_threshold: 神经元阈值电压
         :type v_threshold: float
@@ -56,6 +61,11 @@ class SimpleIFNode(SimpleBaseNode):
         A pure-PyTorch IF implementation built on the charge-fire-reset interface
         of :class:`SimpleBaseNode`.
 
+        The differential equation for neuronal charge:
+
+        .. math::
+            H[t] = V[t-1] + X[t]
+
         :param v_threshold: Threshold voltage of the neuron
         :type v_threshold: float
         :param v_reset: Reset voltage of the neuron
@@ -72,41 +82,8 @@ class SimpleIFNode(SimpleBaseNode):
             v_threshold, v_reset, surrogate_function, detach_reset, step_mode
         )
 
-    def neuronal_charge(self, x: torch.Tensor):
-        r"""
-        **API Language** - :ref:`中文 <SimpleIFNode.neuronal_charge-cn>` | :ref:`English <SimpleIFNode.neuronal_charge-en>`
-
-        ----
-
-        .. _SimpleIFNode.neuronal_charge-cn:
-
-        * **中文**
-
-        神经元充电的微分方程：
-
-        .. math::
-            H[t] = V[t-1] + X[t]
-
-        :param x: 输入电压
-        :type x: torch.Tensor
-        :return: None（膜电位更新存储在 ``self.v`` 中）
-
-        ----
-
-        .. _SimpleIFNode.neuronal_charge-en:
-
-        * **English**
-
-        The differential equation for neuronal charge:
-
-        .. math::
-            H[t] = V[t-1] + X[t]
-
-        :param x: Input voltage
-        :type x: torch.Tensor
-        :return: None (membrane potential is stored in ``self.v``)
-        """
-        self.v = self.v + x
+    def _charge(self, x, v):
+        return v + x
 
 
 class IFNode(BaseNode):
@@ -595,6 +572,7 @@ class ActivationAwareIFNode(base.MemoryModule):
         self.detach_reset = detach_reset
         if surrogate_function is None:
             surrogate_function = surrogate.Sigmoid()
+        base._check_stateless(surrogate_function, "surrogate_function")
         self.surrogate_function = surrogate_function
         if v_reset is None:
             self.register_memory("v", 0.0)

@@ -127,9 +127,17 @@ changes stop at the MHA. Internal steps bypass child module hooks, so apply
 monitors and gradient checkpointing to the whole MHA. Reset, detach and
 state extraction still reach all children.
 
+``op.functional_forward((q, k, v), states)`` 接收 12 个状态，返回
+``((out, None), next_states)``。``op.reset()`` 不清空子层，请用
+``functional.reset_net(op)`` 重置整个算子。
+
+``op.functional_forward((q, k, v), states)`` takes 12 states and returns
+``((out, None), next_states)``. Use ``functional.reset_net(op)`` to reset
+the entire operator. A local ``op.reset()`` leaves the children unchanged.
+
 多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
 本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
-``(q_cum, k_cum, v_cum, y_cum)``。多头注意力由多个叶子组成，
+``(q_cum, k_cum, v_cum, y_cum)``。多头注意力的本地状态为空，
 ``op.attention`` 保存投影并分头后的 Q/K/V，``op.attention.x_cum`` 可读取它们。
 ``base.extract_memories`` 还会在其后依次提取 Q、K、V 和输出投影各自的
 ``(x_cum, y_cum)``。恢复旧的显式状态时，展开原来的输入元组。若尚未初始化，

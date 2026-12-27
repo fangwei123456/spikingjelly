@@ -53,12 +53,32 @@ optimization through model builders.
 
 - **Step modes.** `'s'` processes one step, `[N, *]`; `'m'` processes a time-major
   sequence, `[T, N, *]`.
-- **State ownership.** Each built-in `MemoryModule` is a leaf with respect to
-  memory. It may have ordinary child operators, but no `MemoryModule` descendant.
-  A storage-only leaf needs no forward method. Compose leaves with `nn.Module`
-  and use `StepModule` when a container must schedule its own time steps.
-  A leaf's optional `functional_forward` consumes and returns exactly its own
-  registered slots, in order, without reading or advancing live memories.
+- **State ownership.** `MemoryModule` instances can nest across ordinary modules.
+  Each instance registers, resets and detaches its local slots. A composite can
+  have zero local slots. A monitor reference does not transfer ownership.
+- **Fixed layout.** A subtree's state is a flat tuple. Visit local memories first
+  in registration order, then children in registration order, depth first.
+  A queue is one slot regardless of length. Keep paths, slot names, meanings,
+  order and queue kinds fixed across steps, modes, training and evaluation.
+  Values can be initialized lazily. When structural edits change the layout,
+  rebuild affected containers and replay functions and extract fresh states.
+  Length alone cannot detect a permutation.
+- **Native transitions.** Every concrete memory module implements
+  `functional_forward(inputs, states) -> (outputs, updated_states)` for each
+  supported mode. Materialize local slots using the actual inputs, passing
+  the remaining slots through unchanged. The transition reads and returns the
+  full subtree without reading or writing live memories, recording trajectories
+  or mutating input states. Composite authors implement child calls and state
+  packing explicitly. They cannot substitute live states or call the network
+  replay adapter. Determine dynamic slice boundaries at assembly, outside the
+  time loop. Reject unsupported stateful children, including custom blocks
+  without a matching explicit transition.
+- **Managed calls.** The default single and multi-step methods read and commit
+  local slots only. Multi-step uses the explicit sequence transition. Its
+  default loops over explicit single steps for time-aligned inputs. A composite
+  defines its own sequence and managed entry points. Open containers invoke
+  children normally to preserve monitoring. Closed attention operators commit
+  the complete transition once after success.
 - **Memory.** `MemoryModule` registers tensors and `base.TensorQueue` histories.
   `None` supports lazy tensor initialization. Python integers and floats support
   scalar initial values and counters. Registration fixes whether a memory is a
@@ -101,42 +121,41 @@ optimization through model builders.
   matching states. Scalar initialization and dtype/device conversion still apply.
 - **Managed and explicit forms.** `base.to_functional_forward` turns a managed network
   into an explicit-state call, which `memopt` relies on. It collects owners once,
-  warns about user-defined nesting, and rejects multiple paths to the same
-  stateful instance. Sharing parameters and calling a leaf across time are valid.
+  as do checkpoint wrappers. State enumeration, extraction, loading and
+  explicit preparation reject multiple paths to one owner with registered
+  slots. Shared parameters and repeated calls across time are valid.
   Reconvert after changing topology or registrations. The default call uses
   the ordinary PyTorch module, including hooks, overrides and tuple handling.
   Temporary bindings require exclusive use. RNG, buffers and hook side effects
   are separate from registered memories.
-  `FlexSN.functional_forward` binds its current registered static tensors when
-  omitted; its lower-level step methods require them explicitly.
+  `FlexSN` binds the current registered static tensors when omitted, including
+  in its low-level single and multi-step methods.
   Checkpoint buffer snapshots preserve gradients and commit updates once.
   Non-leaf buffer commits rebind shared module aliases without modifying autograd
   sources; leaf buffers retain their objects and are updated in-place.
   FlexSN tracing isolates compiler probes from the caller's saved-tensor hooks,
   and its one-time CUDA implementation selection runs eagerly while `torch.compile`
   traces (Torch 2.11 and later) or outside the compiled graph (earlier versions).
-- **Step modes and nesting.** A `StepModule` selects how it processes an input.
-  Ordinary compositions use `nn.Module`. Nesting is valid when a module owns
-  the schedule for its children. Mode assignment and single-step validation
-  walk through ordinary blocks and stop at these schedulers, including
-  `TDMultiheadAttention`. User modules keep recursive mode configuration by
-  default. Reset, detach and memory traversal still visit all state owners.
+- **Step modes and nesting.** Both `StepModule` and `MemoryModule` allow nesting.
+  Direct assignment changes only the receiver. `functional.set_step_mode` and
+  single-step validation traverse ordinary blocks. They process the current
+  module and descend only if `propagate_step_mode` is true (the default).
+  Scheduling boundaries have no effect on reset, detach or memory traversal.
   Use separate instances when two paths require different modes.
   Evaluation Conv–BatchNorm fusion traces through built-in
   `StepModeContainer` children in single-step mode, where they act as ordinary
   sequences. Multi-step containers and atomic step layers remain leaves.
 
-- **Recurrent scheduling.** `RecurrentContainer` calls
-  `sub_module(combine(previous, current))` and commits `history.y` after each
-  successful step. Its children stay in single-step mode. The shape must
-  match the input except for a declared output width. The linear form
-  preserves `rc(cat(current, previous))`, including parameter order. Reset
-  the network after a failed managed call. Use `history.reset()` only when
-  clearing feedback independently.
-- **DropConnect state.** `DropConnectLinear` runs its activation once per step,
-  including before sample averaging at evaluation. Its `masks` leaf and the
-  activation are siblings. With `invariant=True`, it caches boolean masks until
-  reset and applies them to current parameters, including for FPTT replay.
+- **Recurrent scheduling.** Both containers own `y`. State order is `y`,
+  body, then any state of the element-wise function. Run the function with
+  `(previous, current)` before the body. The linear form preserves
+  `rc(cat(current, previous))` and parameter order. Reject inconsistent
+  feedback shapes before broadcasting. A managed failure can leave completed
+  steps committed. Reset the tree before reuse.
+- **DropConnect state.** `DropConnectLinear` owns the weight and optional
+  bias mask slots, followed by the activation subtree. It runs the activation
+  once per step, before sample averaging in evaluation. With `invariant=True`,
+  it caches boolean masks until reset and applies them to current parameters, including for FPTT replay.
   Reinitialize old explicit invariant states. Subclasses customize mask
   sampling with `_sample_masks(batch_size)`. Non-invariant training calls
   `drop(batch_size)` each step and keeps the mask slots empty.
@@ -144,8 +163,9 @@ optimization through model builders.
 ## Other modules
 
 - **`learning`** holds local plasticity learners and gradient-based online training
-  (FPTT, OTTT, SLTT). Learners consume `monitor` records, and OTTT layers stay in
-  `layer`.
+  (FPTT, OTTT, SLTT). Plasticity transitions take activity, optional reward
+  and explicit traces. Only `step` consumes monitor records and optionally
+  writes the negative update to the weight gradient. OTTT layers stay in `layer`.
 - **`monitor`** records values through hooks, and `profiler` measures memory and CUDA
   time.
 - **`rnn`, `encoding`, `quantize`** hold spiking RNNs, input encoders and quantization

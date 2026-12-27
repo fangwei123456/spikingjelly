@@ -12,11 +12,10 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 .. image:: ../../_static/tutorials/15_recurrent_connection_and_stateful_synapse/SRNN_example.*
     :width: 100%
 
-:class:`~spikingjelly.activation_based.layer.RecurrentContainer` 将上一步的输出
-和本步输入依次交给 ``combine(previous, current)``，再用 ``sub_module``
-计算本步输出。默认的 ``torch.add`` 要求每步输入、输出同形。
-若输出末维的宽度不同，请传入 ``out_features`` 和能处理这两种宽度的
-``combine``。有状态的组合函数应写成 ``nn.Module``，以便一起管理其状态。
+:class:`~spikingjelly.activation_based.layer.ElementWiseRecurrentContainer`
+先计算 ``element_wise_function(previous, current)``，再将结果传给子模块。
+每步输入和输出需要同形。有状态的子模块或反馈函数必须提供显式转移，
+也可以使用标准单输入、单输出的 ``nn.Sequential`` 作为子模块。
 
 记本步外部输入为 :math:`x[t]`，子模块的输入和输出分别为 :math:`i[t]` 和
 :math:`y[t]`，则
@@ -27,7 +26,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 
 其中 :math:`f` 是用户自定义的逐元素操作。默认 :math:`y[-1] = 0`。
 
-用 ``RecurrentContainer`` 包装一个 IF 神经元，逐元素操作设置为加法，因而
+用 ``ElementWiseRecurrentContainer`` 包装一个 IF 神经元，逐元素操作设置为加法，因而
 
 .. math::
 
@@ -43,7 +42,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
     T = 8
     N = 1
 
-    net = layer.RecurrentContainer(neuron.IFNode())
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add)
     print(net)
     x = torch.zeros([T, N])
     x[0] = 1.5
@@ -65,8 +64,8 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
 
-反馈 ``history.y`` 和神经元的 ``sub_module.v`` 分别登记。
-``net.history.reset()`` 仅清除反馈，``functional.reset_net(net)`` 重置两者。
+反馈 ``y`` 和神经元的 ``sub_module.v`` 分别登记。
+``net.reset()`` 仅清除反馈，``functional.reset_net(net)`` 重置两者。
 截断反向传播时用 ``functional.detach_net(net)`` 同时分离两条梯度路径。
 若普通前向在序列中途失败，请在复用前重置网络。显式调用时即使抛出异常，
 也会恢复调用前的状态。

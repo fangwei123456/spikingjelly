@@ -178,7 +178,7 @@ def _step_mode_modules(net: nn.Module) -> Iterator[nn.Module]:
     while modules:
         m = modules.pop()
         yield m
-        if not getattr(type(m), "_manages_child_step_mode", False):
+        if getattr(m, "propagate_step_mode", True):
             modules.extend(reversed(tuple(m.children())))
 
 
@@ -195,19 +195,8 @@ def set_step_mode(net: nn.Module, step_mode: str):
     将 ``net`` 中所有具有 ``step_mode`` 属性的模块的步进模式设置为
     ``step_mode`` 。
 
-    .. note::
-
-        :class:`StepModeContainer <spikingjelly.activation_based.layer.container.StepModeContainer>`,
-        :class:`MultiStepContainer <spikingjelly.activation_based.layer.container.MultiStepContainer>`,
-        :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
-        :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
-        :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
-        :class:`~spikingjelly.activation_based.ann2snn.operators.TDMultiheadAttention`,
-        :class:`DropConnectLinear <spikingjelly.activation_based.layer.dropout.DropConnectLinear>`,
-        :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
-        :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
-        :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
-        的子模块（不包含包装器本身）的 ``step_mode`` 不会被改变。
+    先设置当前模块，再递归设置其子模块。若当前模块的
+    ``propagate_step_mode`` 为 ``False`` （例如循环容器），则保留其子模块的模式。
 
     若某个模块具有 ``step_mode`` 属性但不是
     :class:`~spikingjelly.activation_based.base.StepModule`，则该函数仍会尝试赋值，
@@ -235,21 +224,9 @@ def set_step_mode(net: nn.Module, step_mode: str):
     Set ``step_mode`` to ``step_mode`` for all modules in ``net`` that expose a
     ``step_mode`` attribute.
 
-    .. admonition:: Note
-        :class: note
-
-        The submodule (not including the container itself) of
-        :class:`StepModeContainer <spikingjelly.activation_based.layer.container.StepModeContainer>`,
-        :class:`MultiStepContainer <spikingjelly.activation_based.layer.container.MultiStepContainer>`,
-        :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
-        :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
-        :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
-        :class:`~spikingjelly.activation_based.ann2snn.operators.TDMultiheadAttention`,
-        :class:`DropConnectLinear <spikingjelly.activation_based.layer.dropout.DropConnectLinear>`,
-        :class:`RecurrentContainer <spikingjelly.activation_based.layer.container.RecurrentContainer>`,
-        :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
-        :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
-        will not be changed.
+    Set the current module first. If its ``propagate_step_mode`` is ``False``
+    (for example, a recurrent container), leave its children unchanged.
+    Otherwise continue recursively.
 
     If a module has a ``step_mode`` attribute but is not an instance of
     :class:`~spikingjelly.activation_based.base.StepModule`, the function still

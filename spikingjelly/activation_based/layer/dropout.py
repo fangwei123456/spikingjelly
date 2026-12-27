@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from .. import base, functional
-from .container import _check_step_mode
+from .container import _check_step_mode, _explicit_step, _step_parts
 
 
 __all__ = ["Dropout", "Dropout2d", "DropConnectLinear"]
@@ -173,28 +173,8 @@ class Dropout2d(Dropout):
         return F.dropout2d(torch.ones_like(x), self.p, training=True)
 
 
-class _DropConnectMasks(base.MemoryModule):
-    def __init__(self, bias: bool) -> None:
-        super().__init__()
-        self.register_memory("weight_mask", None)
-        if bias:
-            self.register_memory("bias_mask", None)
-
-    def _apply(self, fn: Callable[[Tensor], Tensor]) -> "_DropConnectMasks":
-        # Module.type casts boolean tensors too. Keep the new device and mask dtype.
-        names = [
-            name
-            for name, value in self.named_memories()
-            if isinstance(value, Tensor) and value.dtype == torch.bool
-        ]
-        super()._apply(fn)
-        for name in names:
-            self._memories[name] = self._memories[name].bool()
-        return self
-
-
-class DropConnectLinear(nn.Module, base.StepModule):
-    _manages_child_step_mode = True
+class DropConnectLinear(base.MemoryModule):
+    propagate_step_mode = False
 
     def __init__(
         self,
@@ -241,8 +221,8 @@ class DropConnectLinear(nn.Module, base.StepModule):
         :type samples_num: int
 
         :param invariant: 默认 ``False``，训练时每步采样连接。若为 ``True``，首次训练
-            前向在 ``masks`` 中保存布尔掩码，后续每步将同一掩码应用于当前参数。
-            用 ``functional.reset_net(module)`` 重置掩码和激活层。
+            前向在本层保存布尔掩码，后续每步将同一掩码应用于当前参数。
+            ``reset()`` 只清空掩码。用 ``functional.reset_net(module)`` 重置掩码和激活层。
         :type invariant: bool
 
         :param activation: 每步在线性层后运行的单步激活层，默认 ReLU，``None`` 表示不激活。
@@ -287,8 +267,8 @@ class DropConnectLinear(nn.Module, base.StepModule):
 
         :param invariant: With ``False`` (default), training samples connections
             at each step. With ``True``, the first training call stores boolean
-            masks in ``masks`` and reuses them with the current parameters.
-            Call ``functional.reset_net(module)`` to reset masks and activation.
+            masks locally and reuses them with the current parameters.
+            ``reset()`` clears masks only. Call ``functional.reset_net(module)`` to reset both masks and activation.
         :type invariant: bool
 
         :param activation: Single-step activation, ReLU by default. Pass ``None`` to skip it.
@@ -310,12 +290,25 @@ class DropConnectLinear(nn.Module, base.StepModule):
         self.reset_parameters()
 
         self.p = p
-        self.masks = _DropConnectMasks(bias)
+        self.register_memory("weight_mask", None)
+        if bias:
+            self.register_memory("bias_mask", None)
         self.samples_num = samples_num
         self.invariant = invariant
         if isinstance(activation, nn.Module):
             _check_step_mode(activation)
         self.activation = activation
+        base._memory_owners(self)
+        width, self._activation_parts = _step_parts(activation, "activation")
+        self._num_states = len(self._memories) + width
+
+    def _apply(self, fn: Callable[[Tensor], Tensor]) -> "DropConnectLinear":
+        # Module.type casts boolean tensors too. Masks must remain boolean.
+        super()._apply(fn)
+        for name, value in self.named_memories():
+            if value is not None:
+                self._memories[name] = value.bool()
+        return self
 
     def reset_parameters(self) -> None:
         r"""
@@ -406,10 +399,9 @@ class DropConnectLinear(nn.Module, base.StepModule):
             None if self.bias is None else self.bias * bias_mask,
         )
 
-    def _invariant_parameters(self, batch_size: int) -> tuple[Tensor, Optional[Tensor]]:
-        masks = self.masks
-        weight_mask = masks.weight_mask
-        bias_mask = masks.bias_mask if self.bias is not None else None
+    def _invariant_parameters(self, batch_size: int, states: tuple):
+        weight_mask = states[0]
+        bias_mask = states[1] if self.bias is not None else None
         sample = weight_mask is None and bias_mask is None
         if sample:
             if (
@@ -439,16 +431,14 @@ class DropConnectLinear(nn.Module, base.StepModule):
                 "matching the input batch and parameter shapes; reset the "
                 "module or initialize fresh functional states."
             )
-        if sample:
-            masks.weight_mask = weight_mask
-            if self.bias is not None:
-                masks.bias_mask = bias_mask
+        masks = (weight_mask,) if self.bias is None else (weight_mask, bias_mask)
         return (
             self.weight * weight_mask,
             None if self.bias is None else self.bias * bias_mask,
+            masks,
         )
 
-    def _single_step(self, x: Tensor) -> Tensor:
+    def _project(self, x: Tensor, masks: tuple):
         if self.training:
             if x.dim() != 2 or x.shape[1] != self.in_features:
                 raise ValueError(
@@ -456,14 +446,16 @@ class DropConnectLinear(nn.Module, base.StepModule):
                     f"[B, in_features={self.in_features}], got {tuple(x.shape)}."
                 )
             if self.invariant:
-                dropped_w, dropped_b = self._invariant_parameters(x.shape[0])
+                dropped_w, dropped_b, masks = self._invariant_parameters(
+                    x.shape[0], masks
+                )
             else:
                 dropped_w, dropped_b = self.drop(x.shape[0])
-                self.masks.reset()
+                masks = (None,) * len(masks)
             ret = torch.bmm(dropped_w, x.unsqueeze(-1)).squeeze(-1)
             if self.bias is not None:
                 ret = ret + dropped_b
-            return ret if self.activation is None else self.activation(ret)
+            return ret, masks
 
         if not 0 <= self.p <= 1:
             raise ValueError("p must be between 0 and 1")
@@ -483,56 +475,129 @@ class DropConnectLinear(nn.Module, base.StepModule):
                 mu.expand(self.samples_num, *mu.shape),
                 sigma2.sqrt().expand(self.samples_num, *sigma2.shape),
             )
-        if self.activation is not None:
-            samples = self.activation(samples)
-        return samples.mean(dim=0)
+        return samples, masks
 
-    def forward(self, x: Tensor) -> Tensor:
+    def single_step_forward(self, x: Tensor) -> Tensor:
+        out, masks = self._project(x, tuple(self.memories()))
+        if self.activation is not None:
+            out = self.activation(out)
+        base._commit_states(self._memories, masks)
+        return out if self.training else out.mean(dim=0)
+
+    def multi_step_forward(self, x_seq: Tensor) -> Tensor:
+        return functional.multi_step_forward(x_seq, self.single_step_forward)
+
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         r"""
-        **API Language** - :ref:`中文 <DropConnectLinear-forward-cn>` | :ref:`English <DropConnectLinear-forward-en>`
+        **API Language** - :ref:`中文 <DropConnectLinear.single_step_functional_forward-cn>` | :ref:`English <DropConnectLinear.single_step_functional_forward-en>`
 
         ----
 
-        .. _DropConnectLinear-forward-cn:
+        .. _DropConnectLinear.single_step_functional_forward-cn:
 
         * **中文**
 
-        每步独立调用激活层。训练时按样本使用布尔连接掩码，固定模式保留掩码直到重置。
-        评估时保留掩码，对高斯样本先激活再求均值。用 :func:`~spikingjelly.activation_based.base.to_functional_forward`
-        显式传递掩码和激活层的全部状态。
+        传入掩码和激活层状态。评估时先激活再沿采样维求均值。
 
-        :param x: 形状为 ``[B, in_features]`` 或 ``[T, B, in_features]`` 的输入，
-            设备和数据类型须与参数兼容。
-        :type x: torch.Tensor
-        :return: 保留时间维和批维，末维为 ``out_features``，假设激活层保持形状。
-        :rtype: torch.Tensor
-        :raises ValueError: 训练输入或掩码无效，固定模式只重写 ``drop``，
-            或评估时 ``p`` 不在 ``[0, 1]`` 内。
+        :param inputs: ``(x,)``，形状为 ``[B, in_features]``。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 权重掩码、可选偏置掩码及激活层状态。初始掩码为 ``None``。
+        :type states: tuple[object, ...]
+        :param kwargs: 保留的关键字参数。
+        :type kwargs: object
+        :return: 输出元组和更新后的完整状态。
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: 状态数量、训练输入、掩码或评估概率不合法。
 
         ----
 
-        .. _DropConnectLinear-forward-en:
+        .. _DropConnectLinear.single_step_functional_forward-en:
 
         * **English**
 
-        Run the activation once per step. Training uses per-sample boolean masks,
-        retaining them until reset in invariant mode. Evaluation keeps the masks
-        and averages the activated Gaussian samples. Use
-        :func:`~spikingjelly.activation_based.base.to_functional_forward` for the
-        full state of the masks and activation.
+        Pass the masks and activation state. Evaluation averages activated samples.
 
-        :param x: Input of shape ``[B, in_features]`` or ``[T, B, in_features]``,
-            on a device and dtype compatible with the parameters.
-        :type x: torch.Tensor
-        :return: Same time and batch axes, with last dimension ``out_features``
-            for a shape-preserving activation.
-        :rtype: torch.Tensor
-        :raises ValueError: For invalid training inputs or masks, overriding only
-            ``drop`` in invariant mode, or evaluation ``p`` outside ``[0, 1]``.
+        :param inputs: ``(x,)`` of shape ``[B, in_features]``.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Weight mask, optional bias mask, then activation states. Masks start at ``None``.
+        :type states: tuple[object, ...]
+        :param kwargs: Reserved keyword arguments.
+        :type kwargs: object
+        :return: Output tuple and updated subtree states.
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: Invalid state count, training input, masks or evaluation probability.
         """
-        if self.step_mode == "s":
-            return self._single_step(x)
-        return functional.multi_step_forward(x, self._single_step)
+        if len(states) != self._num_states:
+            raise ValueError(
+                f"Expected {self._num_states} DropConnect states, got {len(states)}."
+            )
+        n = len(self._memories)
+        out, masks = self._project(inputs[0], states[:n])
+        tail = states[n:]
+        if self.activation is not None:
+            out, tail = _explicit_step(
+                self.activation, (out,), tail, self._activation_parts
+            )
+        if not self.training:
+            out = out.mean(dim=0)
+        return (out,), (*masks, *tail)
+
+    def multi_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <DropConnectLinear.multi_step_functional_forward-cn>` | :ref:`English <DropConnectLinear.multi_step_functional_forward-en>`
+
+        ----
+
+        .. _DropConnectLinear.multi_step_functional_forward-cn:
+
+        * **中文**
+
+        传入掩码和激活层状态。评估时先激活再沿采样维求均值。
+
+        :param inputs: ``(x_seq,)``，形状为 ``[T, B, in_features]``。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 权重掩码、可选偏置掩码及激活层状态。初始掩码为 ``None``。
+        :type states: tuple[object, ...]
+        :param kwargs: 保留的关键字参数。
+        :type kwargs: object
+        :return: 输出元组和更新后的完整状态。
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: 状态数量、训练输入、掩码或评估概率不合法。
+
+        ----
+
+        .. _DropConnectLinear.multi_step_functional_forward-en:
+
+        * **English**
+
+        Pass the masks and activation state. Evaluation averages activated samples.
+
+        :param inputs: ``(x_seq,)`` of shape ``[T, B, in_features]``.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Weight mask, optional bias mask, then activation states. Masks start at ``None``.
+        :type states: tuple[object, ...]
+        :param kwargs: Reserved keyword arguments.
+        :type kwargs: object
+        :return: Output tuple and updated subtree states.
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: Invalid state count, training input, masks or evaluation probability.
+        """
+        (xs,) = inputs
+        outputs = []
+        for x in xs:
+            (out,), states = self.single_step_functional_forward((x,), states)
+            outputs.append(out)
+        return (torch.stack(outputs),), states
 
     def extra_repr(self) -> str:
         return f"in_features={self.in_features}, out_features={self.out_features}, bias={self.bias is not None}, p={self.p}, invariant={self.invariant}"

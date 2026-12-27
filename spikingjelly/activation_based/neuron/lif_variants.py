@@ -17,7 +17,7 @@ __all__ = [
 ]
 
 
-class GatedLIFNode(base.MemoryModule):
+class GatedLIFNode(base.MemoryModule, base.MultiStepModule):
     def __init__(
         self,
         T: int,
@@ -134,10 +134,10 @@ class GatedLIFNode(base.MemoryModule):
             isinstance(init_v_subreset, float) and init_v_subreset < 1.0
         ) or init_v_subreset is None
 
-        assert step_mode == "m"
         super().__init__()
         if surrogate_function is None:
             surrogate_function = surrogate.Sigmoid()
+        base._check_stateless(surrogate_function, "surrogate_function")
         self.surrogate_function = surrogate_function
         self.step_mode = step_mode
         self.T = T
@@ -920,7 +920,7 @@ class LIAFNode(LIFNode):
 
             该神经元层的输出不是二值脉冲，而是连续值。
 
-        :param act: 激活函数
+        :param act: 不含时间状态的激活函数
         :type act: Callable
 
         :param threshold_related: 是否使用阈值依赖模式（TR mode）。若为 ``True``，输出为 ``y = act(h - v_th)``，
@@ -946,7 +946,7 @@ class LIAFNode(LIFNode):
 
             The outputs of this neuron layer are not binary spikes.
 
-        :param act: the activation function
+        :param act: Activation without temporal state.
         :type act: Callable
 
         :param threshold_related: whether the neuron uses threshold-related (TR) mode. If ``True``, the output is ``y = act(h - v_th)``,
@@ -956,6 +956,7 @@ class LIAFNode(LIFNode):
         Other parameters in `*args, **kwargs` are the same as :class:`LIFNode`.
         """
         super().__init__(*args, **kwargs)
+        base._check_stateless(act, "act")
         self.act = act
         self.threshold_related = threshold_related
 

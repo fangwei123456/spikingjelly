@@ -99,9 +99,9 @@ def _detached_copy(value):
 
 
 def _replay_state(module: nn.Module, incoming: dict, after_main: dict) -> dict:
-    from ..layer.dropout import Dropout, _DropConnectMasks
+    from ..layer.dropout import DropConnectLinear, Dropout
 
-    if not isinstance(module, (Dropout, _DropConnectMasks)):
+    if not isinstance(module, (Dropout, DropConnectLinear)):
         return incoming
     state = dict(incoming)
     for name in _SEQUENCE_MASKS:

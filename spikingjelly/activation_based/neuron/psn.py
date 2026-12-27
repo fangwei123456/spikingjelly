@@ -227,6 +227,7 @@ class MaskedPSN(base.MemoryModule):
         self.T = T
         if surrogate_function is None:
             surrogate_function = surrogate.ATan()
+        base._check_stateless(surrogate_function, "surrogate_function")
         self.surrogate_function = surrogate_function
         weight = torch.zeros([T, T])
         bias = torch.zeros([T, 1])
@@ -454,6 +455,7 @@ class SlidingPSN(base.MemoryModule):
         self.k = k
         if surrogate_function is None:
             surrogate_function = surrogate.ATan()
+        base._check_stateless(surrogate_function, "surrogate_function")
         self.surrogate_function = surrogate_function
 
         if exp_init:

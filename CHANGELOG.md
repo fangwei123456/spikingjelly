@@ -14,7 +14,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.base
 
-- `MemoryModule.functional_forward` checks local states. Use `base.to_functional_forward(net)` for networks and separate instances for independent states, even when sharing weights.
+- `MemoryModule.functional_forward` now takes the entire nested state tuple. Replace local-only tuples with `tuple(base.extract_memories(module))` after resetting the network.
+- State enumeration and replay reject multiple paths to one stateful instance. Use distinct modules and share their parameters instead.
+- `functional.set_step_mode` stops at modules with `propagate_step_mode = False`. Direct `step_mode` assignment affects only the receiver.
 - `to_functional_forward` follows PyTorch module calls, including hooks and overrides. Use a custom `forward` to unpack multiple arguments between sequential layers.
 - `MemoryModule` rejects ordinary container memories. Register independent states separately or store a tensor history in `base.TensorQueue`.
 - Registration fixes whether a memory is a queue. Register `base.TensorQueue()` for an empty history and reserve `None` for lazy tensor initialization.
@@ -23,13 +25,12 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.layer
 
 - Containers now check single-step mode through ordinary nested blocks. Set `functional.set_step_mode(block, "s")` before wrapping the block.
-- `RecurrentContainer` combines the previous output with each input and supports unequal feature widths with custom feedback.
-- Both existing recurrent containers keep their weight keys and store feedback in `history.y`. Use `history.reset()` to clear feedback or `functional.reset_net(container)` to reset all states.
-- `DropConnectLinear` stores connection masks under `masks` and keeps its activation in single-step mode. Use `functional.reset_net(module)` to clear both.
+- Recurrent containers and `DropConnectLinear` include child states in explicit calls. Use `functional.reset_net(module)` to reset both local and child states.
 
 #### spikingjelly.activation_based.ann2snn
 
-- SpikeZIP attention blocks now compose state leaves. Use `functional.set_step_mode` and `functional.reset_net` to configure or reset the whole tree.
+- SpikeZIP attention accepts explicit state and resumes cumulative products and static inputs across chunks. Reinitialize converted ViT runtime states to include the token counter.
+- Native `TDMultiheadAttention.functional_forward` returns `((out, None), next_states)`. Use `functional.reset_net(op)` to reset all five children.
 - `TDMultiheadAttention` keeps projected accumulators in `attention` and retains the flat state order. Set the mode, attach hooks and apply checkpointing on the whole MHA.
 - Built-in multi-input TD operators store cumulative inputs separately and expose `x_cum` as a read-only property. Unpack the old tuple before `y_cum` when restoring initialized explicit states.
 - Custom multi-input `TDModule` subclasses must now declare `input_memory_names` in positional input order, for example `("a_cum", "b_cum")`.
@@ -98,6 +99,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.learning
 
+- STDP, MSTDP and MSTDPET learners accept explicit activities and traces without consuming monitor records or updating weight gradients.
 - `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
 - `fptt_online_training` now sums squared differences across all parameter elements, removing the dependence of each element's regularization strength on tensor size. Retune `alpha` if you used the previous per-tensor mean.
 
@@ -139,6 +141,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.neuron
 
+- DSR and GatedLIF reject single-step assignment. Surrogate functions and LIAF activation callbacks reject hidden temporal states.
+- Simple IF and LIF support native explicit states. Override `single_step_functional_forward` when customizing their mutable dynamics.
+- FlexSN now defaults to registered static tensors in both low-level step methods.
 - Each neuron now creates its own default surrogate. Pass the same object explicitly to share it across neurons.
 - `MPBNLIFNode` with `learnable_vth=True` and soft reset (`v_reset=None`) now subtracts the learned firing threshold in training, eval and folded inference, which changes the forward pass and the gradient of `a` for existing models.
 - Folded `MPBNLIFNode` with `learnable_vth=True` and soft reset broadcasts the per-channel threshold correctly for convolutional inputs.

@@ -23,24 +23,23 @@ def _create_test_model():
     return net
 
 
-def test_builtin_composites_keep_memories_on_leaves():
-    from spikingjelly.activation_based.ann2snn.operators import TDMultiheadAttention
+def test_nested_step_mode_boundary_only_stops_mode_propagation():
+    class Schedule(nn.Sequential, base.StepModule):
+        propagate_step_mode = False
 
-    net = nn.ModuleList(
-        [
-            layer.RecurrentContainer(nn.Sequential(neuron.IFNode())),
-            layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add),
-            layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2),
-            layer.DropConnectLinear(2, 2, activation=nn.Sequential(neuron.IFNode())),
-            TDMultiheadAttention(4, 2),
-        ]
-    )
-    for path, owner in net.named_modules():
-        if isinstance(owner, base.MemoryModule):
-            for name, child in owner.named_modules():
-                assert not name or not isinstance(child, base.MemoryModule), (
-                    f"{path}.{name}"
-                )
+    child = neuron.IFNode()
+    schedule = Schedule(nn.Sequential(child))
+    schedule.step_mode = "s"
+    net = nn.Sequential(schedule, neuron.IFNode())
+    functional.set_step_mode(net, "m")
+    assert schedule.step_mode == net[1].step_mode == "m"
+    assert child.step_mode == "s"
+    child(torch.full((2,), 0.5, requires_grad=True))
+    assert child.v.requires_grad
+    functional.detach_net(net)
+    assert not child.v.requires_grad
+    functional.reset_net(net)
+    assert child.v == 0.0
 
 
 def test_named_memories():
@@ -239,8 +238,10 @@ def test_to_functional_forward_nested_stateful():
             return self.inner(x)
 
     module = OuterModule()
-    with pytest.warns(UserWarning, match="nested MemoryModule.*inner"):
-        func_forward = base.to_functional_forward(module)
+    func_forward = base.to_functional_forward(module)
+    with pytest.raises(NotImplementedError):
+        module.functional_forward((torch.ones(1),), (0.0, 0))
+    assert module.inner[0].inner_counter == 0
     x = torch.randn(3, 10)
     outer_state = torch.tensor(5.0)
     inner_state = 3
@@ -411,6 +412,39 @@ def test_simple_nodes_match_production_nodes(
     torch.testing.assert_close(simple.v, production.v)
 
 
+@pytest.mark.parametrize("mode", ["s", "m"])
+@pytest.mark.parametrize("reset", [None, 0.25])
+@pytest.mark.parametrize("detach", [False, True])
+@pytest.mark.parametrize("node_type", [neuron.SimpleIFNode, neuron.SimpleLIFNode])
+def test_simple_native_states_and_gradients(mode, reset, detach, node_type):
+    options = (
+        {"tau": 2.5, "decay_input": False} if node_type is neuron.SimpleLIFNode else {}
+    )
+    node = node_type(step_mode=mode, v_reset=reset, detach_reset=detach, **options)
+    x = torch.tensor([[0.4, 1.2], [1.2, 0.4], [0.5, 0.5]], requires_grad=True)
+    initial = torch.full_like(x[0] if mode == "m" else x, 0.25, requires_grad=True)
+    (actual,), (final,) = node.functional_forward((x,), (initial,))
+    assert node.v == 0.0
+    node.v = initial
+    expected = node(x)
+    torch.testing.assert_close((actual, final), (expected, node.v))
+    torch.testing.assert_close(
+        torch.autograd.grad((actual + final).sum(), (x, initial)),
+        torch.autograd.grad((expected + node.v).sum(), (x, initial)),
+    )
+
+
+def test_custom_simple_hooks_cannot_silently_inherit_wrong_transition():
+    class SquareIF(neuron.SimpleIFNode):
+        def neuronal_charge(self, x):
+            self.v = self.v + x.square()
+
+    node = SquareIF()
+    with pytest.raises(NotImplementedError, match="single_step_functional_forward"):
+        node.functional_forward((torch.ones(1),), (0.0,))
+    assert node.v == 0.0
+
+
 def test_to_functional_forward_converts_simple_node_without_mutating_it():
     class SquareIFNode(neuron.SimpleBaseNode):
         def neuronal_charge(self, x):
@@ -514,14 +548,16 @@ def test_explicit_forward_rejects_aliased_state_owners(same_parent):
     shared = neuron.IFNode()
     left = shared if same_parent else nn.Sequential(shared)
     net = nn.Sequential(nn.Sequential(neuron.IFNode()), left, shared)
-    assert list(dict(base.named_memories(net))) == [
-        "0.0.v",
-        "1.v" if same_parent else "1.0.v",
-    ]
-    assert base.extract_memories(net) == [0.0, 0.0]
-    with pytest.raises(ValueError, match="1.*2.*share"):
-        base.to_functional_forward(net)
-    assert all(state == 0.0 for state in base.memories(net))
+    for operation in (
+        lambda: list(base.named_memories(net)),
+        lambda: base.extract_memories(net),
+        lambda: base.load_memories(net, [1.0, 1.0]),
+        lambda: base.to_functional_forward(net),
+    ):
+        with pytest.raises(ValueError, match="1.*2.*share"):
+            operation()
+    assert net[0][0].v == shared.v == 0.0
+    functional.reset_net(net)
 
 
 def test_explicit_forward_accepts_shared_parameters_and_stateless_layers():

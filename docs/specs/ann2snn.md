@@ -37,8 +37,10 @@ subclasses declare their names in positional input order before construction.
 The local explicit state follows the same order as registration. Unary operators
 use `(x_cum, y_cum)`, products use `(a_cum, b_cum, y_cum)`, and attention uses
 `(q_cum, k_cum, v_cum, y_cum)`. `TDMultiheadAttention` owns the step mode for
-the entire operation. It directly invokes the selected step on five sibling
-leaves. Their individual modes only apply to standalone calls. Attach hooks
+the entire operation. This composite has zero local slots. It passes the
+12 explicit states to five children and returns `((out, None), next_states)`.
+Managed calls commit the results together. Individual child modes only apply
+to standalone calls. Attach hooks
 and checkpoint wrappers to the whole MHA. Its `attention` leaf accumulates
 projected heads. The four `TDLinear` projections own separate unary states.
 The whole-network order is attention, query, key, value, output. A causal
@@ -53,9 +55,9 @@ the source length (K/V) to clear all projections and the attention state.
 
 ## SpikeZIP attention
 
-ViT and RoBERTa attention are plain modules. Select the step mode on the tree
-with `functional.set_step_mode`. The attention blocks do not traverse children
-or change their modes during forward. RoBERTa's `mask_time.t` counts steps so
+ViT and RoBERTa attention implement explicit subtree transitions. They select
+the mode of each child call without changing child modes. ViT has no local
+state. RoBERTa's local `t` precedes the projection and neuron slots so
 the static mask is added once between resets. For a resumed sequence, use
 the incoming ST-BIF accumulators for both operands and subtract the previous
 product from the first cumulative product. Embeddings and the ViT class and

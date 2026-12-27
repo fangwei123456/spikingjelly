@@ -239,3 +239,21 @@ def test_explicit_network_restores_neuron_observations(factory, attributes):
     torch.testing.assert_close(output, expected)
     for name, value in zip(attributes, saved):
         assert value is not None and getattr(node, name) is value
+
+
+@pytest.mark.parametrize(
+    "node_type", [neuron.DSRIFNode, neuron.DSRLIFNode, neuron.GatedLIFNode]
+)
+def test_sequence_only_neurons_reject_single_step_assignment(node_type):
+    node = node_type(T=2)
+    with pytest.raises(ValueError, match="step_mode"):
+        node.step_mode = "s"
+    assert node.step_mode == "m"
+
+
+def test_stateless_callback_cannot_hide_time_state():
+    callback = torch.nn.Sequential(neuron.IFNode())
+    with pytest.raises(TypeError, match="surrogate_function"):
+        neuron.SimpleIFNode(surrogate_function=callback)
+    with pytest.raises(TypeError, match="act"):
+        neuron.LIAFNode(callback, threshold_related=False)

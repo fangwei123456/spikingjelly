@@ -80,13 +80,16 @@ You may want to directly sync your virtual environment through `uv sync --extra 
 
 New code should be readable, **well-documented**, and maintainable. Public APIs should include clear docstrings. Please follow the docstring style of other modules in SpikingJelly.
 
-In SpikingJelly's own code, `StepModule` is normally an atomic step-mode leaf:
-networks, blocks, and attention compositions remain plain `nn.Module` objects.
-Explicit step-mode containers and modules that own temporal state and dispatch
-are exceptions. Built-in `MemoryModule` instances must have no `MemoryModule`
-descendants, even inside ordinary containers. Compose state leaves with
-`nn.Module` and use `base.to_functional_forward` for explicit network execution.
-These design rules do not restrict user-defined modules.
+Use `nn.Module` for ordinary composition. `StepModule` and `MemoryModule` can
+nest. A module that schedules its children sets `propagate_step_mode = False`.
+Assigning `step_mode` is local. Use `functional.set_step_mode` for a network.
+
+Each concrete `MemoryModule` must implement explicit transitions for its
+supported modes. Keep the flat state order fixed after construction. In a
+composite, pass child states explicitly and return them in registration order.
+Implement its managed calls as well. Do not use `base.to_functional_forward`
+inside a transition. It replays a network's ordinary forward, including hooks.
+Test replay from the same state, continuation and gradients.
 
 Before committing, run `uv format --preview-features format` and
 `uvx ruff check .` at the project root.

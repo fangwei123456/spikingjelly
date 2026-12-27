@@ -329,15 +329,19 @@ def test_recurrent_explicit_replay_includes_body_and_feedback_states():
         def forward(self, previous, current):
             return self.filter(previous) + current
 
-    net = layer.RecurrentContainer(neuron.IFNode(), Feedback())
-    assert not isinstance(net, base.MemoryModule)
+        def functional_forward(self, inputs, states):
+            previous, current = inputs
+            (feedback,), states = self.filter.functional_forward((previous,), states)
+            return (feedback + current,), states
+
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), Feedback())
     assert list(dict(base.named_memories(net))) == [
-        "history.y",
+        "y",
         "sub_module.v",
         "element_wise_function.filter.v",
     ]
     initial = tuple(base.extract_memories(net))
-    step = base.to_functional_forward(net)
+    step = net.functional_forward
     x = torch.tensor([[0.625]])
     for _ in range(2):
         (out,), states = step((x,), initial)
@@ -354,10 +358,85 @@ def test_recurrent_explicit_replay_includes_body_and_feedback_states():
     torch.testing.assert_close(tuple(base.extract_memories(net)), states)
     functional.detach_net(net)
     assert all(not t.requires_grad for t in base.memories(net))
-    net.history.reset()
+    net.reset()
     assert net.y is None and isinstance(net.sub_module.v, torch.Tensor)
     functional.reset_net(net)
     assert tuple(base.extract_memories(net)) == initial
+
+
+def test_nested_recurrent_explicit_transition_preserves_both_feedback_paths(
+    monkeypatch,
+):
+    class Feedback(base.MemoryModule):
+        def __init__(self):
+            super().__init__()
+            self.register_memory("z", 0.0)
+
+        def single_step_functional_forward(self, inputs, states, **kwargs):
+            previous, x = inputs
+            (z,) = states
+            z = 0.5 * z + 0.125 * x
+            return (previous + x + z,), (z,)
+
+    inner = layer.ElementWiseRecurrentContainer(neuron.IFNode(), Feedback())
+    net = layer.ElementWiseRecurrentContainer(inner, Feedback(), step_mode="m")
+    assert list(dict(base.named_memories(net))) == [
+        "y",
+        "sub_module.y",
+        "sub_module.sub_module.v",
+        "sub_module.element_wise_function.z",
+        "element_wise_function.z",
+    ]
+    x = torch.tensor([0.625, 0.625, -1.25, 0.5, -0.25]).reshape(5, 1, 1)
+    x.requires_grad_()
+    initial = tuple(torch.full_like(x[0], i / 20, requires_grad=True) for i in range(5))
+    base.load_memories(net, list(initial))
+    expected = net(x)
+    saved = tuple(base.extract_memories(net))
+    net.reset()
+    assert net.y is None and inner.y is saved[1]
+    with pytest.raises(ValueError):
+        net.functional_forward((x,), initial[:-1])
+
+    def fail(*args, **kwargs):
+        pytest.fail("native transition must not bind memories or rescan the model")
+
+    with monkeypatch.context() as patch:
+        for name in (
+            "to_functional_forward",
+            "_temporary_memories",
+            "named_memories",
+            "extract_memories",
+        ):
+            patch.setattr(base, name, fail)
+        patch.setattr(inner, "forward", fail)
+        (a,), middle = net.functional_forward((x[:2],), initial)
+        (b,), final = net.functional_forward((x[2:],), middle)
+    actual = torch.cat((a, b))
+    torch.testing.assert_close((actual, final), (expected, saved), rtol=0, atol=0)
+    assert net.y is None and all(
+        a is b for a, b in zip(base.memories(inner), saved[1:4])
+    )
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), (x, *initial)),
+        torch.autograd.grad(expected.sum(), (x, *initial)),
+    )
+
+
+def test_recurrent_rejects_hidden_state_without_explicit_transition():
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.node = neuron.IFNode()
+
+        def forward(self, x):
+            return self.node(x)
+
+    with pytest.raises(TypeError, match="functional_forward"):
+        layer.ElementWiseRecurrentContainer(Block(), torch.add)
+    node = neuron.IFNode()
+    with pytest.raises(ValueError, match="share"):
+        layer.ElementWiseRecurrentContainer(node, node)
 
 
 def test_recurrent_errors_do_not_broadcast_or_leak_explicit_states():
@@ -386,9 +465,11 @@ def test_recurrent_errors_do_not_broadcast_or_leak_explicit_states():
     with pytest.raises(ValueError, match="feedback shape"):
         layer.LinearRecurrentContainer(nn.Identity(), 4, 2)(torch.rand(2, 4))
     with pytest.raises(ValueError, match="step_mode"):
-        layer.RecurrentContainer(nn.Sequential(neuron.IFNode(step_mode="m")))
+        layer.ElementWiseRecurrentContainer(
+            nn.Sequential(neuron.IFNode(step_mode="m")), torch.add
+        )
     with pytest.raises(ValueError, match="out_features"):
-        layer.RecurrentContainer(nn.Identity(), out_features=0)
+        layer.LinearRecurrentContainer(nn.Identity(), 3, 0)
     with pytest.raises(ValueError, match="non-empty time"):
         net(torch.empty(0, 2, 1))
 
@@ -431,14 +512,12 @@ def test_recurrent_checkpoint_matches_packed_linear_and_preserves_gradients(chun
     assert all(a is b for a, b in zip(saved, base.memories(net)))
 
 
-def test_recurrent_custom_width_and_argument_order():
+def test_recurrent_argument_order():
     def combine(previous, current):
         return current[:, :2] - previous
 
-    net = layer.RecurrentContainer(
-        nn.Identity(), combine, out_features=2, step_mode="m"
-    )
-    x = torch.tensor([[[3.0, 4.0, 0.0]], [[4.0, 8.0, 1.0]]])
+    net = layer.ElementWiseRecurrentContainer(nn.Identity(), combine, step_mode="m")
+    x = torch.tensor([[[3.0, 4.0]], [[4.0, 8.0]]])
     torch.testing.assert_close(net(x), torch.tensor([[[3.0, 4.0]], [[1.0, 4.0]]]))
     net.double()
     assert net.y.dtype == torch.float64
@@ -568,12 +647,12 @@ def test_dropconnect_explicit_state_includes_single_step_activation(training):
     functional.set_step_mode(module, "m")
     assert module.activation[0].step_mode == "s"
     assert list(dict(base.named_memories(module))) == [
-        "masks.weight_mask",
+        "weight_mask",
         "activation.0.v",
     ]
     initial = tuple(base.extract_memories(module))
     x = torch.full((2, 1, 1), 0.625)
-    (y,), states = base.to_functional_forward(module)((x,), initial)
+    (y,), states = module.functional_forward((x,), initial)
     torch.testing.assert_close(y.flatten(), torch.tensor([0.0, 1.0]))
     assert tuple(base.extract_memories(module)) == initial
     torch.testing.assert_close(module(x), y)
@@ -588,8 +667,8 @@ def test_dropconnect_public_drop_uses_fresh_masks_without_caching(monkeypatch):
     weights, biases = module.drop(4)
     torch.testing.assert_close(weights, module.weight.expand(4, 2, 3))
     torch.testing.assert_close(biases, module.bias.expand(4, 2))
-    assert module.masks.weight_mask is None
-    assert module.masks.bias_mask is None
+    assert module.weight_mask is None
+    assert module.bias_mask is None
 
 
 def test_dropconnect_non_invariant_forward_uses_overridden_drop():
@@ -603,7 +682,7 @@ def test_dropconnect_non_invariant_forward_uses_overridden_drop():
         module.weight.fill_(1)
 
     torch.testing.assert_close(module(x), F.linear(x, module.weight))
-    assert module.masks.weight_mask is None
+    assert module.weight_mask is None
 
     module.step_mode = "s"
     module.invariant = True
@@ -632,8 +711,8 @@ def test_dropconnect_invariant_subclass_reuses_custom_mask_views():
         (x,), tuple(base.extract_memories(module))
     )
     torch.testing.assert_close(outputs[0], F.linear(x, module.weight, module.bias))
-    assert states[0] is module.masks.weight_mask
-    assert states[1] is module.masks.bias_mask
+    assert states[0] is module.weight_mask
+    assert states[1] is module.bias_mask
     outputs[0].sum().backward()
     torch.testing.assert_close(module.weight.grad, torch.full_like(module.weight, 4))
     torch.testing.assert_close(module.bias.grad, torch.full_like(module.bias, 4))

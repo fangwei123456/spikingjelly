@@ -5,7 +5,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import functional, layer, learning, neuron
+from spikingjelly.activation_based import base, functional, layer, learning, neuron
 
 
 def f_weight(x):
@@ -335,6 +335,50 @@ def test_mstdpet_reward_step_uses_explicit_tensor_state():
     expected_trace = trace_e * torch.exp(torch.tensor(-0.5)) + eligibility / 2.0
     assert torch.allclose(trace_e_next, expected_trace)
     assert torch.allclose(dw, 0.25 * expected_trace)
+
+
+@pytest.mark.parametrize(
+    "cls, mode, options, shape, reward",
+    [
+        (learning.STDPLearner, "s", {}, (3, 2), ()),
+        (learning.STDPLearner, "m", {}, (4, 3, 2), ()),
+        (learning.MSTDPLearner, "s", {}, (3, 2), (torch.tensor([1.0, 0.0, -1.0]),)),
+        (learning.MSTDPETLearner, "s", {"tau_trace": 2.0}, (2,), (0.25,)),
+    ],
+)
+def test_plasticity_native_transition_leaves_monitor_records_and_gradients_alone(
+    cls, mode, options, shape, reward
+):
+    synapse, node = nn.Linear(2, 2), nn.Identity()
+    learner = cls(mode, synapse, node, 2.0, 3.0, **options)
+    try:
+        if reward:
+            with pytest.raises(ValueError, match="step_mode"):
+                learner.step_mode = "m"
+        initial = tuple(base.extract_memories(learner))
+        states = initial
+        for _ in range(3):
+            pre, post = torch.rand(shape), torch.rand(shape)
+            synapse(pre)
+            node(post)
+            live = tuple(base.memories(learner))
+            inputs = (pre, post, *reward)
+            (delta,), states = learner.functional_forward(inputs, states, scale=0.5)
+            assert synapse.weight.grad is None
+            assert all(a is b for a, b in zip(live, base.memories(learner)))
+            assert (
+                len(learner.in_spike_monitor.records)
+                == len(learner.out_spike_monitor.records)
+                == 1
+            )
+            expected = learner.step(*reward, on_grad=False, scale=0.5)
+            torch.testing.assert_close(delta, expected)
+            torch.testing.assert_close(states, tuple(base.extract_memories(learner)))
+        (replay,), _ = learner.functional_forward(inputs, initial)
+        if reward:
+            torch.testing.assert_close(replay, torch.zeros_like(replay))
+    finally:
+        learner.close()
 
 
 def test_stdp_multi_step_preserves_empty_sequence_state():
