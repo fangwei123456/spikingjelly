@@ -311,9 +311,7 @@ class STDPLearner(base.MemoryModule):
         if isinstance(self.synapse, nn.Linear):
             rule = functional_learning.stdp_linear_step
             kwargs = {}
-        elif isinstance(self.synapse, (nn.Conv1d, nn.Conv2d)):
-            if self.synapse.groups != 1 or any(d != 1 for d in self.synapse.dilation):
-                raise NotImplementedError("STDP requires groups=1 and dilation=1.")
+        else:
             pre = _padded_conv_input(self.synapse, pre)
             rule = (
                 functional_learning.stdp_conv1d_step
@@ -321,8 +319,6 @@ class STDPLearner(base.MemoryModule):
                 else functional_learning.stdp_conv2d_step
             )
             kwargs = {"stride": self.synapse.stride}
-        else:
-            raise NotImplementedError(self.synapse)
         delta, updated = rule(
             pre,
             post,

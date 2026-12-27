@@ -2972,8 +2972,10 @@ class TDMultiheadAttention(base.MemoryModule):
             attn_mask=mask,
             is_causal=is_causal,
         )
-        (out,), os = project(self.out_proj, (self._merge_heads(attn),), states[10:])
-        return (out, None), (*core, *qs, *ks, *vs, *os)
+        (out,), out_states = project(
+            self.out_proj, (self._merge_heads(attn),), states[10:]
+        )
+        return (out, None), (*core, *qs, *ks, *vs, *out_states)
 
     def extra_repr(self) -> str:
         return (

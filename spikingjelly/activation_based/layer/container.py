@@ -19,13 +19,17 @@ __all__ = [
 ]
 
 
+def _require_single_step(module) -> None:
+    if getattr(module, "step_mode", "s") != "s":
+        raise ValueError(
+            f"{type(module).__name__}.step_mode must be 's' inside this container."
+        )
+
+
 def _check_step_mode(*children: nn.Module) -> None:
     for child in children:
-        for m in _step_mode_modules(child):
-            if getattr(m, "step_mode", "s") != "s":
-                raise ValueError(
-                    f"{type(m).__name__}.step_mode must be 's' inside this container."
-                )
+        for module in _step_mode_modules(child):
+            _require_single_step(module)
 
 
 class MultiStepContainer(nn.Sequential, base.MultiStepModule):
@@ -189,22 +193,22 @@ def _step_parts(module, path: str):
         return 0, None
     if (
         isinstance(module, nn.Sequential)
-        and type(module).forward is nn.Sequential.forward
+        and getattr(module.forward, "__func__", None) is nn.Sequential.forward
     ):
         parts = tuple(
             _step_parts(child, f"{path}.{name}")
             for name, child in module._modules.items()
         )
         return sum(width for width, _ in parts), parts
-    owners = base._memory_owners(module)
-    if owners and (
-        not callable(getattr(module, "functional_forward", None))
-        or (
-            isinstance(module, base.MemoryModule)
-            and type(module).functional_forward is base.MemoryModule.functional_forward
-            and type(module).single_step_functional_forward
-            is base.MemoryModule.single_step_functional_forward
-        )
+    owners = [m for m in module.modules() if isinstance(m, base.MemoryModule)]
+    if not owners:
+        return 0, None
+    cls = type(module)
+    if not callable(getattr(module, "functional_forward", None)) or (
+        isinstance(module, base.MemoryModule)
+        and cls.functional_forward is base.MemoryModule.functional_forward
+        and cls.single_step_functional_forward
+        is base.MemoryModule.single_step_functional_forward
     ):
         raise TypeError(
             f"{path} contains temporal state and needs a functional_forward."
@@ -224,9 +228,13 @@ def _explicit_step(module, inputs, states, parts):
             updated.extend(child_states)
             offset += width
         return x, tuple(updated)
-    if not hasattr(module, "functional_forward"):
+    transition = getattr(module, "functional_forward", None)
+    if transition is None:
+        # Delay can return a tensor from the caller's history by reference.
+        if getattr(module, "inplace", False):
+            inputs = tuple(x.clone() for x in inputs)
         return module(*inputs), ()
-    (out,), updated = module.functional_forward(inputs, states)
+    (out,), updated = transition(inputs, states)
     if len(updated) != len(states):
         raise ValueError(f"{type(module).__name__} changed the state count.")
     return out, updated
@@ -246,6 +254,7 @@ class _RecurrentContainer(base.MemoryModule):
         self.register_memory("y", None)
 
     def _initial_feedback(self, x: Tensor, y: Optional[Tensor]) -> Tensor:
+        _require_single_step(self.sub_module)
         shape = x.shape
         if self.sub_module_out_features is not None:
             shape = (*shape[:-1], self.sub_module_out_features)
@@ -304,7 +313,7 @@ class _RecurrentContainer(base.MemoryModule):
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         (x,) = inputs
         previous = states[0]
-        stop = 1 + self._num_sub_states
+        stop = self._body_end
         drive, combine_states = self._explicit_combine(previous, x, states[stop:])
         out, body_states = _explicit_step(
             self.sub_module, (drive,), states[1:stop], self._body_parts
@@ -434,16 +443,19 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
         self.sub_module = sub_module
         self.element_wise_function = element_wise_function
         base._memory_owners(self)
-        self._num_sub_states, self._body_parts = _step_parts(sub_module, "sub_module")
+        width, self._body_parts = _step_parts(sub_module, "sub_module")
+        self._body_end = 1 + width
         width, self._combine_parts = _step_parts(
             element_wise_function, "element_wise_function"
         )
-        self._num_states = 1 + self._num_sub_states + width
+        self._num_states = self._body_end + width
 
     def _combine(self, previous: Tensor, current: Tensor) -> Tensor:
+        _require_single_step(self.element_wise_function)
         return self.element_wise_function(previous, current)
 
     def _explicit_combine(self, previous, current, states):
+        _require_single_step(self.element_wise_function)
         return _explicit_step(
             self.element_wise_function, (previous, current), states, self._combine_parts
         )
@@ -583,11 +595,12 @@ class LinearRecurrentContainer(_RecurrentContainer):
         self.rc = nn.Linear(in_features + out_features, in_features, bias)
         self.sub_module = sub_module
         base._memory_owners(self)
-        self._num_sub_states, self._body_parts = _step_parts(sub_module, "sub_module")
-        self._num_states = 1 + self._num_sub_states
+        width, self._body_parts = _step_parts(sub_module, "sub_module")
+        self._body_end = 1 + width
+        self._num_states = self._body_end
 
     def _explicit_combine(self, previous, current, states):
-        return self._combine(previous, current), ()
+        return self._combine(previous, current), states
 
     def _combine(self, previous: Tensor, current: Tensor) -> Tensor:
         return self.rc(torch.cat((current, previous), dim=-1))

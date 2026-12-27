@@ -290,11 +290,14 @@ class SimpleBaseNode(base.MemoryModule):
         if (
             cls.single_step_functional_forward
             is SimpleBaseNode.single_step_functional_forward
-            and (
-                cls.single_step_forward is not SimpleBaseNode.single_step_forward
-                or cls.neuronal_charge is not SimpleBaseNode.neuronal_charge
-                or cls.neuronal_fire is not SimpleBaseNode.neuronal_fire
-                or cls.neuronal_reset is not SimpleBaseNode.neuronal_reset
+            and any(
+                getattr(cls, name) is not getattr(SimpleBaseNode, name)
+                for name in (
+                    "single_step_forward",
+                    "neuronal_charge",
+                    "neuronal_fire",
+                    "neuronal_reset",
+                )
             )
         ):
             raise NotImplementedError(

@@ -1302,9 +1302,9 @@ class MemoryModule(nn.Module, StepModule):
         return replica
 
 
-def _memory_owners(module: nn.Module) -> dict[MemoryModule, str]:
+def _memory_owners(module: nn.Module, prefix: str = "") -> dict[MemoryModule, str]:
     paths = {}
-    for path, child in module.named_modules(remove_duplicate=False):
+    for path, child in module.named_modules(prefix=prefix, remove_duplicate=False):
         if not isinstance(child, MemoryModule):
             continue
         if child in paths and child._memories:
@@ -1320,7 +1320,7 @@ def _memory_owners(module: nn.Module) -> dict[MemoryModule, str]:
 def _check_stateless(fn: object, name: str) -> None:
     # Tensor-only callbacks receive no state tuple.
     if isinstance(fn, nn.Module) and any(
-        owner._memories for owner in _memory_owners(fn)
+        isinstance(m, MemoryModule) and m._memories for m in fn.modules()
     ):
         raise TypeError(
             f"{name} must not own temporal state. Use a composite MemoryModule."
@@ -1373,9 +1373,9 @@ def named_memories(module: nn.Module, prefix: str = "") -> Generator:
     :raises ValueError: If one state owner has multiple registration paths.
     :raises RecursionError: Raised if traversing the module tree exceeds Python recursion limits
     """
-    for owner, path in _memory_owners(module).items():
+    for owner, path in _memory_owners(module, prefix).items():
         for name, value in owner.named_memories():
-            yield ".".join(part for part in (prefix, path, name) if part), value
+            yield (f"{path}.{name}" if path else name), value
 
 
 def memories(module: nn.Module) -> Generator:

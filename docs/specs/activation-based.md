@@ -72,7 +72,9 @@ optimization through model builders.
   packing explicitly. They cannot substitute live states or call the network
   replay adapter. Determine dynamic slice boundaries at assembly, outside the
   time loop. Reject unsupported stateful children, including custom blocks
-  without a matching explicit transition.
+  without a matching explicit transition. Custom callbacks must leave their
+  inputs untouched. Protect tensors passed to built-in in-place activations
+  during native execution, as a delay can return a caller-owned queue element.
 - **Managed calls.** The default single and multi-step methods read and commit
   local slots only. Multi-step uses the explicit sequence transition. Its
   default loops over explicit single steps for time-aligned inputs. A composite

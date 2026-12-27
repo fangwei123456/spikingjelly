@@ -439,6 +439,67 @@ def test_recurrent_rejects_hidden_state_without_explicit_transition():
         layer.ElementWiseRecurrentContainer(node, node)
 
 
+@pytest.mark.parametrize("slot", ["body", "combine", "activation"])
+def test_single_step_slots_reject_changed_mode_before_updating_state(slot):
+    child = neuron.IFNode()
+    if slot == "body":
+        net = layer.LinearRecurrentContainer(child, 1, 1, step_mode="m")
+    elif slot == "combine":
+        net = layer.ElementWiseRecurrentContainer(nn.Identity(), child, step_mode="m")
+    else:
+        net = layer.DropConnectLinear(1, 1, activation=child, step_mode="m")
+    child.step_mode = "m"
+    initial = tuple(base.extract_memories(net))
+    x = torch.full((2, 2, 1), 0.625)
+    with pytest.raises(ValueError, match="step_mode"):
+        net(x)
+    with pytest.raises(ValueError, match="step_mode"):
+        net.functional_forward((x,), initial)
+    assert tuple(base.extract_memories(net)) == initial
+
+
+def test_recurrent_sequence_keeps_queue_as_one_slot_across_chunks():
+    body = nn.Sequential(
+        nn.Linear(2, 2), nn.Sequential(layer.Delay(2), neuron.IFNode())
+    )
+    net = layer.ElementWiseRecurrentContainer(body, torch.add, step_mode="m")
+    initial = tuple(base.extract_memories(net))
+    assert initial == (None, [], 0.0)
+    x = torch.randn(5, 3, 2, requires_grad=True)
+    (head,), state = net.functional_forward((x[:1],), initial)
+    (tail,), final = net.functional_forward((x[1:],), state)
+    assert len(state[1]) == 1 and len(final[1]) == 2
+    assert tuple(base.extract_memories(net)) == initial
+    expected = net(x)
+    actual = torch.cat((head, tail))
+    torch.testing.assert_close(
+        (actual, final), (expected, tuple(base.extract_memories(net)))
+    )
+    args = (x, *net.parameters())
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), args),
+        torch.autograd.grad(expected.sum(), args),
+    )
+
+
+def test_recurrent_inplace_activation_does_not_mutate_incoming_delay_queue():
+    body = nn.Sequential(layer.Delay(1), nn.ReLU(inplace=True))
+    net = layer.ElementWiseRecurrentContainer(body, torch.add)
+    history = torch.tensor([[-1.0, 0.5]], requires_grad=True)
+    (out,), _ = net.functional_forward((torch.ones_like(history),), (None, [history]))
+    torch.testing.assert_close(history, torch.tensor([[-1.0, 0.5]]))
+    torch.testing.assert_close(out, torch.tensor([[0.0, 0.5]]))
+    (grad,) = torch.autograd.grad(out.sum(), history)
+    torch.testing.assert_close(grad, torch.tensor([[0.0, 1.0]]))
+
+
+def test_recurrent_rejects_sequential_with_custom_stateful_forward():
+    body = nn.Sequential(neuron.IFNode())
+    body.forward = lambda x: 2 * body[0](x)
+    with pytest.raises(TypeError, match="functional_forward"):
+        layer.ElementWiseRecurrentContainer(body, torch.add)
+
+
 def test_recurrent_errors_do_not_broadcast_or_leak_explicit_states():
     net = layer.ElementWiseRecurrentContainer(
         neuron.IFNode(store_v_seq=True), torch.add

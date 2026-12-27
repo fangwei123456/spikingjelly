@@ -7,7 +7,12 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from .. import base, functional
-from .container import _check_step_mode, _explicit_step, _step_parts
+from .container import (
+    _check_step_mode,
+    _explicit_step,
+    _require_single_step,
+    _step_parts,
+)
 
 
 __all__ = ["Dropout", "Dropout2d", "DropConnectLinear"]
@@ -402,8 +407,7 @@ class DropConnectLinear(base.MemoryModule):
     def _invariant_parameters(self, batch_size: int, states: tuple):
         weight_mask = states[0]
         bias_mask = states[1] if self.bias is not None else None
-        sample = weight_mask is None and bias_mask is None
-        if sample:
+        if weight_mask is None and bias_mask is None:
             if (
                 type(self).drop is not DropConnectLinear.drop
                 and type(self)._sample_masks is DropConnectLinear._sample_masks
@@ -439,6 +443,7 @@ class DropConnectLinear(base.MemoryModule):
         )
 
     def _project(self, x: Tensor, masks: tuple):
+        _require_single_step(self.activation)
         if self.training:
             if x.dim() != 2 or x.shape[1] != self.in_features:
                 raise ValueError(
