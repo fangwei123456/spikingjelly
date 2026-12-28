@@ -542,7 +542,8 @@ class DropConnectLinear(base.MemoryModule):
                 f"Expected {self._num_states} DropConnect states, got {len(states)}."
             )
         n = len(self._memories)
-        out, masks = self._project(inputs[0], states[:n])
+        (x,) = inputs
+        out, masks = self._project(x, states[:n])
         tail = states[n:]
         if self.activation is not None:
             out, tail = _explicit_step(

@@ -571,7 +571,7 @@ def test_recurrent_rejects_sequential_with_custom_stateful_forward():
 
 
 @pytest.mark.parametrize("mode", ["s", "m"])
-def test_temporal_wrappers_reject_unhandled_keywords(mode):
+def test_temporal_wrappers_reject_extra_arguments(mode):
     for net in (
         layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add, mode),
         layer.DropConnectLinear(2, 2, step_mode=mode),
@@ -580,6 +580,8 @@ def test_temporal_wrappers_reject_unhandled_keywords(mode):
         states = tuple(base.extract_memories(net))
         with pytest.raises(TypeError, match="attention_mask"):
             net.functional_forward((x,), states, attention_mask=None)
+        with pytest.raises(ValueError):
+            net.functional_forward((x, x), states)
 
 
 def test_recurrent_body_reports_multiple_outputs():
