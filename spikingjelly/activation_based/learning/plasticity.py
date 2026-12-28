@@ -15,11 +15,6 @@ __all__ = [
 ]
 
 
-def _check_open(learner) -> None:
-    if not learner.in_spike_monitor.hooks or not learner.out_spike_monitor.hooks:
-        raise RuntimeError("Learner is closed; create a new learner to resume.")
-
-
 def _materialize_trace(trace, reference: torch.Tensor) -> torch.Tensor:
     if isinstance(trace, torch.Tensor):
         return trace
@@ -34,40 +29,178 @@ def _padded_conv_input(conv: Union[nn.Conv1d, nn.Conv2d], x: torch.Tensor):
     return F.pad(x, padding, mode=mode)
 
 
-@torch.no_grad()
-def _step_records(learner, on_grad, scale, *reward):
-    _check_open(learner)
-    pres = learner.in_spike_monitor.records
-    posts = learner.out_spike_monitor.records
-    if len(pres) != len(posts):
-        raise RuntimeError("Input and output monitor record counts differ.")
-    if not pres:
-        return None
-    if reward and len(pres) != 1:
-        raise RuntimeError(
-            "Reward learners require exactly one activity pair per step."
+class _PlasticityLearner(base.MemoryModule):
+    def __init__(
+        self,
+        step_mode: str,
+        synapse: nn.Module,
+        sn: nn.Module,
+        tau_pre: float,
+        tau_post: float,
+        f_pre: Callable,
+        f_post: Callable,
+    ) -> None:
+        super().__init__()
+        self.step_mode = step_mode
+        self.tau_pre = tau_pre
+        self.tau_post = tau_post
+        base._check_stateless(f_pre, "f_pre")
+        base._check_stateless(f_post, "f_post")
+        self.f_pre = f_pre
+        self.f_post = f_post
+        self.synapse = synapse
+        self.in_spike_monitor = monitor.InputMonitor(
+            synapse, function_on_input=torch.Tensor.detach
+        )
+        self.out_spike_monitor = monitor.OutputMonitor(
+            sn, function_on_output=torch.Tensor.detach
         )
 
-    # A later invalid pair must leave all traces and pending records intact.
-    states = tuple(learner.memories())
-    delta_w = None
-    for pre, post in zip(pres, posts):
-        (dw,), states = learner.functional_forward(
-            (pre, post, *reward), states, scale=scale
-        )
-        delta_w = dw if delta_w is None else delta_w + dw
+        self.register_memory("trace_pre", None)
+        self.register_memory("trace_post", None)
 
-    if on_grad:
-        weight = learner.synapse.weight
-        weight.grad = -delta_w if weight.grad is None else weight.grad - delta_w
-    base._commit_states(learner._memories, states)
-    learner.in_spike_monitor.clear_recorded_data()
-    learner.out_spike_monitor.clear_recorded_data()
-    if not on_grad:
-        return delta_w
+    def _check_open(self) -> None:
+        if not self.in_spike_monitor.hooks or not self.out_spike_monitor.hooks:
+            raise RuntimeError("Learner is closed; create a new learner to resume.")
+
+    def reset(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.reset-cn>` | :ref:`English <plasticity-learner.reset-en>`
+
+        ----
+
+        .. _plasticity-learner.reset-cn:
+
+        * **中文**
+
+        清空学习状态和记录，保留权重、梯度和监控器的启停或关闭状态。
+
+        ----
+
+        .. _plasticity-learner.reset-en:
+
+        * **English**
+
+        Clear learning states and records. Keep weights, gradients and
+        monitor status unchanged.
+        """
+        super().reset()
+        self.in_spike_monitor.clear_recorded_data()
+        self.out_spike_monitor.clear_recorded_data()
+
+    def disable(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.disable-cn>` | :ref:`English <plasticity-learner.disable-en>`
+
+        ----
+
+        .. _plasticity-learner.disable-cn:
+
+        * **中文**
+
+        暂停记录，保留已有状态、记录和钩子。
+
+        ----
+
+        .. _plasticity-learner.disable-en:
+
+        * **English**
+
+        Pause recording without clearing states, records or hooks.
+        """
+        self.in_spike_monitor.disable()
+        self.out_spike_monitor.disable()
+
+    def enable(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.enable-cn>` | :ref:`English <plasticity-learner.enable-en>`
+
+        ----
+
+        .. _plasticity-learner.enable-cn:
+
+        * **中文**
+
+        恢复记录，保留已有状态和记录。
+
+        :raises RuntimeError: 学习器已关闭。
+
+        ----
+
+        .. _plasticity-learner.enable-en:
+
+        * **English**
+
+        Resume recording without clearing states or records.
+
+        :raises RuntimeError: The learner is closed.
+        """
+
+        self._check_open()
+        self.in_spike_monitor.enable()
+        self.out_spike_monitor.enable()
+
+    def close(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.close-cn>` | :ref:`English <plasticity-learner.close-en>`
+
+        ----
+
+        .. _plasticity-learner.close-cn:
+
+        * **中文**
+
+        永久移除钩子，清空状态和记录，保留权重和梯度。可重复调用。
+        关闭后调用 ``enable()`` 或 ``step`` 会抛出 ``RuntimeError``。
+
+        ----
+
+        .. _plasticity-learner.close-en:
+
+        * **English**
+
+        Remove hooks permanently and clear states and records. Weights and
+        gradients stay unchanged. Repeated calls are safe. After closing,
+        ``enable()`` and ``step`` raise ``RuntimeError``.
+        """
+        self.in_spike_monitor.close()
+        self.out_spike_monitor.close()
+        self.reset()
+
+    @torch.no_grad()
+    def _step_records(self, on_grad, scale, *reward):
+        self._check_open()
+        pres = self.in_spike_monitor.records
+        posts = self.out_spike_monitor.records
+        if len(pres) != len(posts):
+            raise RuntimeError("Input and output monitor record counts differ.")
+        if not pres:
+            return None
+        if reward and len(pres) != 1:
+            raise RuntimeError(
+                "Reward learners require exactly one activity pair per step."
+            )
+
+        # A later invalid pair must leave all traces and pending records intact.
+        states = tuple(self.memories())
+        delta_w = None
+        for pre, post in zip(pres, posts):
+            (dw,), states = self.functional_forward(
+                (pre, post, *reward), states, scale=scale
+            )
+            delta_w = dw if delta_w is None else delta_w + dw
+
+        if on_grad:
+            weight = self.synapse.weight
+            weight.grad = -delta_w if weight.grad is None else weight.grad - delta_w
+        base._commit_states(self._memories, states)
+        self.in_spike_monitor.clear_recorded_data()
+        self.out_spike_monitor.clear_recorded_data()
+        if not on_grad:
+            return delta_w
 
 
-class STDPLearner(base.MemoryModule):
+class STDPLearner(_PlasticityLearner):
     def __init__(
         self,
         step_mode: str,
@@ -159,104 +292,7 @@ class STDPLearner(base.MemoryModule):
                 raise NotImplementedError(
                     "STDP with groups != 1 has not been implemented."
                 )
-        super().__init__()
-        self.step_mode = step_mode
-        self.tau_pre = tau_pre
-        self.tau_post = tau_post
-        base._check_stateless(f_pre, "f_pre")
-        base._check_stateless(f_post, "f_post")
-        self.f_pre = f_pre
-        self.f_post = f_post
-        self.synapse = synapse
-        self.in_spike_monitor = monitor.InputMonitor(
-            synapse, function_on_input=torch.Tensor.detach
-        )
-        self.out_spike_monitor = monitor.OutputMonitor(
-            sn, function_on_output=torch.Tensor.detach
-        )
-
-        self.register_memory("trace_pre", None)
-        self.register_memory("trace_post", None)
-
-    def reset(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <STDPLearner.reset-cn>` | :ref:`English <STDPLearner.reset-en>`
-
-        ----
-
-        .. _STDPLearner.reset-cn:
-
-        * **中文**
-
-        清空所有学习状态和活动记录，不修改权重、梯度、记录启停状态或已关闭状态。
-
-
-        ----
-
-        .. _STDPLearner.reset-en:
-
-        * **English**
-
-        Clears all learning states and activity records without changing weights,
-        gradients, recording enablement or closed status.
-        """
-        super().reset()
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
-
-    def disable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <STDPLearner.disable-cn>` | :ref:`English <STDPLearner.disable-en>`
-
-        ----
-
-        .. _STDPLearner.disable-cn:
-
-        * **中文**
-
-        停止后续记录，不清空已有状态或记录，不移除钩子。
-
-
-        ----
-
-        .. _STDPLearner.disable-en:
-
-        * **English**
-
-        Stops subsequent recording without clearing states/records or removing hooks.
-        """
-        self.in_spike_monitor.disable()
-        self.out_spike_monitor.disable()
-
-    def enable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <STDPLearner.enable-cn>` | :ref:`English <STDPLearner.enable-en>`
-
-        ----
-
-        .. _STDPLearner.enable-cn:
-
-        * **中文**
-
-        启用后续记录，不清空已有状态或记录；已关闭的学习器不能重新启用。
-
-        :raises RuntimeError: 学习器已关闭。
-
-        ----
-
-        .. _STDPLearner.enable-en:
-
-        * **English**
-
-        Enables subsequent recording without clearing states/records; a closed learner
-        cannot be re-enabled.
-
-        :raises RuntimeError: The learner is closed.
-        """
-
-        _check_open(self)
-        self.in_spike_monitor.enable()
-        self.out_spike_monitor.enable()
+        super().__init__(step_mode, synapse, sn, tau_pre, tau_post, f_pre, f_post)
 
     def single_step_functional_forward(
         self,
@@ -485,38 +521,10 @@ class STDPLearner(base.MemoryModule):
         :raises ValueError: Invalid activity/state shape or step_mode.
         """
 
-        return _step_records(self, on_grad, scale)
-
-    def close(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <STDPLearner.close-cn>` | :ref:`English <STDPLearner.close-en>`
-
-        ----
-
-        .. _STDPLearner.close-cn:
-
-        * **中文**
-
-        永久移除钩子，清空活动记录和所有学习状态，不修改权重或梯度。重复调用安全；关闭后 enable() 和 step() 抛出
-        RuntimeError，继续学习需重新创建学习器。
+        return self._step_records(on_grad, scale)
 
 
-        ----
-
-        .. _STDPLearner.close-en:
-
-        * **English**
-
-        Permanently removes hooks and clears records and all learning states without
-        changing weights or gradients. Idempotent; enable() and step() raise
-        RuntimeError afterwards. Create a new learner to resume.
-        """
-        self.in_spike_monitor.close()
-        self.out_spike_monitor.close()
-        self.reset()
-
-
-class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
+class MSTDPLearner(_PlasticityLearner, base.SingleStepModule):
     def __init__(
         self,
         step_mode: str,
@@ -597,105 +605,8 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
             raise NotImplementedError(
                 "Unsupported plasticity synapse: " + str(type(synapse))
             )
-        super().__init__()
-        self.step_mode = step_mode
-        self.tau_pre = tau_pre
-        self.tau_post = tau_post
-        base._check_stateless(f_pre, "f_pre")
-        base._check_stateless(f_post, "f_post")
-        self.f_pre = f_pre
-        self.f_post = f_post
-        self.synapse = synapse
-        self.in_spike_monitor = monitor.InputMonitor(
-            synapse, function_on_input=torch.Tensor.detach
-        )
-        self.out_spike_monitor = monitor.OutputMonitor(
-            sn, function_on_output=torch.Tensor.detach
-        )
-
-        self.register_memory("trace_pre", None)
-        self.register_memory("trace_post", None)
+        super().__init__(step_mode, synapse, sn, tau_pre, tau_post, f_pre, f_post)
         self.register_memory("eligibility", None)
-
-    def reset(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.reset-cn>` | :ref:`English <MSTDPLearner.reset-en>`
-
-        ----
-
-        .. _MSTDPLearner.reset-cn:
-
-        * **中文**
-
-        清空所有学习状态和活动记录，不修改权重、梯度、记录启停状态或已关闭状态。
-
-
-        ----
-
-        .. _MSTDPLearner.reset-en:
-
-        * **English**
-
-        Clears all learning states and activity records without changing weights,
-        gradients, recording enablement or closed status.
-        """
-        super().reset()
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
-
-    def disable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.disable-cn>` | :ref:`English <MSTDPLearner.disable-en>`
-
-        ----
-
-        .. _MSTDPLearner.disable-cn:
-
-        * **中文**
-
-        停止后续记录，不清空已有状态或记录，不移除钩子。
-
-
-        ----
-
-        .. _MSTDPLearner.disable-en:
-
-        * **English**
-
-        Stops subsequent recording without clearing states/records or removing hooks.
-        """
-        self.in_spike_monitor.disable()
-        self.out_spike_monitor.disable()
-
-    def enable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.enable-cn>` | :ref:`English <MSTDPLearner.enable-en>`
-
-        ----
-
-        .. _MSTDPLearner.enable-cn:
-
-        * **中文**
-
-        启用后续记录，不清空已有状态或记录；已关闭的学习器不能重新启用。
-
-        :raises RuntimeError: 学习器已关闭。
-
-        ----
-
-        .. _MSTDPLearner.enable-en:
-
-        * **English**
-
-        Enables subsequent recording without clearing states/records; a closed learner
-        cannot be re-enabled.
-
-        :raises RuntimeError: The learner is closed.
-        """
-
-        _check_open(self)
-        self.in_spike_monitor.enable()
-        self.out_spike_monitor.enable()
 
     def single_step_functional_forward(
         self,
@@ -853,38 +764,10 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
         :raises ValueError: Invalid activity, state or reward shape.
         """
 
-        return _step_records(self, on_grad, scale, reward)
-
-    def close(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.close-cn>` | :ref:`English <MSTDPLearner.close-en>`
-
-        ----
-
-        .. _MSTDPLearner.close-cn:
-
-        * **中文**
-
-        永久移除钩子，清空活动记录和所有学习状态，不修改权重或梯度。重复调用安全；关闭后 enable() 和 step() 抛出
-        RuntimeError，继续学习需重新创建学习器。
+        return self._step_records(on_grad, scale, reward)
 
 
-        ----
-
-        .. _MSTDPLearner.close-en:
-
-        * **English**
-
-        Permanently removes hooks and clears records and all learning states without
-        changing weights or gradients. Idempotent; enable() and step() raise
-        RuntimeError afterwards. Create a new learner to resume.
-        """
-        self.in_spike_monitor.close()
-        self.out_spike_monitor.close()
-        self.reset()
-
-
-class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
+class MSTDPETLearner(_PlasticityLearner, base.SingleStepModule):
     def __init__(
         self,
         step_mode: str,
@@ -971,107 +854,10 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
                 "Unsupported plasticity synapse: " + str(type(synapse))
             )
         functional_learning._check_time_constants(tau_trace=tau_trace, exponential=True)
-        super().__init__()
-        self.step_mode = step_mode
-        self.tau_pre = tau_pre
-        self.tau_post = tau_post
+        super().__init__(step_mode, synapse, sn, tau_pre, tau_post, f_pre, f_post)
         self.tau_trace = tau_trace
-        base._check_stateless(f_pre, "f_pre")
-        base._check_stateless(f_post, "f_post")
-        self.f_pre = f_pre
-        self.f_post = f_post
-        self.synapse = synapse
-        self.in_spike_monitor = monitor.InputMonitor(
-            synapse, function_on_input=torch.Tensor.detach
-        )
-        self.out_spike_monitor = monitor.OutputMonitor(
-            sn, function_on_output=torch.Tensor.detach
-        )
-
-        self.register_memory("trace_pre", None)
-        self.register_memory("trace_post", None)
         self.register_memory("trace_e", None)
         self.register_memory("eligibility", None)
-
-    def reset(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.reset-cn>` | :ref:`English <MSTDPETLearner.reset-en>`
-
-        ----
-
-        .. _MSTDPETLearner.reset-cn:
-
-        * **中文**
-
-        清空所有学习状态和活动记录，不修改权重、梯度、记录启停状态或已关闭状态。
-
-
-        ----
-
-        .. _MSTDPETLearner.reset-en:
-
-        * **English**
-
-        Clears all learning states and activity records without changing weights,
-        gradients, recording enablement or closed status.
-        """
-        super().reset()
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
-
-    def disable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.disable-cn>` | :ref:`English <MSTDPETLearner.disable-en>`
-
-        ----
-
-        .. _MSTDPETLearner.disable-cn:
-
-        * **中文**
-
-        停止后续记录，不清空已有状态或记录，不移除钩子。
-
-
-        ----
-
-        .. _MSTDPETLearner.disable-en:
-
-        * **English**
-
-        Stops subsequent recording without clearing states/records or removing hooks.
-        """
-        self.in_spike_monitor.disable()
-        self.out_spike_monitor.disable()
-
-    def enable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.enable-cn>` | :ref:`English <MSTDPETLearner.enable-en>`
-
-        ----
-
-        .. _MSTDPETLearner.enable-cn:
-
-        * **中文**
-
-        启用后续记录，不清空已有状态或记录；已关闭的学习器不能重新启用。
-
-        :raises RuntimeError: 学习器已关闭。
-
-        ----
-
-        .. _MSTDPETLearner.enable-en:
-
-        * **English**
-
-        Enables subsequent recording without clearing states/records; a closed learner
-        cannot be re-enabled.
-
-        :raises RuntimeError: The learner is closed.
-        """
-
-        _check_open(self)
-        self.in_spike_monitor.enable()
-        self.out_spike_monitor.enable()
 
     def single_step_functional_forward(
         self,
@@ -1231,32 +1017,4 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
         :raises ValueError: Invalid activity, state or reward shape.
         """
 
-        return _step_records(self, on_grad, scale, reward)
-
-    def close(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.close-cn>` | :ref:`English <MSTDPETLearner.close-en>`
-
-        ----
-
-        .. _MSTDPETLearner.close-cn:
-
-        * **中文**
-
-        永久移除钩子，清空活动记录和所有学习状态，不修改权重或梯度。重复调用安全；关闭后 enable() 和 step() 抛出
-        RuntimeError，继续学习需重新创建学习器。
-
-
-        ----
-
-        .. _MSTDPETLearner.close-en:
-
-        * **English**
-
-        Permanently removes hooks and clears records and all learning states without
-        changing weights or gradients. Idempotent; enable() and step() raise
-        RuntimeError afterwards. Create a new learner to resume.
-        """
-        self.in_spike_monitor.close()
-        self.out_spike_monitor.close()
-        self.reset()
+        return self._step_records(on_grad, scale, reward)
