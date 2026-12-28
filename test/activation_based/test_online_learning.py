@@ -510,6 +510,21 @@ def test_dpet_rejects_inconsistent_explicit_history(training):
     assert tuple(net.memories()) == (0.0, None, None, None)
 
 
+def test_dpet_resumes_explicit_traces_on_the_current_device():
+    source = "cuda" if torch.cuda.is_available() else "cpu"
+    net = layer.DPETLIF(nn.Linear(3, 2, dtype=torch.float64, device=source))
+    x = torch.randn(4, 3)
+    _, states = net.functional_forward(
+        (x.to(net.projection.weight),), tuple(net.memories())
+    )
+    net.float().cpu()
+    (spikes,), updated = net.functional_forward((x,), states)
+    expected = 1 + states[2].to(x).mean() * states[3].to(x)
+    torch.testing.assert_close(updated[3], expected)
+    spikes.sum().backward()
+    assert torch.isfinite(net.projection.bias.grad).all()
+
+
 def test_dpet_reference_reduces_the_surrogate_input_in_float32():
     projection = nn.Linear(1, 1, bias=False, dtype=torch.bfloat16)
     with torch.no_grad():

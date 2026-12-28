@@ -338,6 +338,7 @@ class DPETLIF(_ProjectedLIF):
         训练时从本步放电前电压计算下一步的每样本衰减 ``phi_next``。
         权重梯度使用输入迹 ``trace``。有偏置时，标量 ``bias_trace`` 用本地批次的
         平均衰减更新，因此梯度可能随分批方式变化。输入梯度只经过当前步。
+        偏置迹在输入设备上更新，FP64 输入使用 FP64，其余使用 FP32。
         迹始终断图，训练时直接使用有效权重，跳过投影前向钩子。
         评估只更新电压。独立序列间调用
         :func:`~spikingjelly.activation_based.functional.reset_net` 清零电压并清空迹和历史。
@@ -376,6 +377,8 @@ class DPETLIF(_ProjectedLIF):
         before firing. The weight gradient uses the input trace ``trace``. A bias, if
         present, uses a scalar ``bias_trace`` updated with the local batch mean decay,
         so batch partitioning can affect gradients. Input gradients are instantaneous.
+        Bias traces update on the input device in FP64 for FP64 inputs,
+        otherwise in FP32.
         Traces are detached. Training uses effective weights directly, bypassing
         projection forward hooks. Evaluation advances only voltage. Call
         :func:`~spikingjelly.activation_based.functional.reset_net` between independent
@@ -445,14 +448,15 @@ class DPETLIF(_ProjectedLIF):
 
     @torch.no_grad()
     def _update_traces(self, x, trace, phi, bias_trace):
+        dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
         if trace is None:
             if self.projection.bias is not None:
-                dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
                 bias_trace = x.new_ones((), dtype=dtype)
             return x.clone(), bias_trace
 
         if bias_trace is not None:
-            bias_trace = 1.0 + phi.mean() * bias_trace
+            mean_phi = phi.to(device=x.device, dtype=dtype).mean()
+            bias_trace = 1.0 + mean_phi * bias_trace.to(mean_phi)
         decay = phi.to(x).view(-1, *([1] * (x.ndim - 1)))
         return torch.addcmul(x, trace.to(x), decay), bias_trace
 
