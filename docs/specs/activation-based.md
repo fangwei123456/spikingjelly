@@ -39,7 +39,7 @@ neurons, layers, and every capability built on them.
 | `layer` | `base`, `functional`, `neuron`, `surrogate` |
 | `model` | `functional`, `layer`, `neuron`, `surrogate`, `memopt`; `distributed` is debt, see `architecture` |
 | `ann2snn` | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate` |
-| `learning` | `base`, `functional`, `monitor` |
+| `learning` | `base`, `functional`, `monitor`, `layer.dropout` |
 | `memopt` | `base` |
 | `precision` | `functional`, `layer`, `neuron`, `ops` |
 | `distributed` | `base`, `functional`, `neuron`, `surrogate`, `precision`, `_cuda_graph` |

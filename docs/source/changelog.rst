@@ -103,6 +103,7 @@ spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - SLTT, OTTT and DPET support explicit state transitions inside recurrent containers. Pass the full subtree state from ``base.extract_memories``.
+- FPTT restores registered states and voltage histories after auxiliary replay, including when replay raises. Shared state owners now require separate instances.
 - ``ottt_online_training`` requires matching batch and time dimensions, one model output tensor and a scalar loss per step. Select the training output explicitly for multi-output models.
 
 spikingjelly.activation_based.model

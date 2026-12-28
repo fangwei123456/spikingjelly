@@ -920,6 +920,38 @@ def test_fptt_auxiliary_forward_starts_from_incoming_state():
     assert w_ra[0].item() == pytest.approx(1.495)
 
 
+@pytest.mark.parametrize("fail_replay", [False, True])
+def test_fptt_only_commits_main_voltage_history_and_queue(fail_replay):
+    cell = layer.DPETLIF(nn.Linear(2, 2), store_v_seq=True)
+    delay = layer.Delay(delay_steps=1)
+    net = nn.Sequential(delay, cell, nn.Linear(2, 1))
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+    averages = fptt_online_training_init_w_ra(optimizer)
+    x = torch.randn(3, 2, 2)
+    main_voltage = None
+
+    def loss(y, target):
+        nonlocal main_voltage
+        if main_voltage is None:
+            main_voltage = cell.v.detach().clone()
+        elif fail_replay:
+            raise RuntimeError("auxiliary loss failed")
+        return nn.functional.mse_loss(y, target)
+
+    targets = torch.zeros(3, 2, 1)
+    if fail_replay:
+        with pytest.raises(RuntimeError, match="auxiliary loss failed"):
+            fptt_online_training(net, optimizer, x, targets, loss, 0.1, averages)
+        torch.testing.assert_close(cell.v, main_voltage)
+        assert not cell.v.requires_grad
+    else:
+        fptt_online_training(net, optimizer, x, targets, loss, 0.1, averages)
+    steps = 1 if fail_replay else len(x)
+    torch.testing.assert_close(delay.queue[0], x[steps - 1])
+    assert len(cell.v_seq) == steps
+    torch.testing.assert_close(cell.v_seq[0], main_voltage)
+
+
 def test_fptt_accepts_a_state_still_in_the_callers_graph():
     model = nn.Sequential(nn.Linear(2, 2), neuron.IFNode(step_mode="s"))
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
