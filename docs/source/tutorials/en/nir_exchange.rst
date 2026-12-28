@@ -87,7 +87,13 @@ The meanings of the parameters of :func:`export_to_nir <spikingjelly.activation_
 
 Unsupported-layer diagnostics name called unmapped FX leaves and built-in SpikingJelly atomic step layers, including batch normalization and max pooling. Known built-in layers that cannot be traced fail immediately; other layer diagnostics are reported after a successful trace. Model, custom-module, and container tracing errors propagate unchanged. Unused modules and evaluation-mode ``layer.Dropout`` sublayers do not prevent export. These diagnostics do not validate arbitrary FX operations.
 
-After execution, a file named ``example.nir`` will appear in the current directory, containing the HDF5-encoded NIR graph. The output printed in the terminal is roughly as follows:
+Export resolves symbolic links and stages the HDF5 file in the target directory,
+which must be writable. After successful serialization, it atomically replaces the
+target. On POSIX, directory permissions can allow replacement even when the file
+is read-only. Other hard links and open handles keep pointing to the old file.
+Reopen the destination path to read the new graph.
+
+The example writes ``example.nir`` in the current directory and prints a graph like this:
 
 .. code:: text
 
@@ -265,6 +271,12 @@ its optional bias. For input width :math:`m` and output width :math:`n`, the
 extra matrices contain :math:`(m+n)^2` entries. Export rejects more than 1 MiB
 of padding weights per block before allocation. With FP32 this requires
 :math:`m+n \leq 512`. The limit applies only to this concatenation.
+
+Keep the current input to this container and the ``rc`` weights and bias finite
+at every step. A zero in a padding matrix multiplied by infinity produces NaN
+and can change which neurons fire. Export checks the parameters and the current
+input observed during shape inference. Finite external inputs can still overflow
+in an upstream layer. Replay does not check future inputs.
 
 From NIR to SpikingJelly
 ==========================

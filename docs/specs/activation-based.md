@@ -214,7 +214,13 @@ optimization through model builders.
   two disjoint zero-padding projections reconstruct `cat(current, previous)`
   at the input to the original `rc`, preserving one reduction and one bias.
   Reject more than 1 MiB of padding weights per block before allocating them.
-  Stage files in the destination directory and replace only after serialization.
+  Concatenation requires finite current inputs at every step and finite `rc`
+  weights and bias. Zero times infinity in a padding projection produces NaN.
+  Check parameters and the observed example drive during export. Finite external
+  inputs do not rule out upstream overflow during replay.
+  Resolve symbolic links and stage files in the writable target directory.
+  Atomically replace the target after serialization. On POSIX this can replace
+  a read-only file. Other hard links and open handles retain the original file.
 - **`lava_exchange`** exports to Lava-DL slayer blocks.
 - **`lynxi_exchange`** builds through Lyngor and runs through lynpy.
 

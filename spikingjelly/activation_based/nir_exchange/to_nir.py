@@ -204,10 +204,6 @@ class _ExportTracer(NIRTorchTracer):
         name = self.path_of_module(module)
         body = module.sub_module
         layers = tuple(body) if type(body) is nn.Sequential else (body,)
-        outputs = []
-        for child in layers:
-            x = child(x)
-            outputs.append(x)
         if (
             not layers
             or type(layers[-1]) not in (neuron.IFNode, neuron.LIFNode)
@@ -248,7 +244,13 @@ class _ExportTracer(NIRTorchTracer):
                 f"'{name}' requires zero initial feedback (y=None) and initial "
                 "voltage equal to v_reset."
             )
-        self.recurrent.append((name, module, [out.node for out in outputs]))
+        outputs = []
+        for child in layers:
+            x = child(x)
+            outputs.append(x.node)
+        if type(module) is layer.LinearRecurrentContainer:
+            outputs[0].meta["nir_linear_recurrent"] = name
+        self.recurrent.append((name, module, outputs))
         return x
 
     def _raise_unsupported(self, cause: Optional[Exception]) -> None:
@@ -269,6 +271,13 @@ class _ExportTracer(NIRTorchTracer):
 
 
 class _RecurrentShapeProp(ShapeProp):
+    def run_node(self, n: fx.Node) -> Any:
+        # Zero-padding projections mix 0 * inf into otherwise finite slots.
+        if path := n.meta.get("nir_linear_recurrent"):
+            if not torch.isfinite(self.env[n.args[0]]).all():
+                raise ValueError(f"'{path}' requires finite current input.")
+        return super().run_node(n)
+
     def call_module(
         self, target: str, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> Any:
@@ -408,6 +417,8 @@ class _ModuleMapper:
             ):
                 raise ValueError(f"'{path}' has inconsistent input or feedback widths.")
             if concatenate:
+                if any(not torch.isfinite(p).all() for p in linear.parameters()):
+                    raise ValueError(f"'{path}.rc' requires finite weights and bias.")
                 if width**2 * linear.weight.element_size() > 1024**2:
                     raise NotImplementedError(
                         f"'{path}' would need more than 1 MiB of dense NIR "
@@ -683,7 +694,7 @@ def export_to_nir(
 
     实验性循环导出要求 ``eval()`` 和 ``step_mode="s"``。每个循环容器从一条边接收当前输入，
     内部使用硬复位的 ``IFNode`` 或 ``LIFNode``，可在 ``nn.Sequential`` 中先执行若干
-    ``Linear`` 层。导出时用临时初态推导形状，跳过叶模块的前向钩子。
+    ``Linear`` 层。导出会在追踪循环体前检查其结构，推导形状时使用临时初态并跳过叶模块的前向钩子。
     神经元须使用内置的确定性二值阈值发放。复位时 ``y=None`` 表示零反馈，
     初始膜电位须为标量 ``v_reset``。图内反馈每步读取前一步的输出，不保存运行中的 ``y``。
 
@@ -692,6 +703,8 @@ def export_to_nir(
       权重有限且 ``requires_grad=False``。图会保留已投影的输出，步间须保持权重不变。
     * ``LinearRecurrentContainer`` 用两个补零投影按 ``[current, previous]`` 拼接，
       再执行一次原有的 ``rc``。每个容器新增的补零权重最多为 1 MiB。
+      每步传入容器的当前输入和 ``rc`` 的权重、偏置须有限。导出只检查参数和
+      形状推导时观察到的输入。即使外部输入有限，上游计算仍可能溢出。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -702,7 +715,9 @@ def export_to_nir(
     :type example_input: torch.Tensor
 
     :param save_path: 转换后的 NIR 图保存路径。如果不为 ``None``，函数会将 NIR 图写入指定的
-        HDF5 文件。目标目录须可写，序列化成功后才替换已有文件。默认为 ``None``，即不保存。
+        HDF5 文件。默认为 ``None``，即不保存。导出会解析符号链接，在目标目录中
+        暂存文件，序列化成功后原子替换目标。目录须可写。在 POSIX 上，文件只读
+        不能阻止目录允许的替换。其他硬链接和已打开的文件句柄仍指向原文件。
     :type save_path: Optional[Union[str, Path]]
 
     :param dt: 有限正时间步长，单位为秒，默认 ``1e-4``。神经元时间常量仍以秒保存。
@@ -721,7 +736,8 @@ def export_to_nir(
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
     :raises ValueError: ``dt`` 非有限或非正、换算后的时间参数非有限、NIR 推导的卷积输出形状与实际不符、
         PLIF 的 ``sigmoid(w)`` 不在开区间 (0, 1) 内、CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
-        ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量，或循环反馈形状不匹配。
+        ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量，或循环反馈形状不匹配、
+        线性拼接的示例输入或 ``rc`` 参数非有限。
     :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
         展平批量维、使用额外输入或常量张量分支、产生多个输出、重复调用同一有状态层，
         或循环模式、初态、计算或补零投影大小超出上述范围。
@@ -763,7 +779,8 @@ def export_to_nir(
     Experimental recurrent export requires ``eval()`` and ``step_mode="s"``.
     Each container receives the current input on one edge. Its body is a
     hard-reset ``IFNode`` or ``LIFNode``, optionally preceded by ``Linear`` layers
-    in ``nn.Sequential``. Shape inference uses temporary reset states and skips
+    in ``nn.Sequential``. Export checks the body structure before tracing it.
+    Shape inference uses temporary reset states and skips
     leaf forward hooks. Use a built-in deterministic binary threshold function.
     Reset values must be ``y=None`` (zero feedback) and scalar ``v=v_reset``.
     Feedback reads the previous output each step.
@@ -776,7 +793,10 @@ def export_to_nir(
       the graph retains the projected output.
     * ``LinearRecurrentContainer`` uses two zero-padding projections to form
       ``[current, previous]``, then applies the original ``rc`` once. The extra
-      padding weights are limited to 1 MiB per container.
+      padding weights are limited to 1 MiB per container. The current input to
+      the container at every step and the ``rc`` weights and bias must be finite.
+      Export checks only the parameters and the input observed during shape
+      inference. Upstream operations can overflow even with finite external inputs.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
@@ -789,9 +809,12 @@ def export_to_nir(
     :type example_input: torch.Tensor
 
     :param save_path: the path to save the converted NIR graph. If not ``None``,
-        the NIR graph will be written to the specified HDF5 file. The destination
-        directory must be writable. An existing file is replaced only after
-        successful serialization. The default ``None`` skips saving.
+        the NIR graph will be written to the specified HDF5 file. The default
+        ``None`` skips saving. Export resolves symbolic links, stages the file in
+        the writable target directory and atomically replaces the target after
+        successful serialization. On POSIX, a read-only file can be replaced
+        when directory permissions allow it. Other hard links and open handles
+        still refer to the original file.
     :type save_path: Optional[Union[str, Path]]
 
     :param dt: finite positive step duration in seconds, default ``1e-4``. Neuron
@@ -818,7 +841,8 @@ def export_to_nir(
         open interval (0, 1), CUBALIF decay parameters cannot
         be represented, or ``fuse_bn=True`` while ``net`` is still in training
         mode or a matched ``BatchNorm`` does not track running statistics.
-        Also raised for inconsistent feedback shapes.
+        Also raised for inconsistent feedback shapes or non-finite example
+        inputs or ``rc`` parameters on the concatenation path.
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
         unsupported layers, pooling or addition, flattens the batch axis, produces
         multiple outputs, uses extra inputs or constant tensor branches, or calls

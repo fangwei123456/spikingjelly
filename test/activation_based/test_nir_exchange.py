@@ -1,5 +1,6 @@
 import copy
 import operator
+import os
 import re
 from pathlib import Path
 
@@ -514,6 +515,30 @@ def test_linear_recurrent_rejects_large_padding(tmp_path: Path):
     assert not path.exists()
 
 
+@pytest.mark.parametrize("source", ["input", "overflow", "weight", "bias"])
+@torch.no_grad()
+def test_linear_recurrent_rejects_nonfinite_example_or_parameters(tmp_path, source):
+    loop = layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2)
+    loop.rc.weight.copy_(torch.eye(2).repeat(1, 2))
+    loop.rc.bias.zero_()
+    net = nn.Sequential(loop)
+    x = torch.tensor([[1.0, 0.0]])
+    if source == "input":
+        x[0, 0] = torch.inf
+    elif source == "overflow":
+        scale = nn.Linear(2, 2, bias=False)
+        scale.weight.copy_(2 * torch.eye(2))
+        net = nn.Sequential(scale, loop)
+        x[0, 0] = torch.finfo(x.dtype).max
+    else:
+        getattr(loop.rc, source).fill_(torch.nan)
+    path = tmp_path / "nonfinite.nir"
+    path.write_bytes(b"previous")
+    with pytest.raises(ValueError, match="finite"):
+        nir_exchange.export_to_nir(net.eval(), x, path)
+    assert path.read_bytes() == b"previous"
+
+
 def test_recurrent_rejects_unknown_or_stateful_combine(tmp_path: Path):
     class WrongInput(_Feedback):
         def forward(self, previous, current):
@@ -641,6 +666,23 @@ def test_recurrent_serialization_failure_keeps_previous_file(tmp_path, monkeypat
         nir_exchange.export_to_nir(net, torch.ones(1, 2), path)
     assert path.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file replacement semantics")
+def test_export_replaces_resolved_file_in_writable_directory(tmp_path: Path):
+    target = tmp_path / "target.nir"
+    target.write_bytes(b"previous")
+    link = tmp_path / "link.nir"
+    link.symlink_to(target)
+    original = tmp_path / "original.nir"
+    original.hardlink_to(target)
+    target.chmod(0o444)
+    with target.open("rb") as reader:
+        nir_exchange.export_to_nir(neuron.IFNode(), torch.ones(1, 2), link)
+        assert reader.read() == b"previous"
+    assert original.read_bytes() == b"previous"
+    assert link.is_symlink() and target.stat().st_mode & 0o777 == 0o444
+    assert isinstance(nir.read(target), nir.NIRGraph)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
@@ -1261,7 +1303,7 @@ def test_exports_linear_subclass_with_mapped_child():
 
 
 @pytest.mark.parametrize("container", ["root", "block", "step_mode", "recurrent"])
-def test_preserves_trace_error_after_discarded_relu(container: str):
+def test_control_flow_diagnostics_after_discarded_relu(container: str):
     class Block(nn.Module):
         def __init__(self):
             super().__init__()
@@ -1277,7 +1319,12 @@ def test_preserves_trace_error_after_discarded_relu(container: str):
     elif container == "step_mode":
         net = nn.Sequential(layer.StepModeContainer(False, "s", net))
     elif container == "recurrent":
-        net = layer.ElementWiseRecurrentContainer(net, lambda y, x: x)
+        loop = layer.ElementWiseRecurrentContainer(
+            nn.Sequential(net, neuron.IFNode()), torch.add
+        )
+        with pytest.raises(NotImplementedError, match=r"0\.sub_module.*IFNode"):
+            nir_exchange.export_to_nir(nn.Sequential(loop).eval(), torch.rand(1, 2))
+        return
 
     with pytest.raises(torch.fx.proxy.TraceError, match="control flow"):
         nir_exchange.export_to_nir(net, torch.rand(1, 2))

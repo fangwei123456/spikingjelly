@@ -134,7 +134,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.nir_exchange
 
 - Imported feedback starts on the input device with the input dtype, including after `model.to()`.
-- Failed NIR serialization preserves the previous file. Saving now requires write access to the destination directory.
+- NIR export follows symlinks and atomically replaces targets, including read-only files when POSIX directory permissions allow. Reopen the path because other hard links and open handles retain the original.
 - NIR export preserves registered memories and voltage traces and keeps FX tensor constants off the original model.
 - In-memory NIR exchange keeps model and graph weights independent.
 - NIR import preserves input decay near one-step LIF time constants and accepts rounded one-step CubaLIF time constants.
