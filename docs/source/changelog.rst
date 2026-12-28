@@ -162,6 +162,7 @@ spikingjelly.activation_based.lynxi_exchange
 spikingjelly.activation_based.nir_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Recurrent NIR export rejects unsupported bodies before tracing and non-finite concatenation inputs or parameters before writing.
 - Imported feedback starts on the input device with the input dtype, including after ``model.to()``.
 - NIR export follows symlinks and atomically replaces targets, including read-only files when POSIX directory permissions allow. Reopen the path because other hard links and open handles retain the original.
 - NIR export preserves registered memories and voltage traces and keeps FX tensor constants off the original model.
