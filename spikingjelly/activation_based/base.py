@@ -20,20 +20,23 @@ class StepModule:
     ``StepModule`` 默认使用单步模式。子类可以指定自己的默认模式，
     例如 :class:`MultiStepModule` 只支持多步模式。
 
-    * ``module.step_mode = "m"`` 只修改 ``module`` 本身，子模块保持原来的模式。
-    * ``functional.set_step_mode(net, "m")`` 从 ``net`` 开始遍历网络，
-      依次设置各层的步进模式。
+    按照 ``StepModule`` 的默认实现，直接写 ``module.step_mode = "m"``
+    只会修改 ``module`` 自身的模式。即使 ``set_step_mode_visits_children``
+    为 ``True``，子模块的模式也保持不变。
 
-    :func:`~spikingjelly.activation_based.functional.net_config.set_step_mode`
-    先设置当前模块的模式，再根据当前模块的 ``propagate_step_mode``
-    决定是否继续访问子模块。默认值 ``True`` 表示继续，``False`` 表示跳过子模块。
-    直接设置 ``module.step_mode`` 时，这个开关不起作用。
+    要同时切换多层的模式，请调用
+    :func:`functional.set_step_mode <spikingjelly.activation_based.functional.net_config.set_step_mode>`。
+    这个函数先设置当前模块的模式，再根据 ``set_step_mode_visits_children``
+    决定是否继续访问子模块。
 
-    例如，循环容器设置了 ``propagate_step_mode = False``。切换到多步模式后，
-    容器接收整段序列，每次只把一个时间步传给内部神经元，因此神经元仍使用单步模式。
+    * 默认值为 ``True``，函数会继续访问子模块。
+    * 设为 ``False`` 时，函数会跳过子模块，继续处理网络的其他分支。
 
-    容器在构造时会检查传入的模块是否处于单步模式。遇到
-    ``propagate_step_mode = False`` 的模块时，容器会检查该模块本身，跳过它的子模块。
+    例如，循环容器将这个属性设为 ``False``。调用
+    ``functional.set_step_mode(container, "m")`` 后，容器接收整段序列，
+    每次只把一个时间步传给内部神经元，因此神经元仍使用单步模式。
+
+    容器在构造时检查单步模式，也遵循相同的遍历规则。
 
     ----
 
@@ -46,26 +49,28 @@ class StepModule:
     Subclasses can set their own default. For example, :class:`MultiStepModule`
     supports only multi-step mode.
 
-    * ``module.step_mode = "m"`` changes only ``module``. Its children keep
-      their current modes.
-    * ``functional.set_step_mode(net, "m")`` walks the network starting at
-      ``net`` and sets the mode of each layer it visits.
+    With the default ``StepModule`` setter, ``module.step_mode = "m"`` changes
+    only ``module``. Its children keep their modes even when
+    ``set_step_mode_visits_children`` is ``True``.
 
-    :func:`~spikingjelly.activation_based.functional.net_config.set_step_mode`
-    sets the current module's mode before checking its ``propagate_step_mode``
-    flag. With ``True`` (default), it visits the children. With ``False``, it
-    skips them. Direct assignment to ``module.step_mode`` ignores this flag.
+    To switch several layers at once, call
+    :func:`functional.set_step_mode <spikingjelly.activation_based.functional.net_config.set_step_mode>`.
+    The function sets the current module's mode, then checks
+    ``set_step_mode_visits_children`` to decide whether to visit the children.
 
-    For example, a recurrent container sets ``propagate_step_mode = False``.
-    After the call, the container can accept a whole sequence but still
-    feeds its neuron one step at a time. The neuron stays in single-step mode.
+    * ``True`` (default) means visit the children.
+    * ``False`` means skip the children and continue with other branches.
 
-    Containers also consult this flag when checking for single-step layers
-    at construction. They check a layer with the flag set to ``False`` and
-    skip its children.
+    For example, a recurrent container sets this flag to ``False``. After
+    ``functional.set_step_mode(container, "m")``, the container accepts a whole
+    sequence and feeds its neuron one step at a time. The neuron stays in
+    single-step mode.
+
+    Containers follow the same traversal rules when checking for single-step
+    layers at construction.
     """
 
-    propagate_step_mode = True
+    set_step_mode_visits_children = True
     _step_mode = "s"
 
     def supported_step_mode(self) -> Tuple[str]:

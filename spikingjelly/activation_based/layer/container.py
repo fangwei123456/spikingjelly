@@ -33,7 +33,7 @@ def _check_step_mode(*children: nn.Module) -> None:
 
 
 class MultiStepContainer(nn.Sequential, base.MultiStepModule):
-    propagate_step_mode = False
+    set_step_mode_visits_children = False
 
     def __init__(self, *args):
         r"""
@@ -72,7 +72,7 @@ class MultiStepContainer(nn.Sequential, base.MultiStepModule):
 
 
 class SeqToANNContainer(nn.Sequential, base.MultiStepModule):
-    propagate_step_mode = False
+    set_step_mode_visits_children = False
 
     def __init__(self, *args):
         """
@@ -111,7 +111,7 @@ class SeqToANNContainer(nn.Sequential, base.MultiStepModule):
 
 
 class TLastSeqToANNContainer(nn.Sequential, base.MultiStepModule):
-    propagate_step_mode = False
+    set_step_mode_visits_children = False
 
     def __init__(self, *args):
         """
@@ -132,7 +132,7 @@ class TLastSeqToANNContainer(nn.Sequential, base.MultiStepModule):
 
 
 class TLastMultiStepContainer(nn.Sequential, base.MultiStepModule):
-    propagate_step_mode = False
+    set_step_mode_visits_children = False
 
     def __init__(self, *args):
         """
@@ -153,7 +153,7 @@ class TLastMultiStepContainer(nn.Sequential, base.MultiStepModule):
 
 
 class StepModeContainer(nn.Sequential, base.StepModule):
-    propagate_step_mode = False
+    set_step_mode_visits_children = False
 
     def __init__(self, stateful: bool, step_mode: str = "s", *args):
         r"""
@@ -169,7 +169,7 @@ class StepModeContainer(nn.Sequential, base.StepModule):
         单步模式下，容器按顺序调用各层。多步模式下，容器根据 ``stateful``
         决定如何处理输入的时间维，内部各层仍使用单步模式。
 
-        容器设置了 ``propagate_step_mode = False``。因此，调用
+        容器设置了 ``set_step_mode_visits_children = False``。因此，调用
         ``functional.set_step_mode(container, "m")`` 只切换容器本身的模式。
 
         :param stateful: 若某层需要保留上一步的状态，请传入 ``True``，
@@ -194,7 +194,7 @@ class StepModeContainer(nn.Sequential, base.StepModule):
         In multi-step mode, ``stateful`` determines how the container handles
         the time dimension. The layers keep their single-step mode.
 
-        The container sets ``propagate_step_mode = False``, so calling
+        The container sets ``set_step_mode_visits_children = False``, so calling
         ``functional.set_step_mode(container, "m")`` switches only the container.
 
         :param stateful: Pass ``True`` if a layer needs state from the previous
@@ -293,7 +293,7 @@ def _explicit_step(module, inputs, states, parts):
 
 
 class _RecurrentContainer(base.MemoryModule):
-    propagate_step_mode = False
+    set_step_mode_visits_children = False
 
     def __init__(self, out_features: Optional[int], step_mode: str) -> None:
         super().__init__()
@@ -463,7 +463,7 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
         输入和输出同形。显式状态依次为反馈 ``y``、子模块状态、组合函数状态。
         ``reset()`` 只清除反馈，``functional.reset_net(container)`` 重置整棵子树。
 
-        容器逐步调用 ``sub_module``，因此设置了 ``propagate_step_mode = False``。
+        容器逐步调用 ``sub_module``，因此设置了 ``set_step_mode_visits_children = False``。
         调用 ``functional.set_step_mode(container, "m")`` 时，``sub_module`` 仍为单步模式。
 
         :param sub_module: 每步接收一个张量并返回一个张量的单步模块。
@@ -495,7 +495,7 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
         ``functional.reset_net(container)`` to reset the entire subtree.
 
         The container calls ``sub_module`` once per step and sets
-        ``propagate_step_mode = False``. Calling
+        ``set_step_mode_visits_children = False``. Calling
         ``functional.set_step_mode(container, "m")`` keeps ``sub_module`` in
         single-step mode.
 
@@ -590,7 +590,7 @@ class LinearRecurrentContainer(_RecurrentContainer):
         显式状态依次为反馈 ``y`` 和子模块的全部状态。``reset()`` 只清除反馈。
         开始独立序列或改变批量大小前，调用 ``functional.reset_net(container)``。
 
-        容器逐步调用 ``sub_module``，因此设置了 ``propagate_step_mode = False``。
+        容器逐步调用 ``sub_module``，因此设置了 ``set_step_mode_visits_children = False``。
         调用 ``functional.set_step_mode(container, "m")`` 时，``sub_module`` 仍为单步模式。
 
         :param sub_module: 将 ``[..., in_features]`` 映射到 ``[..., out_features]``
@@ -631,7 +631,7 @@ class LinearRecurrentContainer(_RecurrentContainer):
         sequence or changing the batch size.
 
         The container calls ``sub_module`` once per step and sets
-        ``propagate_step_mode = False``. Calling
+        ``set_step_mode_visits_children = False``. Calling
         ``functional.set_step_mode(container, "m")`` keeps ``sub_module`` in
         single-step mode.
 

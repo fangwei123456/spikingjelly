@@ -142,10 +142,13 @@ optimization through model builders.
   A module without an explicit mode inherits `"s"` from `StepModule` or
   `"m"` from `MultiStepModule`. Multi-step-only modules reject `"s"` and cannot
   occupy single-step slots, even inside ordinary blocks.
-  Assigning `module.step_mode` never visits children.
-  `functional.set_step_mode(net, mode)` visits each module, sets `step_mode`
-  where present, then reads `propagate_step_mode`. A missing flag or `True`
-  continues traversal. `False` skips the children of this module only.
+  The default `StepModule.step_mode` setter changes only the current module.
+  It never consults `set_step_mode_visits_children`. An override can have
+  additional effects. For example, `lava_exchange.BlockContainer` also sets
+  the mode of its synapse and neuron if they implement `StepModule`.
+  `functional.set_step_mode(net, mode)` sets each visited module's `step_mode`
+  where present. It visits the children unless the module sets
+  `set_step_mode_visits_children = False`. Other branches are unaffected.
   Single-step validation follows the same traversal. `functional.reset_net`,
   `functional.detach_net` and `base.extract_memories` ignore the flag.
   Use separate instances when two paths require different modes.

@@ -35,14 +35,20 @@ def test_multistep_memory_module_inherits_its_only_supported_mode():
         functional.set_step_mode(net, "s")
 
 
-def test_nested_step_mode_boundary_only_stops_mode_propagation():
+def test_direct_assignment_and_set_step_mode_on_nested_modules():
+    class Block(nn.Sequential, base.StepModule):
+        pass
+
     class Schedule(nn.Sequential, base.StepModule):
-        propagate_step_mode = False
+        set_step_mode_visits_children = False
 
     child = neuron.IFNode()
     schedule = Schedule(nn.Sequential(child))
-    schedule.step_mode = "s"
-    net = nn.Sequential(schedule, neuron.IFNode())
+    net = Block(schedule, neuron.IFNode())
+    net.step_mode = "m"
+    assert net.step_mode == "m"
+    assert schedule.step_mode == net[1].step_mode == "s"
+
     functional.set_step_mode(net, "m")
     assert schedule.step_mode == net[1].step_mode == "m"
     assert child.step_mode == "s"

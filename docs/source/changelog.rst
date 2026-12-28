@@ -26,7 +26,7 @@ spikingjelly.activation_based.base
 - ``MemoryModule.functional_forward`` now takes the entire nested state tuple. Replace local-only tuples with ``tuple(base.extract_memories(module))`` after resetting the network.
 - State enumeration and replay reject multiple paths to one stateful instance. Use distinct modules and share their parameters instead.
 - ``MultiStepModule`` defaults to ``"m"`` and rejects ``"s"``. If both modes are needed, wrap the original single-step layers in ``StepModeContainer``.
-- ``functional.set_step_mode`` now sets a module's mode and skips its children when ``propagate_step_mode = False``.
+- Set ``set_step_mode_visits_children = False`` to let ``functional.set_step_mode`` switch a container's mode while preserving its children's modes.
 - ``to_functional_forward`` follows PyTorch module calls, including hooks and overrides. Use a custom ``forward`` to unpack multiple arguments between sequential layers.
 - ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
 - Registration fixes whether a memory is a queue. Register ``base.TensorQueue()`` for an empty history and reserve ``None`` for lazy tensor initialization.

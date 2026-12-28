@@ -173,7 +173,7 @@ def _step_mode_modules(net: nn.Module) -> Iterator[nn.Module]:
     while modules:
         m = modules.pop()
         yield m
-        if getattr(m, "propagate_step_mode", True):
+        if getattr(m, "set_step_mode_visits_children", True):
             modules.extend(reversed(tuple(m.children())))
 
 
@@ -187,15 +187,16 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **中文**
 
-    从 ``net`` 开始遍历网络。每访问一个模块，如果它有 ``step_mode`` 属性，
-    就将其设为指定的模式。即使模块本身没有这个属性（例如普通的
-    ``nn.Sequential``），函数也会继续访问它的子模块。
+    从 ``net`` 开始遍历网络，遇到有 ``step_mode`` 属性的模块就设置它的模式。
+    默认情况下，函数会继续访问子模块，即使当前模块没有 ``step_mode`` 属性
+    （例如普通的 ``nn.Sequential``）。
 
-    如果某个模块的 ``propagate_step_mode`` 为 ``False``，函数仍会设置该模块
-    的模式，但跳过它的所有子模块，继续处理网络的其他分支。例如，切换到多步
+    若某一层设置了 ``set_step_mode_visits_children = False``，函数仍会设置
+    这一层的模式，但会跳过它的子模块，继续处理其他分支。例如，切换到多步
     模式时，循环容器接收整段序列，内部神经元仍按单步运行。
 
-    如果只想修改某个模块本身，请直接设置它的 ``step_mode`` 属性。
+    直接给 ``module.step_mode`` 赋值时，``StepModule`` 的默认实现只修改
+    当前模块的模式，不读取 ``set_step_mode_visits_children``。
 
     :param net: 要切换模式的网络或子模块。
     :type net: torch.nn.Module
@@ -216,16 +217,17 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **English**
 
-    Walk the network starting at ``net``. For each module with a ``step_mode``
-    attribute, set it to the requested mode. The function also visits the
-    children of modules without this attribute, such as plain ``nn.Sequential``.
+    Starting at ``net``, set each module's ``step_mode`` if present.
+    By default the function also visits the children of each module,
+    including those of a plain ``nn.Sequential``.
 
-    When a module sets ``propagate_step_mode = False``, the function still
-    sets that module's mode, skips its children and continues with other
+    When a module sets ``set_step_mode_visits_children = False``, the function
+    still sets that module's mode, skips its children and continues with other
     branches. For example, switching a recurrent container to multi-step
     mode lets it accept a sequence while its neuron still runs one step at a time.
 
-    To change just one module, assign its ``step_mode`` attribute directly.
+    Assigning ``module.step_mode`` directly with the default ``StepModule``
+    setter changes only that module and ignores ``set_step_mode_visits_children``.
 
     :param net: Network or submodule to configure.
     :type net: torch.nn.Module

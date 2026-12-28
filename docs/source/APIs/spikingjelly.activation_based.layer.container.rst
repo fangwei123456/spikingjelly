@@ -8,7 +8,7 @@ Containers
 
 构造容器前，用 ``functional.set_step_mode(block, "s")`` 将要包装的模块
 设为单步模式。容器也会检查普通 ``nn.Sequential`` 中的模块。
-如果某一层设置了 ``propagate_step_mode = False``，容器只检查这一层的模式，
+如果某一层设置了 ``set_step_mode_visits_children = False``，容器只检查这一层的模式，
 不再检查它的子模块。需要以不同模式运行的分支应使用各自的模块实例。
 
 循环容器和 ``DropConnectLinear`` 的显式前向只接受一个输入张量，
@@ -29,7 +29,7 @@ to multi-step mode while its children continue to process one step at a time.
 
 Before wrapping a block, call ``functional.set_step_mode(block, "s")``.
 The container also checks modules inside a plain ``nn.Sequential``. When a
-layer sets ``propagate_step_mode = False``, the check includes that layer
+layer sets ``set_step_mode_visits_children = False``, the check includes that layer
 and skips its children. Use separate instances for branches that need
 different modes.
 

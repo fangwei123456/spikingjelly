@@ -305,7 +305,7 @@ def _quantize(node, x, states, mode):
 
 
 class _SpikeZIPAttention(base.MemoryModule):
-    propagate_step_mode = False
+    set_step_mode_visits_children = False
 
     def _managed(self, x, mode, **kwargs):
         owners = (

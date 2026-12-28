@@ -50,7 +50,7 @@ These functions help users set **configurations for each submodule** in a networ
      - Reset a collected snapshot without traversing the network.
    * - :func:`set_step_mode <spikingjelly.activation_based.functional.net_config.set_step_mode>`
      - Set the mode of each visited module. Skip its children when
-       ``propagate_step_mode`` is ``False``.
+       ``set_step_mode_visits_children`` is ``False``.
    * - :func:`detach_net <spikingjelly.activation_based.functional.net_config.detach_net>`
      - Detach temporal states from the computation graphs of earlier steps.
 

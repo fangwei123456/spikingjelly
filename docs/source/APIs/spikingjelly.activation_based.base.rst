@@ -101,22 +101,24 @@ persist. Convert the network again after structural changes.
 步进模式 | Step modes
 -----------------------
 
-只切换一个模块时，直接写 ``net.step_mode = "m"``。即使
-``net.propagate_step_mode`` 为 ``True``，这行代码也不会改变子模块的模式。
+在下面的例子中，``net`` 使用 ``StepModule`` 默认的 ``step_mode`` 属性。
+直接写 ``net.step_mode = "m"`` 只会切换 ``net`` 本身的模式，
+不会读取 ``set_step_mode_visits_children``，也不会访问子模块。
 
-要为网络中的各层设置步进模式，请调用 ``functional.set_step_mode(net, "m")``。
-这个函数会先设置当前模块的 ``step_mode``（如果有），
-再看它的 ``propagate_step_mode``。默认情况下，函数会继续访问子模块。
-若该属性为 ``False``，函数保留子模块原有的模式，继续访问其他分支。
+调用 ``functional.set_step_mode(net, "m")`` 时，函数先设置当前模块的模式
+（如果有 ``step_mode`` 属性），再决定是否访问子模块。
+默认情况下，``set_step_mode_visits_children`` 为 ``True``，函数会继续访问子模块。
+若某一层将它设为 ``False``，函数会跳过这一层的子模块，继续访问其他分支。
 
-To switch just one module, write ``net.step_mode = "m"``. Its children
-keep their modes even when ``net.propagate_step_mode`` is ``True``.
+In the example below, ``net`` inherits the default ``step_mode`` setter from
+``StepModule``. Assigning ``net.step_mode = "m"`` changes only ``net``.
+The setter never reads ``set_step_mode_visits_children`` or visits children.
 
-To configure a network, call ``functional.set_step_mode(net, "m")``.
-The function visits each module and sets its ``step_mode`` if present.
-It then checks the module's ``propagate_step_mode`` flag. By default it
-continues to the children. With ``False``, it skips the children and
-continues with other branches.
+Calling ``functional.set_step_mode(net, "m")`` sets each module's ``step_mode``
+if present, then checks whether to visit its children.
+By default, ``set_step_mode_visits_children`` is ``True`` and the function
+visits the children. If a layer sets it to ``False``, the function skips
+that layer's children and continues with other branches.
 
 .. code-block:: python
 
@@ -131,13 +133,13 @@ continues with other branches.
    loop = layer.ElementWiseRecurrentContainer(cell, torch.add)
    net = Block(neuron.IFNode(), loop)
 
-   assert net.propagate_step_mode is True
+   assert net.set_step_mode_visits_children is True
    net.step_mode = "m"
    assert (net.step_mode, net[0].step_mode, loop.step_mode) == ("m", "s", "s")
 
    functional.set_step_mode(net, "m")
    assert (net.step_mode, net[0].step_mode, loop.step_mode) == ("m", "m", "m")
-   assert loop.propagate_step_mode is False
+   assert loop.set_step_mode_visits_children is False
    assert cell.step_mode == "s"
 
 ``loop`` 一次接收整段序列，再逐步调用 ``cell``。因此，``loop`` 使用多步模式，
@@ -148,6 +150,14 @@ continues with other branches.
 That is why ``loop`` runs in multi-step mode while ``cell`` stays in
 single-step mode. Calling ``functional.reset_net(net)`` still resets
 both the feedback in ``loop`` and the voltage in ``cell``.
+
+子类可以重写 ``step_mode`` 的赋值逻辑。例如，直接设置
+``lava_exchange.BlockContainer`` 的模式时，它也会给实现了 ``StepModule``
+的突触和神经元设置相同的模式。
+
+Subclasses can override the ``step_mode`` setter. For example, assigning
+the mode of a ``lava_exchange.BlockContainer`` also sets the mode of its
+synapse and neuron if they implement ``StepModule``.
 
 张量队列 | Tensor queues
 ---------------------------
