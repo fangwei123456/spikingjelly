@@ -201,40 +201,34 @@ class DropConnectLinear(base.MemoryModule):
 
         * **中文**
 
-        DropConnect，由 `Regularization of Neural Networks using DropConnect <http://proceedings.mlr.press/v28/wan13.pdf>`_
-        一文提出。DropConnect与Dropout非常类似，区别在于DropConnect是以概率 ``p`` 断开连接，而Dropout是将输入以概率置0。
+        训练时，``DropConnectLinear`` 以概率 ``p`` 随机断开线性层的连接。
+        每步输入为 ``[B, in_features]``，同一批次中各样本使用独立的掩码。
 
-        .. Note::
+        评估时，按 `DropConnect 论文 <http://proceedings.mlr.press/v28/wan13.pdf>`_
+        的算法 2，从高斯分布采样，将 ``[samples_num, B, out_features]`` 传给
+        激活层，再沿采样维取平均。若激活层有状态，在切换训练与评估模式时
+        调用 ``functional.reset_net(module)``，以免复用形状不匹配的状态。
 
-            在使用DropConnect进行推理时，输出的tensor中的每个元素，都是先从高斯分布中采样，通过激活层激活，再在采样数量上进行平均得到的。
-            详细的流程可以在 `Regularization of Neural Networks using DropConnect <http://proceedings.mlr.press/v28/wan13.pdf>`_
-            一文中的 `Algorithm 2` 找到。激活层 ``activation`` 在中间的步骤起作用，因此我们将其作为模块的成员。
-
-        :param in_features: 每个输入样本的特征数
+        :param in_features: 输入特征数。
         :type in_features: int
-
-        :param out_features: 每个输出样本的特征数
+        :param out_features: 输出特征数。
         :type out_features: int
-
-        :param bias: 若为 ``False``，则本层不会有可学习的偏置项。默认为 ``True``
+        :param bias: 是否学习偏置，默认为 ``True``。
         :type bias: bool
-
-        :param p: 每个连接被断开的概率。默认为0.5
+        :param p: 连接断开的概率，取值范围为 [0, 1]，默认为 0.5。
         :type p: float
-
-        :param samples_num: 在推理时，从高斯分布中采样的数据数量。默认为1024
+        :param samples_num: 评估时每步的采样次数，默认为 1024。
         :type samples_num: int
-
-        :param invariant: 默认 ``False``，训练时每步采样连接。若为 ``True``，首次训练
-            前向在本层保存布尔掩码，后续每步将同一掩码应用于当前参数。
-            ``reset()`` 只清空掩码。用 ``functional.reset_net(module)`` 重置掩码和激活层。
+        :param invariant: 默认每步重新采样。设为 ``True`` 时，训练的第一步保存
+            布尔掩码，后续各步将其用于当前参数。``reset()`` 只清空掩码。
         :type invariant: bool
-
-        :param activation: 每步在线性层后运行的单步激活层，默认 ReLU，``None`` 表示不激活。
+        :param activation: 单步激活层，默认为 ReLU。传入 ``None`` 跳过激活。
+            有状态的激活层须支持显式状态转移。
         :type activation: Optional[torch.nn.Module]
-
-        :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
+        :param step_mode: 默认 ``"s"``。``"m"`` 按第 0 维逐步处理非空输入序列。
         :type step_mode: str
+        :raises TypeError: 有状态的激活层不支持显式状态转移。
+        :raises ValueError: 步进模式无效、激活层未使用单步模式，或同一状态有多个登记路径。
 
         ----
 
@@ -242,45 +236,41 @@ class DropConnectLinear(base.MemoryModule):
 
         * **English**
 
-        DropConnect, which is proposed by `Regularization of Neural Networks using DropConnect <http://proceedings.mlr.press/v28/wan13.pdf>`_,
-        is similar with Dropout but drop connections of a linear layer rather than the elements of the input tensor with
-        probability ``p``.
+        During training, drop each connection of the linear layer with probability
+        ``p``. Each step takes inputs of shape ``[B, in_features]`` and samples
+        in the batch have independent masks.
 
-        .. admonition:: Note
-            :class: note
+        Evaluation follows Algorithm 2 in the `DropConnect paper
+        <http://proceedings.mlr.press/v28/wan13.pdf>`_. The activation receives
+        Gaussian samples of shape ``[samples_num, B, out_features]`` before the
+        layer averages over the sample dimension. For a stateful activation, call
+        ``functional.reset_net(module)`` when switching between training and
+        evaluation to avoid reusing states with the wrong shape.
 
-            When inference with DropConnect, every elements of the output tensor are sampled from a Gaussian distribution,
-            activated by the activation layer and averaged over the sample number ``samples_num``.
-            See `Algorithm 2` in `Regularization of Neural Networks using DropConnect <http://proceedings.mlr.press/v28/wan13.pdf>`_
-            for more details. Note that activation is an intermediate process. This is the reason why we include
-            ``activation`` as a member variable of this module.
-
-        :param in_features: size of each input sample
+        :param in_features: Number of input features.
         :type in_features: int
-
-        :param out_features: size of each output sample
+        :param out_features: Number of output features.
         :type out_features: int
-
-        :param bias: If set to ``False``, the layer will not learn an additive bias. Default: ``True``
+        :param bias: Whether to learn a bias, by default ``True``.
         :type bias: bool
-
-        :param p: probability of an connection to be zeroed. Default: 0.5
+        :param p: Probability of dropping a connection, in [0, 1]. Defaults to 0.5.
         :type p: float
-
-        :param samples_num: number of samples drawn from the Gaussian during inference. Default: 1024
+        :param samples_num: Gaussian samples per step during evaluation. Defaults to 1024.
         :type samples_num: int
-
-        :param invariant: With ``False`` (default), training samples connections
-            at each step. With ``True``, the first training call stores boolean
-            masks locally and reuses them with the current parameters.
-            ``reset()`` clears masks only. Call ``functional.reset_net(module)`` to reset both masks and activation.
+        :param invariant: Resample every training step by default. With ``True``,
+            store boolean masks on the first training step and apply them to the
+            current parameters on later steps. ``reset()`` clears only the masks.
         :type invariant: bool
-
         :param activation: Single-step activation, ReLU by default. Pass ``None`` to skip it.
-        :type activation: Optional[nn.Module]
-
-        :param step_mode: the step mode, which can be `s` (single-step) or `m` (multi-step)
+            Stateful activations must support explicit state transitions.
+        :type activation: Optional[torch.nn.Module]
+        :param step_mode: Defaults to ``"s"``. In ``"m"`` mode, process a nonempty
+            sequence one step at a time along dimension 0.
         :type step_mode: str
+        :raises TypeError: A stateful activation lacks an explicit transition.
+        :raises ValueError: The mode is invalid, the activation is not in single-step
+            mode, or a state owner has multiple registration paths.
+
         """
         super().__init__()
         self.step_mode = step_mode
@@ -509,11 +499,14 @@ class DropConnectLinear(base.MemoryModule):
 
         * **中文**
 
-        传入掩码和激活层状态。评估时先激活再沿采样维求均值。
+        训练时，``invariant=True`` 会复用已有掩码或在首次调用时采样。
+        否则每步重新采样并返回空掩码。评估时保留传入的掩码，只推进激活层状态，
+        再沿采样维求均值。
 
         :param inputs: ``(x,)``，形状为 ``[B, in_features]``。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 权重掩码、可选偏置掩码及激活层状态。初始掩码为 ``None``。
+        :param states: 布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
+            偏置掩码 ``[B, out_features]``，随后是激活层状态。初始掩码为 ``None``。
         :type states: tuple[object, ...]
         :param kwargs: 保留的关键字参数。
         :type kwargs: object
@@ -527,11 +520,16 @@ class DropConnectLinear(base.MemoryModule):
 
         * **English**
 
-        Pass the masks and activation state. Evaluation averages activated samples.
+        With ``invariant=True``, training reuses masks after sampling them once.
+        Otherwise it samples each step and returns ``None`` in the mask slots.
+        Evaluation keeps the supplied masks, advances only the activation state
+        and averages the activated samples.
 
         :param inputs: ``(x,)`` of shape ``[B, in_features]``.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Weight mask, optional bias mask, then activation states. Masks start at ``None``.
+        :param states: Boolean weight mask ``[B, out_features, in_features]``, optional
+            boolean bias mask ``[B, out_features]``, then activation states. Masks
+            start at ``None``.
         :type states: tuple[object, ...]
         :param kwargs: Reserved keyword arguments.
         :type kwargs: object
@@ -569,17 +567,19 @@ class DropConnectLinear(base.MemoryModule):
 
         * **中文**
 
-        传入掩码和激活层状态。评估时先激活再沿采样维求均值。
+        沿时间维执行 :meth:`single_step_functional_forward`。训练时仅在
+        ``invariant=True`` 时跨步保留掩码。评估时掩码不变，只推进激活层状态。
 
         :param inputs: ``(x_seq,)``，形状为 ``[T, B, in_features]``，T 必须为正。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 权重掩码、可选偏置掩码及激活层状态。初始掩码为 ``None``。
+        :param states: 布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
+            偏置掩码 ``[B, out_features]``，随后是激活层状态。初始掩码为 ``None``。
         :type states: tuple[object, ...]
         :param kwargs: 保留的关键字参数。
         :type kwargs: object
         :return: 输出元组和更新后的完整状态。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 状态数量、训练输入、掩码或评估概率不合法。
+        :raises ValueError: 时间维缺失或为空，或状态数量、训练输入、掩码或评估概率不合法。
 
         ----
 
@@ -587,17 +587,22 @@ class DropConnectLinear(base.MemoryModule):
 
         * **English**
 
-        Pass the masks and activation state. Evaluation averages activated samples.
+        Run :meth:`single_step_functional_forward` along the time dimension.
+        Training carries masks across steps only when ``invariant=True``.
+        Evaluation preserves masks and advances only the activation state.
 
         :param inputs: ``(x_seq,)`` of shape ``[T, B, in_features]`` with positive T.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Weight mask, optional bias mask, then activation states. Masks start at ``None``.
+        :param states: Boolean weight mask ``[B, out_features, in_features]``, optional
+            boolean bias mask ``[B, out_features]``, then activation states. Masks
+            start at ``None``.
         :type states: tuple[object, ...]
         :param kwargs: Reserved keyword arguments.
         :type kwargs: object
         :return: Output tuple and updated subtree states.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: Invalid state count, training input, masks or evaluation probability.
+        :raises ValueError: Missing or empty time dimension, invalid state count,
+            training input, masks or evaluation probability.
         """
         (xs,) = inputs
         if xs.ndim == 0 or xs.shape[0] == 0:

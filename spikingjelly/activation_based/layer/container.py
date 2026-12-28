@@ -414,31 +414,24 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
 
         * **中文**
 
-        使用逐元素运算的自连接包装器。记 ``sub_module`` 的输入输出为 :math:`i[t]` 和 :math:`y[t]` （注意 :math:`y[t]` 也是整个模块的输出），
-        整个模块的输入为 :math:`x[t]`，则
+        每一步先将上一步的输出与当前输入传给 ``element_wise_function``，
+        再将结果送入 ``sub_module``。初始反馈为零。
 
         .. math::
 
-            i[t] = f(y[t-1], x[t])
+            y[t] = \mathrm{sub\_module}(f(y[t-1], x[t]))
 
-        其中 :math:`f` 是用户自定义的逐元素函数。默认 :math:`y[-1] = 0`。
-        显式状态依次为反馈 ``y``、子网络和组合函数的全部状态。用 ``reset()`` 清空反馈，
-        用 ``functional.reset_net(container)`` 重置所有状态。
+        输入和输出同形。显式状态依次为反馈 ``y``、子模块状态、组合函数状态。
+        ``reset()`` 只清除反馈，``functional.reset_net(container)`` 重置整棵子树。
 
-
-        .. Note::
-
-            ``sub_module`` 输入和输出的尺寸需要相同。
-
-        :param sub_module: 被包含的模块
+        :param sub_module: 每步接收一个张量并返回一个张量的单步模块。
         :type sub_module: torch.nn.Module
-
-        :param element_wise_function: 形如 ``z=f(y, x)`` 的函数。有状态的模块必须
-            提供显式前向。子树的状态布局在构造后应保持不变。
+        :param element_wise_function: 按 ``(previous, current)`` 顺序接收两个张量的函数。
         :type element_wise_function: Callable
-
-        :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
+        :param step_mode: ``"s"``（默认）处理单步，``"m"`` 沿首维逐步处理非空序列。
         :type step_mode: str
+        :raises TypeError: 有状态的子模块或组合函数不支持显式状态转移。
+        :raises ValueError: 步进模式无效，子层未配置为单步模式，或同一状态有多个登记路径。
 
         ----
 
@@ -446,34 +439,29 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
 
         * **English**
 
-        A container that use a element-wise recurrent connection. Denote the inputs and outputs of ``sub_module`` as :math:`i[t]`
-        and :math:`y[t]` (Note that :math:`y[t]` is also the outputs of this module), and the inputs of this module as
-        :math:`x[t]`, then
+        At each step, pass the previous output and the current input to
+        ``element_wise_function``, then feed the result to ``sub_module``.
+        Feedback starts at zero.
 
         .. math::
 
-            i[t] = f(y[t-1], x[t])
+            y[t] = \mathrm{sub\_module}(f(y[t-1], x[t]))
 
-        where :math:`f` is the user-defined element-wise function and :math:`y[-1] = 0`.
-        Explicit states are ``y``, the body states and then the combine states. Call
-        ``reset()`` to clear feedback or ``functional.reset_net(container)``
-        to reset all states.
+        Input and output shapes must match. The flat state tuple contains
+        feedback ``y``, the states of ``sub_module`` and then those of the
+        function. Use ``reset()`` to clear feedback only or
+        ``functional.reset_net(container)`` to reset the entire subtree.
 
-        .. admonition:: Note
-            :class: note
-
-            The shape of inputs and outputs of ``sub_module`` must be the same.
-
-        :param sub_module: the contained module
+        :param sub_module: Single-step module that takes and returns one tensor.
         :type sub_module: torch.nn.Module
-
-        :param element_wise_function: Callable of the form ``z=f(y, x)``. Stateful
-            modules must provide an explicit transition. Keep the subtree state
-            layout fixed after construction.
+        :param element_wise_function: Function taking tensors in ``(previous, current)`` order.
         :type element_wise_function: Callable
-
-        :param step_mode: the step mode, which can be `s` (single-step) or `m` (multi-step)
+        :param step_mode: ``"s"`` (default) for one step or ``"m"`` for a nonempty
+            sequence with time on the first axis.
         :type step_mode: str
+        :raises TypeError: A stateful module or function lacks an explicit transition.
+        :raises ValueError: The mode is invalid, a child is not in single-step mode,
+            or a state owner has multiple registration paths.
 
         ----
 
@@ -542,40 +530,32 @@ class LinearRecurrentContainer(_RecurrentContainer):
 
         * **中文**
 
-        反馈具有一个时间步延迟。``reset()`` 只清除容器的 ``y``，
-        使用 ``functional.reset_net(container)`` 同时清除子模块的时间状态。
-        batch/前导维度改变前需要 reset；否则前向传播抛出 ``ValueError``。
-        固定 ``rc.weight=[I,R]`` 且 ``bias=False`` 时，子模块接收 ``x[t]+R y[t-1]``。
-
-        使用线性层的自连接包装器。记 ``sub_module`` 的输入和输出为 :math:`i[t]` 和 :math:`y[t]` （注意 :math:`y[t]` 也是整个模块的输出），
-        整个模块的输入记作 :math:`x[t]` ，则
+        将当前输入和上一步的输出沿末维拼接，用线性层 ``rc`` 投影回输入宽度，
+        再交给 ``sub_module``。初始反馈为零。
 
         .. math::
 
-            i[t] = \begin{pmatrix} x[t] \\ y[t-1]\end{pmatrix} W^{T} + b
+            i[t] = \operatorname{concat}(x[t], y[t-1]) W^\top + b
 
-        其中 :math:`W, b` 是线性层的权重和偏置项。默认 :math:`y[-1] = 0`。
+        ``rc.weight`` 的形状为 ``[in_features, in_features + out_features]``。
+        例如，输入宽度为 4、输出宽度为 2 时，``rc`` 把 6 个特征投影为 4 个。
 
-        :math:`x[t]` 应该 ``shape = [N, *, in_features]``，:math:`y[t]` 则应该 ``shape = [N, *, out_features]``。
+        显式状态依次为反馈 ``y`` 和子模块的全部状态。``reset()`` 只清除反馈。
+        开始独立序列或改变批量大小前，调用 ``functional.reset_net(container)``。
 
-        .. Note::
-
-            自连接是由 ``torch.nn.Linear(in_features + out_features, in_features, bias)`` 实现的。
-
-        :param sub_module: 被包含的模块
+        :param sub_module: 将 ``[..., in_features]`` 映射到 ``[..., out_features]``
+            的单步模块。两者的前导维度必须相同。
         :type sub_module: torch.nn.Module
-
-        :param in_features: 输入的特征数量
+        :param in_features: 每步输入的末维大小。
         :type in_features: int
-
-        :param out_features: 输出的特征数量
+        :param out_features: 输出和反馈的末维大小，必须为正。
         :type out_features: int
-
-        :param bias: 若为 ``False``，则线性自连接不会带有可学习的偏执项
+        :param bias: 是否为 ``rc`` 添加可学习偏置，默认为 ``True``。
         :type bias: bool
-
-        :param step_mode: 步进模式，可以为 `'s'` (单步) 或 `'m'` (多步)
+        :param step_mode: ``"s"``（默认）处理单步，``"m"`` 沿首维逐步处理非空序列。
         :type step_mode: str
+        :raises TypeError: 有状态的子模块不支持显式状态转移。
+        :raises ValueError: 输出宽度或模式无效，子层未配置为单步模式，或同一状态有多个登记路径。
 
         ----
 
@@ -583,43 +563,38 @@ class LinearRecurrentContainer(_RecurrentContainer):
 
         * **English**
 
-        Feedback is delayed by one time step. ``reset()`` clears only
-        ``y``. Use ``functional.reset_net(container)`` to also clear
-        temporal states of its child. Reset before changing batch/leading shape;
-        otherwise forward raises ``ValueError``. With fixed ``rc.weight=[I,R]``
-        and ``bias=False``, the child receives ``x[t]+R y[t-1]``.
-
-        A container that use a linear recurrent connection. Denote the inputs and outputs of ``sub_module`` as :math:`i[t]`
-        and :math:`y[t]` (Note that :math:`y[t]` is also the outputs of this module), and the inputs of this module as
-        :math:`x[t]`, then
+        Concatenate the current input and the previous output along the last
+        dimension. The linear layer ``rc`` projects this vector back to the input
+        width before passing it to ``sub_module``. Feedback starts at zero.
 
         .. math::
 
-            i[t] = \begin{pmatrix} x[t] \\ y[t-1]\end{pmatrix} W^{T} + b
+            i[t] = \operatorname{concat}(x[t], y[t-1]) W^\top + b
 
-        where :math:`W, b` are the weight and bias of the linear connection. We set :math:`y[-1] = 0`.
+        ``rc.weight`` has shape ``[in_features, in_features + out_features]``.
+        For example, with four input and two output features, ``rc`` maps six
+        features to four.
 
-        :math:`x[t]` should have the shape ``[N, *, in_features]``, and :math:`y[t]` has the shape ``[N, *, out_features]``.
+        The flat state tuple starts with feedback ``y`` followed by all states
+        of ``sub_module``. A local ``reset()`` clears only feedback. Call
+        ``functional.reset_net(container)`` before starting an independent
+        sequence or changing the batch size.
 
-        .. admonition:: Note
-            :class: note
-
-            The recurrent connection is implement by ``torch.nn.Linear(in_features + out_features, in_features, bias)``.
-
-        :param sub_module: the contained module
+        :param sub_module: Single-step module mapping ``[..., in_features]`` to
+            ``[..., out_features]`` with the same leading dimensions.
         :type sub_module: torch.nn.Module
-
-        :param in_features: size of each input sample
+        :param in_features: Size of the last input dimension at each step.
         :type in_features: int
-
-        :param out_features: size of each output sample
+        :param out_features: Positive width of the output and feedback.
         :type out_features: int
-
-        :param bias: If set to ``False``, the linear recurrent layer will not learn an additive bias
+        :param bias: Whether ``rc`` learns a bias, by default ``True``.
         :type bias: bool
-
-        :param step_mode: the step mode, which can be `s` (single-step) or `m` (multi-step)
+        :param step_mode: ``"s"`` (default) for one step or ``"m"`` for a nonempty
+            sequence with time on the first axis.
         :type step_mode: str
+        :raises TypeError: A stateful child lacks an explicit transition.
+        :raises ValueError: The output width or mode is invalid, a child is not
+            in single-step mode, or a state owner has multiple registration paths.
 
         ----
 

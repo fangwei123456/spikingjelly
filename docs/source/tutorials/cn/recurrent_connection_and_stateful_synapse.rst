@@ -32,7 +32,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 
     i[t] = x[t] + y[t-1].
 
-输入序列为 :math:`x[t]=[1.5, 0, ..., 0]`：
+第一个时间步输入 1.5，后续时间步的外部输入均为 0。
 
 .. code-block:: python
 
@@ -64,17 +64,20 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
 
-反馈 ``y`` 和神经元的 ``sub_module.v`` 分别登记。
-``net.reset()`` 仅清除反馈，``functional.reset_net(net)`` 重置两者。
-截断反向传播时用 ``functional.detach_net(net)`` 同时分离两条梯度路径。
-若普通前向在序列中途失败，请在复用前重置网络。显式调用时即使抛出异常，
-也会恢复调用前的状态。
+第一步的脉冲会反馈到下一步。即使后续外部输入均为零，神经元仍能持续发放脉冲。
 
-示例见 :doc:`../../APIs/spikingjelly.activation_based.base`。
+容器在 ``y`` 中保存反馈，神经元在 ``sub_module.v`` 中保存膜电位。
+``net.reset()`` 仅清除反馈。用 ``functional.reset_net(net)`` 重置两者，
+用 ``functional.detach_net(net)`` 同时截断两条梯度路径。
 
-可以发现，由于存在自连接，即便 :math:`t \ge 1` 时 :math:`x[t]=0`，由于输出的脉冲能传回到输入，神经元也能持续释放脉冲。
+若普通前向在序列中途失败，请在复用前重置网络。
+原生 ``functional_forward`` 不修改已登记的状态。
+重放示例见 :doc:`../../APIs/spikingjelly.activation_based.base`。
 
-可以使用 :class:`spikingjelly.activation_based.layer.LinearRecurrentContainer` 实现更复杂的全连接形式的自连接。
+:class:`~spikingjelly.activation_based.layer.LinearRecurrentContainer`
+将当前输入与上一步输出拼接后进行线性投影。
+当 ``bias=False`` 且权重固定为 :math:`[I\;R]` 时，
+子模块输入的每一行是 :math:`x[t]+y[t-1]R^\top`。
 
 有状态的突触
 -----------------------

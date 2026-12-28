@@ -88,9 +88,8 @@ We use the sub-threshold neuronal dynamics :math:`\frac{\mathrm{d}V(t)}{\mathrm{
 .. math::
     V[t] = f(V[t-1], X[t]) = V[t-1] + X[t]
 
-The equation is written directly in
-:class:`spikingjelly.activation_based.neuron.SimpleIFNode` for dynamics
-experiments:
+The charging step of :class:`spikingjelly.activation_based.neuron.SimpleIFNode`
+is equivalent to the following code.
 
 .. code-block:: python
 
@@ -333,14 +332,13 @@ call including forward hooks, use
 :func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`
 outside the module.
 
-``MemoryModule`` implementations using explicit state transitions call
-``materialize_states(inputs, states, step_mode)`` before functional forward. Its
-default implementation returns states unchanged; override it only when scalar
-or empty states must become tensors based on the current inputs. ``inputs``
-contains the complete inputs of the current forward pass. An implementation may
-use ``step_mode`` to select the first time step as its reference in multi-step
-mode; it must not assume that every input has a time dimension. The method
-returns a new state tuple and must not mutate module memory.
+The default ``MemoryModule.functional_forward`` calls
+``materialize_states(inputs, states, step_mode)`` before dispatching the
+transition. By default this returns ``states`` unchanged. Override it to
+initialize or validate local state. For example, a neuron can use the first
+step of a sequence to determine the shape and device of the initial voltage.
+Static inputs have no time dimension. Leave supplied tensors and registered
+states unchanged.
 
 Suppose we want to build a Square-Integrated-and-Fire neuron, whose neuronal charge equation is:
 
@@ -415,8 +413,4 @@ A direct subclass without a sequence implementation raises on multi-step calls.
 Choose the Simple family when a single-step override should also change multi-step
 execution, or FlexSN for a compilable custom core.
 
-.. note::
-
-    Override charge, fire and reset equations in ``SimpleBaseNode`` subclasses.
-    Implement explicit state transitions in ``BaseNode`` subclasses.
-    See :doc:`./migrate_from_legacy` to migrate existing code.
+See :doc:`./migrate_from_legacy` for changes to existing subclasses.

@@ -36,17 +36,20 @@ attribute, followed by `y_cum`. The default is `("x_cum",)`. Custom multi-input
 subclasses declare their names in positional input order before construction.
 The local explicit state follows the same order as registration. Unary operators
 use `(x_cum, y_cum)`, products use `(a_cum, b_cum, y_cum)`, and attention uses
-`(q_cum, k_cum, v_cum, y_cum)`. `TDMultiheadAttention` owns the step mode for
-the entire operation. This composite has zero local slots. It passes the
-12 explicit states to five children and returns `((out, None), next_states)`.
-Validate the full state pack before projecting. An invalid slot type must not
-silently restart a child accumulator. Accumulators accept tensors or `None`.
-SpikeZIP counters are Python integers. Each ST-BIF pair initializes together. Managed calls commit the results together. Individual child modes only apply
-to standalone calls. Attach hooks
-and checkpoint wrappers to the whole MHA. Its `attention` leaf accumulates
-projected heads. The four `TDLinear` projections own separate unary states.
-The whole-network order is attention, query, key, value, output. A causal
-request overrides the explicit MHA mask for that call only.
+`(q_cum, k_cum, v_cum, y_cum)`. Each accumulator is a tensor or `None`.
+Reject invalid slot types before computing projections.
+
+`TDMultiheadAttention` derives directly from `MemoryModule` and has no local
+state. Read its projected input totals through `op.attention.x_cum`.
+The first four slots belong to
+`attention` and store projected query, key and value heads and the cumulative
+attention output. The query, key, value and output projections each contribute
+two more slots, in that order. The native call returns `((out, None), next_states)`.
+An ordinary forward commits all 12 states together after success.
+
+The parent chooses the step mode for each child call. Child modes apply only
+to standalone calls. Attach hooks and checkpoint wrappers to the whole MHA.
+A causal request overrides the explicit MHA mask for that call only.
 
 On built-in multi-input operators, `x_cum` reads the inputs as a tuple and is
 `None` after reset. A change to any input's shape, dtype or device restarts
@@ -60,16 +63,18 @@ the source length (K/V) to clear all projections and the attention state.
 ViT and RoBERTa attention implement explicit subtree transitions. They select
 the mode of each child call without changing child modes. ViT has no local
 state. RoBERTa's local `t` precedes the projection and neuron slots so
-the static mask is added once between resets. For a resumed sequence, use
-the incoming ST-BIF accumulators after conversion to the corresponding input
-device and dtype for both operands. Subtract the previous
-product from the first cumulative product. Embeddings and the ViT class and
-position tokens are emitted only on the first step after reset. Embedding
-`t` records whether the initial emission has happened. Use `reset_net`
-between sequences. A local reset clears only the RoBERTa counter and
-leaves all ViT attention state intact. Converted
-ViT models register the token step in `_spikezip_tokens.t` rather than
-keeping a counter outside the explicit state.
+the static mask is added once between resets. Use `functional.reset_net(op)`
+between sequences. A local reset clears only the RoBERTa counter and leaves
+all ViT attention state intact.
+
+SpikeZIP counters are Python integers. Each ST-BIF neuron initializes `q`
+and `acc_q` together. When resuming a sequence, convert the two operands'
+incoming accumulators to the device and dtype of their respective inputs.
+Subtract their previous product from the first cumulative product.
+
+Embeddings, ViT class tokens and position encodings are emitted only on the
+first step after reset. Embeddings track this step in `t` and converted ViT
+models in `_spikezip_tokens.t`.
 
 ## Known limitations
 

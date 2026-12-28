@@ -31,7 +31,7 @@ class SimpleLIFNode(SimpleBaseNode):
 
         基于 :class:`SimpleBaseNode` 充电-放电-重置接口的纯 PyTorch LIF 实现。
 
-        根据单步输入更新膜电位 ``self.v``。当 ``v_reset`` 为 ``None`` 时（软重置），
+        当 ``v_reset`` 为 ``None`` 时（软重置），
         充电方程中的 :math:`V_{reset}` 取 ``0``。
 
         若 ``decay_input == True``：
@@ -69,8 +69,8 @@ class SimpleLIFNode(SimpleBaseNode):
         A pure-PyTorch LIF implementation built on the charge-fire-reset interface
         of :class:`SimpleBaseNode`.
 
-        Update membrane potential ``self.v`` from a single-step input. When
-        ``v_reset`` is ``None`` (soft reset), :math:`V_{reset}` is taken as ``0``.
+        With soft reset (``v_reset=None``), the charge equation uses
+        :math:`V_{reset}=0`.
 
         If ``decay_input == True``:
 

@@ -31,26 +31,38 @@ queue in place. Give each state owner one path. Parameters can be shared.
    assert initial == (None, 0.0)  # y, sub_module.v
    x = torch.tensor([[0.625]])
    (first,), state = step((x,), initial)
+   (replayed,), _ = step((x,), initial)
    (second,), _ = step((x,), state)
-   assert first.item() == 0 and second.item() == 1
+   assert first.item() == replayed.item() == 0
+   assert second.item() == 1
    assert tuple(base.extract_memories(net)) == initial
 
-装配完成后保持状态路径、名称和顺序固定。若已有快照只有父层状态，无法恢复
-子层历史，请重置整网后重新提取。若修改结构改变了布局，需重新构造受影响的
-容器并重新准备显式调用。每个复合模块手写转移，物化时保留后代状态。
-普通网络需要保留前向钩子时，在外部调用 ``base.to_functional_forward(net)``。
-该入口临时换入状态，在正常和异常退出时恢复原状态与内置轨迹。它不隔离随机数、
-训练缓冲区和任意钩子副作用。
+两次传入 ``initial`` 都得到 0。传入第一步返回的 ``state`` 时，
+神经元保留了上一步的膜电位，因此在第二步发放脉冲。
 
-Keep state paths, names and order fixed after assembly. A parent-only snapshot
-cannot recover missing child history. Reset the network and extract fresh states.
-After structural edits that change the layout, rebuild affected containers and
-prepare replay functions again. Write the transition for each composite explicitly
-and preserve descendant slots during materialization. To replay ordinary network
-calls including hooks, use ``base.to_functional_forward(net)`` externally. It
-temporarily binds the states and restores the original memories and built-in traces
-on success or failure. Randomness, training buffers and arbitrary hook side effects
-have separate lifetimes.
+Both calls from ``initial`` return zero. Passing ``state`` carries the first
+step's voltage into the second step, so the neuron fires.
+
+装配后请保持状态的路径、名称和顺序固定。若旧快照缺少子层状态，请重置整网后
+重新提取。结构变化影响状态布局时，重新构造相关容器。自定义复合模块需要显式
+实现子层间的状态传递，初始化本层状态时原样保留子层状态。
+
+Keep state paths, names and order fixed after assembly. If an old snapshot
+omits child states, reset the network and extract fresh states. Rebuild
+affected containers after changing the layout. In a custom composite,
+pass each child its own states and leave them intact when preparing local
+states.
+
+如果需要执行普通 ``forward`` 和前向钩子，请在模块外部使用
+:func:`~spikingjelly.activation_based.base.to_functional_forward`。
+它在调用结束或抛出异常时恢复已登记的状态和内置神经元轨迹。
+随机数、训练缓冲区和钩子的其他副作用不会回滚。改变模块结构后需重新转换。
+
+To run ordinary ``forward`` methods and hooks, wrap the network with
+:func:`~spikingjelly.activation_based.base.to_functional_forward`.
+It restores registered states and built-in neuron traces on return or
+exception. Random draws, training buffer updates and other hook effects
+persist. Convert the network again after structural changes.
 
 步进模式 | Step modes
 -----------------------

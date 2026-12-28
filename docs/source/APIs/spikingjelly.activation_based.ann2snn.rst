@@ -120,17 +120,24 @@ source PyTorch module at a single non-temporal input.
 
 ``TDMultiheadAttention`` 只按整层的 ``step_mode`` 执行。模式切换停在该层，
 内部投影和注意力的模块钩子不会触发。请对整层使用监控和梯度检查点。
-重置、分离和提取状态仍会访问所有子层。
+``functional.reset_net``、``functional.detach_net`` 和 ``base.extract_memories``
+仍会访问所有子层。
 
 ``TDMultiheadAttention`` selects the step mode for the whole operation. Mode
 changes stop at the MHA. Internal steps bypass child module hooks, so apply
-monitors and gradient checkpointing to the whole MHA. Reset, detach and
-state extraction still reach all children.
+monitors and gradient checkpointing to the whole MHA. ``functional.reset_net``,
+``functional.detach_net`` and ``base.extract_memories`` still visit all children.
 
-``op.functional_forward((q, k, v), states)`` 接收 12 个状态，返回
+``TDMultiheadAttention`` 直接继承 ``MemoryModule``。旧代码若按 ``TDModule``
+筛选算子，需单独包含 ``TDMultiheadAttention``。用 ``op.attention.x_cum``
+读取投影后各个头的累计输入。``op.functional_forward((q, k, v), states)``
+接收 12 个状态，返回
 ``((out, None), next_states)``。``op.reset()`` 不清空子层，请用
 ``functional.reset_net(op)`` 重置整个算子。
 
+``TDMultiheadAttention`` inherits directly from ``MemoryModule``. If you
+filter operators by ``TDModule``, include ``TDMultiheadAttention`` explicitly.
+Read the accumulated inputs of the projected heads from ``op.attention.x_cum``.
 ``op.functional_forward((q, k, v), states)`` takes 12 states and returns
 ``((out, None), next_states)``. Use ``functional.reset_net(op)`` to reset
 the entire operator. A local ``op.reset()`` leaves the children unchanged.

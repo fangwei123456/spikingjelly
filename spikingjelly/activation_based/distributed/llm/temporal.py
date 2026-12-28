@@ -107,13 +107,16 @@ def run_functional_sequence(
     **kwargs: Any,
 ) -> tuple[torch.Tensor, ...]:
     r"""
-    **API Language** - 中文 | English
+    **API Language** - :ref:`中文 <run_functional_sequence-cn>` | :ref:`English <run_functional_sequence-en>`
 
-    **中文**
+    ----
 
-    从 ``module`` 及后代注册 memory 的 reset value 执行 functional forward，
-    返回输出并丢弃最终状态。该函数不会读写模块的当前 memory，适用于每个
-    microbatch 都从零状态开始的完整 ``T`` 窗口。
+    .. _run_functional_sequence-cn:
+
+    * **中文**
+
+    每个微批次独立处理一个完整的 ``T`` 步时间窗。用 ``module`` 和子模块
+    登记的重置值作为初态，返回输出并丢弃末态。当前模块状态保持不变。
 
     :param module: 待执行子树的根 ``MemoryModule``。
     :type module: spikingjelly.activation_based.base.MemoryModule
@@ -121,14 +124,18 @@ def run_functional_sequence(
     :type inputs: tuple[torch.Tensor, ...]
     :param kwargs: 传给 ``module.functional_forward`` 的关键字参数。
     :type kwargs: Any
-    :return: functional forward 的输出元组。
+    :return: 当前时间窗的输出元组。
     :rtype: tuple[torch.Tensor, ...]
 
-    **English**
+    ----
 
-    Run functional forward from the reset values registered by ``module`` and its descendants and
-    discard the final states. The current module memories are neither read nor
-    written, matching complete ``T`` windows that restart at every microbatch.
+    .. _run_functional_sequence-en:
+
+    * **English**
+
+    Process each microbatch as an independent window of ``T`` steps. Start from
+    the reset values registered by ``module`` and its descendants. Return the
+    outputs and discard the final states, leaving live memories unchanged.
 
     :param module: Root ``MemoryModule`` of the subtree to execute.
     :type module: spikingjelly.activation_based.base.MemoryModule
@@ -136,7 +143,7 @@ def run_functional_sequence(
     :type inputs: tuple[torch.Tensor, ...]
     :param kwargs: Keyword arguments passed to ``module.functional_forward``.
     :type kwargs: Any
-    :return: Output tuple from functional forward.
+    :return: Output tuple for this window.
     :rtype: tuple[torch.Tensor, ...]
     """
     reset_states = tuple(

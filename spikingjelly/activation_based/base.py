@@ -743,7 +743,7 @@ class MemoryModule(nn.Module, StepModule):
         :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 步进模式无效或转移改变了状态数量。
+        :raises ValueError: 步进模式无效、输入状态少于本层登记数量，或转移改变了状态数量。
         :raises TypeError: 状态类型与登记的队列或非队列类型不符。
 
         ----
@@ -768,7 +768,8 @@ class MemoryModule(nn.Module, StepModule):
         :type kwargs: object
         :return: ``(outputs, updated_states)``
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: If the mode is invalid or the transition changes the state count.
+        :raises ValueError: If the mode is invalid, there are too few states for the local
+            slots, or the transition changes the state count.
         :raises TypeError: If a state is incompatible with its queue or non-queue slot.
         """
         count = len(states)
@@ -1638,43 +1639,27 @@ def to_functional_forward(
 
     * **中文**
 
-    给定一个可能包含隐式状态变量（记忆，memory）的模块，获取其显式状态的前向传播函数。
+    用显式状态重放普通前向。返回的函数签名为
+    ``(inputs, states, **kwargs) -> (outputs, updated_states)``。
+    ``inputs`` 是位置参数元组，``states`` 的顺序与 :func:`extract_memories` 一致。
+    单个输出也包装成元组。``nn.Sequential`` 将元组作为一个对象传给下一层。
 
-    返回的函数签名为
-    ``(inputs, states, **kwargs) -> (outputs, updated_states)`` ，
-    其中：
-
-    - ``inputs`` 为原始 ``forward`` 所需的常规输入参数；
-    - ``states`` 为当前模块中所有状态变量的值，其顺序与 ``extract_memories(module)`` 一致；
-    - ``outputs`` 为原始 ``forward`` 的输出结果；
-    - ``new_states`` 为执行前向传播后更新得到的状态变量。
-
-    单个输入和输出也使用 tuple 包装。状态顺序与
-    ``extract_memories(module)`` 一致。
-
-    .. note::
-
-        转换时收集状态所有者。多个路径注册同一个有状态实例会报错。
-        改变网络结构或登记项后请重新转换。
-        默认调用 ``module(*inputs, **kwargs)``，保留前向钩子和自定义前向逻辑。
-        ``nn.Sequential`` 遵循 PyTorch 的单输入约定，包括传递元组时。
-        调用结束或抛出异常时恢复原来的状态对象（包括队列）和内置神经元记录的轨迹。
-        不隔离随机数、缓冲区或钩子的其他副作用。调用期间应独占模块。
+    默认调用 ``module(*inputs, **kwargs)``，保留自定义前向和钩子。
+    调用结束或抛出异常时，恢复原状态对象（包括队列）和内置神经元轨迹。
+    随机数、训练缓冲区和钩子的其他副作用不回滚。
 
     .. warning::
 
-        如果某个状态变量为 ``torch.Tensor`` ，则其不应在 ``module.forward`` 中被原地修改。否则，
-        会导致输入给前向传播函数的状态变量被修改，导致意想不到的错误。
+        重放期间需独占该模块。状态张量按引用传递，原地操作会改写调用方的状态。
+        改变模块结构或登记项后，需重新调用本函数。
 
-    :param module: 目标模块
+    :param module: 要重放的模块。每个登记了状态的实例只能有一条路径。
     :type module: torch.nn.Module
-
-    :param fn: 含隐式状态的前向传播函数。若为 ``None`` ，则默认调用 ``module`` 。
-           该参数可用于指定特殊的前向传播函数（如， ``module`` 的父类的 ``forward`` ）。默认值
-           为 ``None`` 。
+    :param fn: 替代调用，例如绑定到当前实例的父类 ``forward`` 方法。
+        默认为 ``None``，即直接调用 ``module``。
     :type fn: Optional[Callable]
 
-    :return: 带有显式输入输出状态的前向传播函数
+    :return: 返回输出元组和更新后状态元组的函数。
     :rtype: Callable
 
     :raises ValueError: 有状态实例被重复注册，或调用时的状态数量与登记数量不一致。
@@ -1686,50 +1671,30 @@ def to_functional_forward(
 
     * **English**
 
-    Given a module that may contain implicit state variables, get the forward function
-    with explicit state variables.
+    Replay a module with explicit states. The returned function has signature
+    ``(inputs, states, **kwargs) -> (outputs, updated_states)``. Pass positional
+    arguments as a tuple and states in :func:`extract_memories` order. A single
+    output is wrapped in a tuple. Inside ``nn.Sequential``, a tuple passes to
+    the next layer as one object.
 
-    The returned function has the signature
-    ``(inputs, states, **kwargs) -> (outputs, updated_states)``
-    where:
-
-    - ``inputs`` are the regular input arguments required by the original ``forward``;
-    - ``states`` are the current memory variable values, in the same order as
-      returned by ``extract_memories(module)``;
-    - ``outputs`` are the outputs of the original ``forward`` method;
-    - ``new_states`` are the updated memory variables after the forward pass.
-
-    Single inputs and outputs are still wrapped in tuples. State order matches
-    ``extract_memories(module)``.
-
-    .. note::
-
-        Conversion collects state owners. Registering one stateful instance under
-        multiple paths raises an error.
-        Convert again after changing the topology or registrations.
-        By default this calls ``module(*inputs, **kwargs)``, preserving forward
-        hooks and overrides. ``nn.Sequential`` follows PyTorch's single-input
-        convention, including for tuples. Original memories (including queues)
-        and built-in neuron traces are restored on success or failure. RNG,
-        buffers and other hook side effects are not isolated. The call requires
-        exclusive use of the module.
+    By default, replay calls ``module(*inputs, **kwargs)``, including custom
+    forward methods and hooks. On return or exception, it restores the original
+    state objects (including queues) and built-in neuron traces. Random draws,
+    training buffer updates and other hook effects persist.
 
     .. warning::
 
-        If a state variable is a ``torch.Tensor``, it should not be modified in-place
-        in ``module.forward``. Otherwise, the provided states will be modified,
-        which may lead to unexpected errors.
+        Use the module exclusively during replay. In-place operations on state
+        tensors change the caller's values because replay binds them by reference.
+        Convert again after changing the topology or registered states.
 
-    :param module: the target module
+    :param module: Module to replay. Each state owner must have a single path.
     :type module: torch.nn.Module
-
-    :param fn: the forward function to be used. If ``None``, ``module`` is called
-           by default. This argument can be used to explicitly specify another forward
-           function (e.g., the ``forward`` method of ``module``'s parent class).
-           Defaults to ``None``.
+    :param fn: Alternative callable, such as a parent class's ``forward`` bound
+        to this instance. With ``None`` (default), replay calls ``module`` directly.
     :type fn: Optional[Callable]
 
-    :return: a functional-style forward function with grouped inputs and states
+    :return: A callable that returns the output tuple and updated state tuple.
     :rtype: Callable
     :raises ValueError: If a stateful instance has multiple paths or the state
         count differs from the registered count.

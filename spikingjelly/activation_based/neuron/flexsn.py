@@ -422,12 +422,15 @@ class FlexSN(base.MemoryModule):
         :type inputs: tuple[torch.Tensor, ...]
         :param states: 与单步输入元素数、类型、设备一致的状态张量。
         :type states: tuple[object, ...]
-        :param static_inputs: 默认 ``None`` 使用登记值。覆盖张量为标量或与单步输入等长。
+        :param static_inputs: 默认为 ``None``，使用已登记的张量。每个张量须与输入的
+            dtype 和设备一致，元素数为 1 或与单步输入相同。
         :type static_inputs: Optional[tuple[torch.Tensor, ...]]
         :param kwargs: 保留的关键字参数。
         :type kwargs: object
         :return: 输出元组和末态元组。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: 输入、状态、静态输入或核心函数的返回值含非张量。
+        :raises ValueError: 张量个数、元素数、dtype 或设备不匹配。
 
         ----
 
@@ -439,14 +442,19 @@ class FlexSN(base.MemoryModule):
 
         :param inputs: Input tensors for one step.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: State tensors matching per-step size, dtype and device.
+        :param states: State tensors matching the element count, dtype and device
+            of one input step.
         :type states: tuple[object, ...]
-        :param static_inputs: Defaults to registered values. Overrides are scalar or per-element.
+        :param static_inputs: Use registered tensors when ``None`` (default). Each tensor must
+            match the input dtype and device and contain either one element or
+            as many elements as one input step.
         :type static_inputs: Optional[tuple[torch.Tensor, ...]]
         :param kwargs: Reserved keyword arguments.
         :type kwargs: object
         :return: Output tuple and final state tuple.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: An input, state, static input or core result is not a tensor.
+        :raises ValueError: Tensor counts, element counts, dtypes or devices do not match.
         """
         if static_inputs is None:
             static_inputs = self.static_inputs
@@ -725,16 +733,19 @@ class FlexSN(base.MemoryModule):
 
         使用已物化的状态计算整个时间序列，不写入模块或记录轨迹。
 
-        :param inputs: 时间维相同的输入序列。
+        :param inputs: 第 0 维为时间维，长度相同且非空的输入序列。
         :type inputs: tuple[torch.Tensor, ...]
         :param states: 与单步输入元素数、类型、设备一致的状态张量。
         :type states: tuple[object, ...]
-        :param static_inputs: 默认 ``None`` 使用登记值。覆盖张量为标量或与单步输入等长。
+        :param static_inputs: 默认为 ``None``，使用已登记的张量。每个张量须与输入的
+            dtype 和设备一致，元素数为 1 或与单步输入相同。
         :type static_inputs: Optional[tuple[torch.Tensor, ...]]
         :param kwargs: 保留的关键字参数。
         :type kwargs: object
         :return: 输出元组和末态元组。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: 输入、状态、静态输入或核心函数的返回值含非张量。
+        :raises ValueError: 张量个数、元素数、dtype 或设备不匹配，或时间维缺失、为空或长度不一致。
 
         ----
 
@@ -744,16 +755,22 @@ class FlexSN(base.MemoryModule):
 
         Run a full sequence from materialized states without recording traces.
 
-        :param inputs: Sequences of equal duration.
+        :param inputs: Sequences with the same nonzero length on axis 0.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: State tensors matching per-step size, dtype and device.
+        :param states: State tensors matching the element count, dtype and device
+            of one input step.
         :type states: tuple[object, ...]
-        :param static_inputs: Defaults to registered values. Overrides are scalar or per-element.
+        :param static_inputs: Use registered tensors when ``None`` (default). Each tensor must
+            match the input dtype and device and contain either one element or
+            as many elements as one input step.
         :type static_inputs: Optional[tuple[torch.Tensor, ...]]
         :param kwargs: Reserved keyword arguments.
         :type kwargs: object
         :return: Output tuple and final state tuple.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: An input, state, static input or core result is not a tensor.
+        :raises ValueError: Tensor counts, element counts, dtypes or devices do not match,
+            or a time dimension is missing, empty or differs in length.
         """
         if static_inputs is None:
             static_inputs = self.static_inputs

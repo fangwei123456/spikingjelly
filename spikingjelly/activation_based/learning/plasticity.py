@@ -284,7 +284,7 @@ class STDPLearner(base.MemoryModule):
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
         :return: ``((delta_w,), next_states)``，增量与权重同形。
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
         :raises ValueError: 活动或状态形状不匹配。
 
         ----
@@ -303,7 +303,7 @@ class STDPLearner(base.MemoryModule):
         :param scale: Scale only the update, default 1.
         :type scale: float
         :return: ``((delta_w,), next_states)`` with a weight-shaped update.
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
         :raises ValueError: Incompatible activity or state shapes.
         """
         pre, post = inputs
@@ -361,7 +361,7 @@ class STDPLearner(base.MemoryModule):
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
         :return: ``((delta_w,), next_states)``，增量与权重同形。
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: 活动或状态形状不匹配。
 
         ----
@@ -380,7 +380,7 @@ class STDPLearner(base.MemoryModule):
         :param scale: Scale only the update, default 1.
         :type scale: float
         :return: ``((delta_w,), next_states)`` with a weight-shaped update.
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: Incompatible activity or state shapes.
         """
         pre, post = inputs
@@ -710,8 +710,8 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
         :return: ``((delta_w,), next_states)``，增量与权重同形。
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 活动或状态形状不匹配。
+        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :raises ValueError: 活动、状态或奖励形状不匹配。
 
         ----
 
@@ -729,8 +729,8 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
         :param scale: Scale only the update, default 1.
         :type scale: float
         :return: ``((delta_w,), next_states)`` with a weight-shaped update.
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: Incompatible activity or state shapes.
+        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :raises ValueError: Incompatible activity, state or reward shapes.
         """
         pre, post, reward = inputs
         trace_pre, trace_post, previous = states
@@ -1073,8 +1073,8 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
         :return: ``((delta_w,), next_states)``，增量与权重同形。
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 活动或状态形状不匹配。
+        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :raises ValueError: 活动、状态或奖励形状不匹配。
 
         ----
 
@@ -1092,8 +1092,8 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
         :param scale: Scale only the update, default 1.
         :type scale: float
         :return: ``((delta_w,), next_states)`` with a weight-shaped update.
-        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: Incompatible activity or state shapes.
+        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :raises ValueError: Incompatible activity, state or reward shapes.
         """
         pre, post, reward = inputs
         trace_pre, trace_post, trace_e, previous = states

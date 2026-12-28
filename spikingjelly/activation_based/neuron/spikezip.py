@@ -142,7 +142,7 @@ class STBIFNode(base.MemoryModule):
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         step_mode: str,
-    ) -> tuple[object, ...]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         r"""
         **API Language** - :ref:`中文 <STBIFNode.materialize_states-cn>` | :ref:`English <STBIFNode.materialize_states-en>`
 

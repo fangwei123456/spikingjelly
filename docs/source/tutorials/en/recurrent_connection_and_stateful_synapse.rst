@@ -7,7 +7,8 @@ Author: `fangwei123456 <https://github.com/fangwei123456>`_
 
 Self-connected Modules
 -----------------------------
-Recurrent connection is the connection from outputs to inputs, e.g., the SRNN(recurrent networks of spiking neurons) in [#Effective]_, which are shown in the following figure:
+A recurrent connection feeds an earlier output back into the network. The figure
+shows a spiking recurrent neural network from [#Effective]_.
 
 .. image:: ../../_static/tutorials/15_recurrent_connection_and_stateful_synapse/SRNN_example.*
     :width: 100%
@@ -33,7 +34,7 @@ Use ``ElementWiseRecurrentContainer`` to wrap one IF neuron. We set the element-
 
     i[t] = x[t] + y[t-1].
 
-The external inputs are :math:`x[t]=[1.5, 0, ..., 0]`:
+The first input is 1.5. All subsequent inputs are zero.
 
 .. code-block:: python
 
@@ -65,17 +66,22 @@ The network produces the following spikes.
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
 
-The feedback ``y`` and the voltage ``sub_module.v`` have separate owners.
-Use ``net.reset()`` to clear only feedback, ``functional.reset_net(net)``
-to reset both, and ``functional.detach_net(net)`` to truncate both gradient paths.
-Reset the network before reuse if a normal call fails midway through a sequence.
-Explicit calls restore the original states even on failure.
+The first spike feeds back into the next step. This keeps the neuron firing
+even when every subsequent external input is zero.
 
-See :doc:`../../APIs/spikingjelly.activation_based.base` for an explicit replay example.
+The container stores feedback in ``y`` and the neuron stores its voltage in
+``sub_module.v``. Use ``net.reset()`` to clear feedback only. To reset both
+states, call ``functional.reset_net(net)``. To truncate both gradient paths,
+call ``functional.detach_net(net)``.
 
-We can find that even when :math:`t \ge 1`, :math:`x[t]=0`, the neuron can still fire spikes because of the recurrent connection.
+If a regular call fails midway through a sequence, reset the network before
+reuse. The native ``functional_forward`` leaves registered states unchanged.
+See :doc:`../../APIs/spikingjelly.activation_based.base` for a replay example.
 
-We can use :class:`spikingjelly.activation_based.layer.LinearRecurrentContainer` to implement the more complex recurrent connection.
+:class:`~spikingjelly.activation_based.layer.LinearRecurrentContainer` learns
+a projection of the current input concatenated with the previous output.
+With ``bias=False`` and a fixed weight matrix :math:`[I\;R]`, each row of the
+wrapped module's input is :math:`x[t]+y[t-1]R^\top`.
 
 Stateful Synapse
 -----------------------

@@ -2124,35 +2124,19 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
 
         * **中文**
 
-        Temporal-difference (TD) scaled dot-product attention 算子。
-        ``step_mode="m"`` 时输入必须是完整时间序列，时间维固定为第 0 维。
-        ``query_seq`` 的形状为 ``[T, ..., L, E]``，``key_seq`` 的形状为
-        ``[T, ..., S, E]``，``value_seq`` 的形状为 ``[T, ..., S, Ev]``；
-        模块先分别对 query、key、value 在时间维做累积，再调用
-        :func:`torch.nn.functional.scaled_dot_product_attention`，最后返回
-        累积输出在时间维上的差分。``step_mode="s"`` 时输入被解释为当前差分
-        时间步，模块更新内部累积 memory 并返回当前差分输出；普通 SDPA 路径
-        由 :meth:`ann_forward` 提供。
+        累加查询、键和值的时间差分，在累计值上计算
+        :func:`torch.nn.functional.scaled_dot_product_attention`，返回相邻两步
+        注意力输出的差。输出是浮点张量，可以为负。
 
-        返回值是浮点差分值，可能包含负值；它不是二值脉冲，也不表示 fully
-        spike-driven attention。dtype、device 与 mask broadcast 语义遵循
-        :func:`torch.nn.functional.scaled_dot_product_attention`；推荐使用
-        ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。该算子
-        完全由 PyTorch 可微算子组成，对 autograd 透明。该算子是 stateful
-        TD MemoryModule；重复处理独立序列前应调用 ``reset``。该算子仅依赖 PyTorch
-        SDPA，支持 CPU 与 CUDA，后端与 :mod:`torch` 一致，无 CuPy / Triton
-        专用路径。
+        单步输入的形状分别为 ``[..., L, E]``、``[..., S, E]`` 和
+        ``[..., S, Ev]``。多步模式在每个输入前增加非空时间维 ``T``。
+        同一序列可分段传入，后续调用会沿用之前的累计值。独立序列之间调用
+        ``reset()``。若输入已是累计值，使用不读写状态的 :meth:`ann_forward`。
 
-        该算子的机制来源于 `SpikeZIP-TF: Conversion is All You Need for
-        Transformer-based SNN <https://arxiv.org/abs/2406.03470>`_ 中对
-        Transformer 算子的累积-差分等价转换思路。本文档中的 TD scaled
-        dot-product attention 只实现张量级最小 primitive：在多步模式下它仍
-        调用 PyTorch SDPA，需要完整时间序列输入，不是逐时间步在线算子，也
-        不是面向神经形态硬件的 fully spike-driven attention。本实现固定
-        ``dropout_p=0.0``，且不暴露 ``enable_gqa``。组合 TD Transformer
-        block 时，普通带 bias 的 :class:`torch.nn.Linear` 不能直接作用在差分
-        序列上，因为累计后 bias 会被重复累加；应使用 ``bias=False`` 或专门的
-        TD Linear。
+        该实现采用 `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_ 的累积差分
+        方法，支持 PyTorch 在 CPU 和 CUDA 上的自动微分。输入类型和掩码广播遵循
+        PyTorch SDPA 的约定，``dropout_p`` 固定为 0，不支持分组查询注意力。
+        对差分输入做带偏置的投影时，请用 :class:`TDLinear`，避免重复累加偏置。
 
         .. code-block:: python
 
@@ -2181,43 +2165,23 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
 
         * **English**
 
-        Temporal-difference (TD) scaled dot-product attention operator. With
-        ``step_mode="m"``, the inputs must be complete time sequences whose
-        time dimension is fixed at dimension 0. ``query_seq`` has shape
-        ``[T, ..., L, E]``, ``key_seq`` has shape ``[T, ..., S, E]``, and
-        ``value_seq`` has shape ``[T, ..., S, Ev]``. This module first
-        accumulates query, key, and value over time, calls
-        :func:`torch.nn.functional.scaled_dot_product_attention`, and returns
-        the temporal difference of the cumulative outputs. With
-        ``step_mode="s"``, the inputs are interpreted as the current
-        differential time step; the module updates its cumulative memory and
-        returns the current differential output. The ordinary SDPA path is
-        exposed by :meth:`ann_forward`.
+        Accumulate query, key and value differences over time. Apply
+        :func:`torch.nn.functional.scaled_dot_product_attention` to the totals
+        and return the change in attention output since the previous step.
+        The output is floating point and can be negative.
 
-        The output contains floating-point differential values and may contain
-        negative values. It is not a binary spike tensor and does not represent
-        fully spike-driven attention. Dtype, device, and mask broadcasting
-        follow :func:`torch.nn.functional.scaled_dot_product_attention`;
-        ``float32``, ``float16``, ``bfloat16`` and ``float64`` inputs are
-        recommended. The operator is composed entirely of differentiable
-        PyTorch operations and is transparent to autograd. The operator is a
-        stateful TD MemoryModule; call ``reset`` before processing an
-        independent sequence. It
-        only depends on PyTorch SDPA, supports CPU and CUDA, follows the
-        :mod:`torch` backend behavior, and has no CuPy / Triton specific path.
+        A single step takes tensors of shape ``[..., L, E]``, ``[..., S, E]``
+        and ``[..., S, Ev]``. Multi-step inputs add a nonempty leading time
+        dimension ``T``. Consecutive chunks share the accumulated values.
+        Call ``reset()`` between independent sequences. For inputs that already
+        contain totals, :meth:`ann_forward` leaves the state untouched.
 
-        The mechanism follows the cumulative-difference equivalence idea for
-        Transformer operators in `SpikeZIP-TF: Conversion is All You Need for
-        Transformer-based SNN <https://arxiv.org/abs/2406.03470>`_. This
-        implementation provides only a tensor-level minimal primitive: in
-        multi-step mode it still calls PyTorch SDPA, requires a complete time
-        sequence, is not a step-wise online operator, and is not fully
-        spike-driven attention for neuromorphic hardware. This implementation
-        fixes ``dropout_p=0.0`` and
-        does not expose ``enable_gqa``. When composing TD Transformer blocks,
-        ordinary :class:`torch.nn.Linear` layers with bias must not be applied
-        directly to differential sequences, because the bias would be
-        accumulated repeatedly; use ``bias=False`` or a dedicated TD Linear.
+        This implementation uses the cumulative differences described in
+        `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_. It supports autograd
+        on CPU and CUDA and follows PyTorch SDPA for dtypes and mask broadcasting.
+        Dropout is fixed at zero and grouped query attention is unsupported.
+        Use :class:`TDLinear` for biased projections of differences to avoid
+        accumulating the bias repeatedly.
 
         .. code-block:: python
 
@@ -2362,6 +2326,7 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
         :type kwargs: object
         :return: 含 ``[T, ..., L, Ev]`` 差分输出的单元素元组和四个末步累计量。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: 累计状态既非张量也非 ``None``。
         :raises ValueError: 输入少于三维、时间维为空或长度不同、状态数量错误，
             或同时使用因果掩码和显式掩码。
 
@@ -2387,6 +2352,7 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
         :return: A one-item tuple of output differences of shape ``[T, ..., L, Ev]``
             and the four final accumulators.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: An accumulator is neither a tensor nor ``None``.
         :raises ValueError: If an input has fewer than three axes, time lengths
             are empty or unequal, the state count is wrong, or both masks are used.
         """
@@ -2454,36 +2420,23 @@ class TDMultiheadAttention(base.MemoryModule):
 
         * **中文**
 
-        Temporal-difference (TD) MultiheadAttention 的窄子集实现。
-        ``step_mode="m"`` 时输入必须是完整时间序列，时间维固定为第 0 维，
-        形状为 ``[T, batch, seq, embed_dim]``；该模块使用 ``TDLinear`` 生成
-        q/k/v projection，执行 TD scaled dot-product attention，再用
-        ``TDLinear`` 执行输出 projection。``step_mode="s"`` 时输入被解释为
-        当前差分时间步，形状为 ``[batch, seq, embed_dim]``，模块更新内部累积
-        memory 并返回当前差分输出；普通 MultiheadAttention 数值路径由
-        :meth:`ann_forward` 提供。
+        对时间差分输入计算多头注意力。每步输入形状为 ``[B, L, embed_dim]``，
+        其中查询长度可以与键、值的长度不同。多步模式在每个输入前增加非空
+        时间维 ``T``。返回 ``(out, None)``，其中 ``out`` 是与查询同形的浮点差分。
 
-        返回值是 ``(attn_output_seq, None)``，用于匹配
-        :class:`torch.nn.MultiheadAttention` 在 ``need_weights=False`` 时的
-        tuple 返回结构。输出是浮点差分值，不是二值脉冲，也不是 fully
-        spike-driven attention。输出 dtype 跟随 PyTorch Linear / SDPA；
-        推荐使用 ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。
-        该算子由 PyTorch 可微算子组成。四个投影和 ``attention`` 分别管理其累计状态。
-        本层 ``reset()`` 不清除子层状态。独立序列之间或改变 Q、K/V 长度前，用 ``functional.reset_net(op)`` 重置全部状态。
-        通过 ``op.functional_forward`` 按注意力层、Q、K、V、输出投影顺序
-        显式传递 12 个状态，返回 ``((out, None), next_states)``。支持 CPU 与 CUDA，
-        后端与 :mod:`torch` 一致，无 CuPy / Triton 专用路径。当前只支持
-        ``dropout=0.0``、``batch_first=True`` 和 ``need_weights=False``。
+        本层使用 `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_ 的累积差分方法。
+        四个 :class:`TDLinear` 投影在累计输入上应用偏置，避免每步重复累加。
+        注意力使用 PyTorch SDPA，支持 CPU 和 CUDA 自动微分。
+        若要直接对累计值计算普通多头注意力，请用 :meth:`ann_forward`。
 
-        该算子的机制来源于 `SpikeZIP-TF: Conversion is All You Need for
-        Transformer-based SNN <https://arxiv.org/abs/2406.03470>`_ 中的
-        累积-差分等价转换思路。本实现是窄子集 TD wrapper，仍使用浮点
-        ``TDLinear`` 和 PyTorch SDPA，不是逐时间步在线 attention，也不是面向
-        神经形态硬件的 fully spike-driven MultiheadAttention。``bias=True``
-        时 projection bias 由 ``TDLinear`` 在累积输入上处理，避免普通
-        ``nn.Linear`` 直接作用在差分序列时产生重复累计 bias。
-        整个算子按自身的 ``step_mode`` 统一执行所有投影和注意力计算，不读取或修改子层的
-        步进模式。内部步骤不触发子层的模块钩子。请在整个算子上设置监控或梯度检查点。
+        连续传入同一序列的不同片段时，子层沿用各自的累计值。独立序列之间
+        或改变查询、键和值的长度前，请调用 ``functional.reset_net(op)``。
+        本层没有本地状态，``op.reset()`` 会保留全部子层状态。
+
+        ``op.functional_forward`` 接收 12 个状态，依次为注意力的 4 个累计量，
+        以及查询、键、值、输出投影各自的输入和输出累计量。
+        返回 ``((out, None), next_states)``。本层统一调度子层，内部计算
+        不触发子层的前向钩子。请对整层使用监控和梯度检查点。
 
         .. code-block:: python
 
@@ -2522,46 +2475,29 @@ class TDMultiheadAttention(base.MemoryModule):
 
         * **English**
 
-        Narrow temporal-difference (TD) MultiheadAttention implementation. With
-        ``step_mode="m"``, the input must be a complete time sequence whose
-        time dimension is fixed at dimension 0, with shape
-        ``[T, batch, seq, embed_dim]``. This module uses ``TDLinear`` for q/k/v
-        projections, applies TD scaled dot-product attention, and then applies
-        a ``TDLinear`` output projection. With ``step_mode="s"``, the input is
-        interpreted as the current differential time step with shape
-        ``[batch, seq, embed_dim]``; the module updates its cumulative memory
-        and returns the current differential output. The ordinary
-        MultiheadAttention numeric path is exposed by :meth:`ann_forward`.
+        Apply multi-head attention to temporal differences. Each input step
+        has shape ``[B, L, embed_dim]``. The query length may differ from the
+        key and value length. Multi-step inputs add a nonempty leading time
+        dimension ``T``. The result is ``(out, None)``, where ``out`` contains
+        floating-point differences with the same shape as the query.
 
-        The return value is ``(attn_output_seq, None)`` to match the tuple
-        structure of :class:`torch.nn.MultiheadAttention` when
-        ``need_weights=False``. The output contains floating-point differential
-        values, is not a binary spike tensor, and is not fully spike-driven
-        attention. The output dtype follows PyTorch Linear / SDPA;
-        ``float32``, ``float16``, ``bfloat16`` and ``float64`` inputs are
-        recommended. The operator is composed entirely of differentiable
-        PyTorch operations. The four projections and ``attention`` own separate
-        accumulators. Local ``reset()`` leaves all five children unchanged.
-        Use ``functional.reset_net(op)`` between independent sequences
-        or before changing query or source lengths. Pass all 12 states to
-        ``op.functional_forward`` in the order attention, Q, K, V, output projection.
-        It returns ``((out, None), next_states)``. The operator supports
-        CPU and CUDA, follows the :mod:`torch` backend behavior, and
-        has no CuPy / Triton specific path. Currently only ``dropout=0.0``,
-        ``batch_first=True`` and ``need_weights=False`` are supported.
+        Following `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_, the four
+        :class:`TDLinear` projections apply bias to cumulative inputs so the
+        bias is counted once. Attention uses PyTorch SDPA and supports autograd
+        on CPU and CUDA. Use :meth:`ann_forward` for ordinary attention on
+        cumulative inputs.
 
-        The mechanism follows the cumulative-difference equivalence idea in
-        `SpikeZIP-TF: Conversion is All You Need for Transformer-based SNN
-        <https://arxiv.org/abs/2406.03470>`_. This implementation is a narrow
-        TD wrapper: it still uses floating-point ``TDLinear`` and PyTorch SDPA,
-        is not step-wise online attention, and is not fully spike-driven
-        MultiheadAttention for neuromorphic hardware. When ``bias=True``,
-        projection biases are handled by ``TDLinear`` on cumulative inputs,
-        avoiding the repeated bias accumulation that would occur if ordinary
-        ``nn.Linear`` were applied directly to differential sequences.
-        The operator selects one ``step_mode`` for all projections and attention
-        without reading or changing child modes. Internal steps bypass child
-        module hooks. Apply monitors and gradient checkpointing to the whole operator.
+        Each child retains its totals across chunks of a sequence. Call
+        ``functional.reset_net(op)`` between independent sequences or before
+        changing query or source lengths. This module has no local state,
+        so ``op.reset()`` leaves all child states intact.
+
+        ``op.functional_forward`` takes 12 states. The four attention totals
+        come first, followed by the input and output totals of the query, key,
+        value and output projections, in that order. It returns
+        ``((out, None), next_states)``. The parent schedules each child and
+        bypasses child forward hooks. Attach monitors and gradient checkpoints
+        to the whole module.
 
         .. code-block:: python
 
