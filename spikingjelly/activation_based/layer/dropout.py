@@ -299,10 +299,15 @@ class DropConnectLinear(base.MemoryModule):
 
     def _apply(self, fn: Callable[[Tensor], Tensor]) -> "DropConnectLinear":
         # Module.type casts boolean tensors too. Masks must remain boolean.
+        masks = [
+            (store, name)
+            for store in (self._memories, self._memories_rv)
+            for name in ("weight_mask", "bias_mask")
+            if isinstance(store.get(name), Tensor) and store[name].dtype == torch.bool
+        ]
         super()._apply(fn)
-        for name, value in self.named_memories():
-            if value is not None:
-                self._memories[name] = value.bool()
+        for store, name in masks:
+            store[name] = store[name].bool()
         return self
 
     def reset_parameters(self) -> None:
@@ -488,7 +493,6 @@ class DropConnectLinear(base.MemoryModule):
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
-        **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         r"""
         **API Language** - :ref:`中文 <DropConnectLinear.single_step_functional_forward-cn>` | :ref:`English <DropConnectLinear.single_step_functional_forward-en>`
@@ -508,8 +512,6 @@ class DropConnectLinear(base.MemoryModule):
         :param states: 布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
             偏置掩码 ``[B, out_features]``，随后是激活层状态。初始掩码为 ``None``。
         :type states: tuple[object, ...]
-        :param kwargs: 保留的关键字参数。
-        :type kwargs: object
         :return: 输出元组和更新后的完整状态。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
         :raises ValueError: 状态数量、训练输入、掩码或评估概率不合法。
@@ -531,8 +533,6 @@ class DropConnectLinear(base.MemoryModule):
             boolean bias mask ``[B, out_features]``, then activation states. Masks
             start at ``None``.
         :type states: tuple[object, ...]
-        :param kwargs: Reserved keyword arguments.
-        :type kwargs: object
         :return: Output tuple and updated subtree states.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
         :raises ValueError: Invalid state count, training input, masks or evaluation probability.
@@ -556,7 +556,6 @@ class DropConnectLinear(base.MemoryModule):
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
-        **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         r"""
         **API Language** - :ref:`中文 <DropConnectLinear.multi_step_functional_forward-cn>` | :ref:`English <DropConnectLinear.multi_step_functional_forward-en>`
@@ -575,8 +574,6 @@ class DropConnectLinear(base.MemoryModule):
         :param states: 布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
             偏置掩码 ``[B, out_features]``，随后是激活层状态。初始掩码为 ``None``。
         :type states: tuple[object, ...]
-        :param kwargs: 保留的关键字参数。
-        :type kwargs: object
         :return: 输出元组和更新后的完整状态。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
         :raises ValueError: 时间维缺失或为空，或状态数量、训练输入、掩码或评估概率不合法。
@@ -597,8 +594,6 @@ class DropConnectLinear(base.MemoryModule):
             boolean bias mask ``[B, out_features]``, then activation states. Masks
             start at ``None``.
         :type states: tuple[object, ...]
-        :param kwargs: Reserved keyword arguments.
-        :type kwargs: object
         :return: Output tuple and updated subtree states.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
         :raises ValueError: Missing or empty time dimension, invalid state count,

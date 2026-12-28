@@ -18,7 +18,8 @@ class StepModule:
 
     步进模式接口基类。
 
-    实现该接口的模块通过 ``step_mode`` 区分单步模式 ``"s"`` 与多步模式 ``"m"``。
+    ``step_mode`` 取 ``"s"``（单步）或 ``"m"``（多步）。若构造函数未设置模式，
+    默认使用 ``"s"``，仅支持多步的 :class:`MultiStepModule` 默认使用 ``"m"``。
 
     赋值只影响本模块。``propagate_step_mode`` 默认为 ``True``。
     自行调度子模块的类将其设为 ``False``，使
@@ -32,14 +33,17 @@ class StepModule:
 
     Base interface for step-mode aware modules.
 
-    Modules implementing this interface distinguish single-step mode ``"s"``
-    from multi-step mode ``"m"`` through ``step_mode``. Assignment changes only this
-    module. Set ``propagate_step_mode`` (default ``True``) to ``False`` in classes
-    that schedule their own children. This stops
+    ``step_mode`` selects single-step (``"s"``) or multi-step (``"m"``) execution.
+    Unless the constructor sets a mode, the default is ``"s"`` for this class
+    and ``"m"`` for :class:`MultiStepModule`.
+
+    Assignment changes only this module. Set ``propagate_step_mode`` (default
+    ``True``) to ``False`` in classes that schedule their own children. This stops
     :func:`~spikingjelly.activation_based.functional.set_step_mode` at this module.
     """
 
     propagate_step_mode = True
+    _step_mode = "s"
 
     def supported_step_mode(self) -> Tuple[str]:
         r"""
@@ -203,6 +207,8 @@ class MultiStepModule(StepModule):
 
     Modules implementing this interface only support multi-step mode ``"m"``.
     """
+
+    _step_mode = "m"
 
     def supported_step_mode(self):
         r"""
@@ -540,7 +546,6 @@ class MemoryModule(nn.Module, StepModule):
         super().__init__()
         self._memories = {}
         self._memories_rv = {}
-        self._step_mode = "s"
 
     def materialize_states(
         self,
@@ -811,8 +816,8 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        基于 :meth:`single_step_functional_forward` 执行单步前向传播：读取
-        ``self._memories``，执行显式状态转移，再写回更新后的状态。
+        默认将本层状态传给 :meth:`single_step_functional_forward`，再写回末态。
+        复合模块须重写本方法，负责调用子层或传递并写回整棵子树的状态。
 
         :param x: 输入张量，约定 ``shape = [N, *]``，其中 ``N`` 通常为 batch 维
         :type x: torch.Tensor
@@ -828,9 +833,9 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Run a single-step forward pass through
-        :meth:`single_step_functional_forward`: read ``self._memories``, execute
-        the explicit state transition, and write the updated states back.
+        By default, pass local states to :meth:`single_step_functional_forward`
+        and commit the result. Composites must override this method to call their
+        children or supply and commit the full subtree state.
 
         :param x: Input tensor, conventionally with ``shape = [N, *]`` where ``N`` is usually the batch dimension
         :type x: torch.Tensor
@@ -860,8 +865,8 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        基于 :meth:`multi_step_functional_forward` 执行多步前向传播：读取
-        ``self._memories``，执行显式状态转移，再写回更新后的状态。
+        默认将本层状态传给 :meth:`multi_step_functional_forward`，再写回末态。
+        复合模块须重写本方法，明确子层在序列中如何推进状态。
 
         :param x_seq: 输入序列张量，约定 ``shape = [T, N, *]``，其中第 0 维为时间维
         :type x_seq: torch.Tensor
@@ -878,9 +883,9 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Run a multi-step forward pass through
-        :meth:`multi_step_functional_forward`: read ``self._memories``, execute
-        the explicit state transition, and write the updated states back.
+        By default, pass local states to :meth:`multi_step_functional_forward`
+        and commit the result. Composites must override this method to specify
+        how children advance through the sequence.
 
         :param x_seq: Input sequence tensor, conventionally with ``shape = [T, N, *]`` and the time axis at dimension 0
         :type x_seq: torch.Tensor
@@ -1641,7 +1646,8 @@ def to_functional_forward(
 
     用显式状态重放普通前向。返回的函数签名为
     ``(inputs, states, **kwargs) -> (outputs, updated_states)``。
-    ``inputs`` 是位置参数元组，``states`` 的顺序与 :func:`extract_memories` 一致。
+    ``inputs`` 是原调用的位置参数元组，无参数时传 ``()``。
+    ``states`` 的顺序与 :func:`extract_memories` 一致。
     单个输出也包装成元组。``nn.Sequential`` 将元组作为一个对象传给下一层。
 
     默认调用 ``module(*inputs, **kwargs)``，保留自定义前向和钩子。
@@ -1672,8 +1678,9 @@ def to_functional_forward(
     * **English**
 
     Replay a module with explicit states. The returned function has signature
-    ``(inputs, states, **kwargs) -> (outputs, updated_states)``. Pass positional
-    arguments as a tuple and states in :func:`extract_memories` order. A single
+    ``(inputs, states, **kwargs) -> (outputs, updated_states)``. Pass the original
+    positional arguments as a tuple, or ``()`` for a call without arguments.
+    Supply states in :func:`extract_memories` order. A single
     output is wrapped in a tuple. Inside ``nn.Sequential``, a tuple passes to
     the next layer as one object.
 

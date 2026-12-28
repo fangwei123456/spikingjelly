@@ -275,6 +275,31 @@ def test_multistep_container_checks_mode_through_plain_blocks():
     torch.testing.assert_close(net(x), x.flatten(2))
 
 
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        layer.MultiStepContainer,
+        layer.SeqToANNContainer,
+        layer.TLastMultiStepContainer,
+        layer.TLastSeqToANNContainer,
+    ],
+)
+def test_multistep_only_wrappers_cannot_process_one_step_as_a_sequence(wrapper):
+    child = layer.Linear(2, 2)
+    block = nn.Sequential(wrapper(child))
+    with pytest.raises(ValueError, match="step_mode"):
+        layer.StepModeContainer(True, "s", block)
+    functional.set_step_mode(block, "m")
+    assert child.step_mode == "s"
+    with pytest.raises(ValueError, match="step_mode"):
+        functional.set_step_mode(block, "s")
+
+
+def test_recurrent_body_rejects_multistep_only_neuron():
+    with pytest.raises(ValueError, match="step_mode"):
+        layer.ElementWiseRecurrentContainer(neuron.NonSpikingIFNode(), torch.add)
+
+
 def test_elementwise_recurrent_container_accumulates_and_reset_clears_state():
     module = layer.ElementWiseRecurrentContainer(
         nn.Identity(), lambda previous, current: previous + current, step_mode="m"
@@ -543,6 +568,24 @@ def test_recurrent_rejects_sequential_with_custom_stateful_forward():
     body.forward = lambda x: 2 * body[0](x)
     with pytest.raises(TypeError, match="functional_forward"):
         layer.ElementWiseRecurrentContainer(body, torch.add)
+
+
+@pytest.mark.parametrize("mode", ["s", "m"])
+def test_temporal_wrappers_reject_unhandled_keywords(mode):
+    for net in (
+        layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add, mode),
+        layer.DropConnectLinear(2, 2, step_mode=mode),
+    ):
+        x = torch.ones(1, 2) if mode == "s" else torch.ones(3, 1, 2)
+        states = tuple(base.extract_memories(net))
+        with pytest.raises(TypeError, match="attention_mask"):
+            net.functional_forward((x,), states, attention_mask=None)
+
+
+def test_recurrent_body_reports_multiple_outputs():
+    net = layer.ElementWiseRecurrentContainer(neuron.OTTTLIFNode(), torch.add)
+    with pytest.raises(ValueError, match="OTTTLIFNode.*one output"):
+        net.functional_forward((torch.ones(1, 2),), tuple(base.extract_memories(net)))
 
 
 def test_recurrent_errors_do_not_broadcast_or_leak_explicit_states():
@@ -865,6 +908,22 @@ def test_dropconnect_rejects_legacy_cached_parameter_products():
             (torch.randn(4, 3),),
             (module.weight.expand(4, 2, 3), module.bias.expand(4, 2)),
         )
+
+
+def test_dropconnect_conversion_preserves_other_memories_and_reset_masks():
+    class Tracked(layer.DropConnectLinear):
+        def __init__(self):
+            super().__init__(2, 2, invariant=True)
+            self.register_memory("count", 3)
+            self.register_memory("trace", torch.tensor(0.5))
+
+    net = Tracked()
+    net.set_reset_value("weight_mask", torch.ones(1, 2, 2, dtype=torch.bool))
+    net.type(torch.DoubleTensor)
+    assert net.count == 3
+    assert net.trace.dtype == torch.float64 and net.trace.item() == 0.5
+    net.reset()
+    assert net.weight_mask.dtype == torch.bool
 
 
 @pytest.mark.parametrize("conversion", ["double", "type"])

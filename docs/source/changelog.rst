@@ -25,6 +25,7 @@ spikingjelly.activation_based.base
 
 - ``MemoryModule.functional_forward`` now takes the entire nested state tuple. Replace local-only tuples with ``tuple(base.extract_memories(module))`` after resetting the network.
 - State enumeration and replay reject multiple paths to one stateful instance. Use distinct modules and share their parameters instead.
+- ``MultiStepModule`` defaults to ``"m"`` even when its constructor omits the mode. Use ``StepModeContainer`` if the wrapper must also support ``"s"``.
 - Direct ``step_mode`` assignment is local, and ``functional.set_step_mode`` stops at modules with ``propagate_step_mode = False``.
 - ``to_functional_forward`` follows PyTorch module calls, including hooks and overrides. Use a custom ``forward`` to unpack multiple arguments between sequential layers.
 - ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
@@ -36,7 +37,7 @@ spikingjelly.activation_based.layer
 
 - Containers now check single-step mode through ordinary nested blocks. Set ``functional.set_step_mode(block, "s")`` before wrapping the block.
 - Recurrent containers reject mismatched feedback shapes from the first step. Use ``LinearRecurrentContainer`` for different input and output widths.
-- Recurrent containers and ``DropConnectLinear`` include child states in explicit calls.
+- Recurrent containers and ``DropConnectLinear`` include child states in explicit calls and reject unsupported keyword arguments.
 - ``DropConnectLinear.reset()`` now clears only the masks. Use ``functional.reset_net(module)`` to reset the activation too.
 
 spikingjelly.activation_based.ann2snn
@@ -184,7 +185,7 @@ spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - DSR and GatedLIF reject single-step assignment.
-- Surrogate functions and LIAF activation callbacks reject hidden temporal states.
+- Neuron ``MemoryModule`` classes reject surrogate functions and LIAF activation callbacks that own temporal state.
 - Each neuron now creates its own default surrogate. Pass the same object explicitly to share it across neurons.
 - ``MPBNLIFNode`` with ``learnable_vth=True`` and soft reset (``v_reset=None``) now subtracts the learned firing threshold in training, eval and folded inference, which changes the forward pass and the gradient of ``a`` for existing models.
 - Folded ``MPBNLIFNode`` with ``learnable_vth=True`` and soft reset broadcasts the per-channel threshold correctly for convolutional inputs.

@@ -139,6 +139,9 @@ optimization through model builders.
   and its one-time CUDA implementation selection runs eagerly while `torch.compile`
   traces (Torch 2.11 and later) or outside the compiled graph (earlier versions).
 - **Step modes and nesting.** Both `StepModule` and `MemoryModule` allow nesting.
+  A module without an explicit mode inherits `"s"` from `StepModule` or
+  `"m"` from `MultiStepModule`. Multi-step-only modules reject `"s"` and cannot
+  occupy single-step slots, even inside ordinary blocks.
   Direct assignment changes only the receiver. `functional.set_step_mode` and
   single-step validation traverse ordinary blocks. They process the current
   module and descend only if `propagate_step_mode` is true (the default).
@@ -149,7 +152,9 @@ optimization through model builders.
   sequences. Multi-step containers and atomic step layers remain leaves.
 
 - **Recurrent scheduling.** Both containers own `y`. State order is `y`,
-  body, then any state of the element-wise function. Run the function with
+  body, then any state of the element-wise function. Recurrent containers
+  and DropConnect take a single input tensor and no extra keyword arguments.
+  Each stateful child must return one output. Run the element-wise function with
   `(previous, current)` before the body. The linear form preserves
   `rc(cat(current, previous))` and parameter order. Reject inconsistent
   feedback shapes before broadcasting. A managed failure can leave completed

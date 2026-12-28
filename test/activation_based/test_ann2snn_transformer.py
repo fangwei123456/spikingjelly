@@ -2940,6 +2940,9 @@ def test_sta_transformer_constant_multistep_continues_state():
     )
     assert torch.equal(second, torch.zeros(3, 2))
     assert constant.t == 6
+    (replayed,), states = base.to_functional_forward(constant)((), (0,))
+    torch.testing.assert_close(replayed, first)
+    assert states == (3,) and constant.t == 6
 
 
 def test_sta_transformer_recipe_mha_default_need_weights_runs():

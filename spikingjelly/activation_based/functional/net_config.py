@@ -192,19 +192,18 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **中文**
 
-    将 ``net`` 中所有具有 ``step_mode`` 属性的模块的步进模式设置为
-    ``step_mode`` 。
-
-    先设置当前模块，再递归设置其子模块。若当前模块的
-    ``propagate_step_mode`` 为 ``False`` （例如循环容器），则保留其子模块的模式。
+    从 ``net`` 开始，依次设置当前模块及其子模块的 ``step_mode``。
+    若当前模块（例如循环容器）设置了 ``propagate_step_mode = False``，
+    则保留其子模块的模式。
 
     若某个模块具有 ``step_mode`` 属性但不是
     :class:`~spikingjelly.activation_based.base.StepModule`，则该函数仍会尝试赋值，
     同时记录告警。此时不会执行 ``StepModule`` 的步进模式校验，但模块自身的 setter
     仍可能校验该值。若希望该模块遵循步进模式约定，请让其继承
     :class:`~spikingjelly.activation_based.base.StepModule` （或
-    :class:`~spikingjelly.activation_based.base.MemoryModule`），并在调用本函数前初始化
-    有效的 ``step_mode``。
+    :class:`~spikingjelly.activation_based.base.MemoryModule`）。
+    仅支持多步的模块会拒绝 ``"s"``，包括 ``MultiStepContainer`` 和
+    ``SeqToANNContainer``。
 
     :param net: 一个神经网络
     :type net: torch.nn.Module
@@ -221,10 +220,8 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **English**
 
-    Set ``step_mode`` to ``step_mode`` for all modules in ``net`` that expose a
-    ``step_mode`` attribute.
-
-    Set the current module first. If its ``propagate_step_mode`` is ``False``
+    Starting at ``net``, set each module's mode before visiting its children.
+    If its ``propagate_step_mode`` is ``False``
     (for example, a recurrent container), leave its children unchanged.
     Otherwise continue recursively.
 
@@ -234,9 +231,9 @@ def set_step_mode(net: nn.Module, step_mode: str):
     ``StepModule`` validation is not applied, although the module's own setter
     may still validate the value. Inherit from
     :class:`~spikingjelly.activation_based.base.StepModule` (or
-    :class:`~spikingjelly.activation_based.base.MemoryModule`) and initialize a
-    valid ``step_mode`` before calling this function if the module should follow
-    the step-mode contract.
+    :class:`~spikingjelly.activation_based.base.MemoryModule`) to use that
+    validation. Multi-step-only modules, including ``MultiStepContainer`` and
+    ``SeqToANNContainer``, reject ``"s"``.
 
     :param net: a network
     :type net: nn.Module

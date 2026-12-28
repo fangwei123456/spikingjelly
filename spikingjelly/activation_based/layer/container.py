@@ -222,10 +222,14 @@ def _step_parts(module, path: str):
 def _explicit_step(module, inputs, states, parts):
     # None selects a native transition, including for zero-slot subtrees.
     if parts is None:
-        (out,), updated = module.functional_forward(inputs, states)
+        outputs, updated = module.functional_forward(inputs, states)
+        if len(outputs) != 1:
+            raise ValueError(
+                f"{type(module).__name__} must return one output, got {len(outputs)}."
+            )
         if len(updated) != len(states):
             raise ValueError(f"{type(module).__name__} changed the state count.")
-        return out, updated
+        return outputs[0], updated
     if isinstance(parts, tuple):
         (x,) = inputs
         updated = []
@@ -369,7 +373,6 @@ class _RecurrentContainer(base.MemoryModule):
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
-        **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         (x,) = inputs
         previous = states[0]
@@ -385,12 +388,11 @@ class _RecurrentContainer(base.MemoryModule):
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
-        **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         (xs,) = inputs
         outputs = []
         for x in xs:
-            (out,), states = self.single_step_functional_forward((x,), states, **kwargs)
+            (out,), states = self.single_step_functional_forward((x,), states)
             outputs.append(out)
         return (torch.stack(outputs),), states
 

@@ -66,7 +66,8 @@ Sequence-native models retain their sequence semantics (for example, MaskedPSN
 does not advance its streaming queue in sequence mode). OTTT and SLTT support
 only single-step execution.
 
-Surrogate functions and the LIAF activation are tensor-only callbacks.
+In neuron `MemoryModule` classes, surrogate functions and the LIAF activation
+are tensor-only callbacks.
 They cannot advance registered temporal states. Use a composite with explicit
 state arguments for a stateful activation. DSR and GatedLIF reject single-step
 assignment as well as unsupported construction modes.

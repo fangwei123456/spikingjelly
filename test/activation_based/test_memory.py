@@ -23,6 +23,18 @@ def _create_test_model():
     return net
 
 
+def test_multistep_memory_module_inherits_its_only_supported_mode():
+    class Sequence(base.MemoryModule, base.MultiStepModule):
+        def multi_step_functional_forward(self, inputs, states):
+            return inputs, states
+
+    x = torch.randn(3, 2)
+    net = Sequence()
+    torch.testing.assert_close(net(x), x)
+    with pytest.raises(ValueError, match="step_mode"):
+        functional.set_step_mode(net, "s")
+
+
 def test_nested_step_mode_boundary_only_stops_mode_propagation():
     class Schedule(nn.Sequential, base.StepModule):
         propagate_step_mode = False
