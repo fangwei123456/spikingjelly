@@ -29,6 +29,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Recurrent containers reject mismatched feedback shapes from the first step. Use `LinearRecurrentContainer` for different input and output widths.
 - Recurrent containers and `DropConnectLinear` include child states in explicit calls and reject unsupported keyword arguments.
 - `DropConnectLinear.reset()` now clears only the masks. Use `functional.reset_net(module)` to reset the activation too.
+- **Breaking change** — Replace `OTTTSequential`, `OTTTLIFNode` and spike/trace helpers with `nn.Sequential` and `layer.OTTTLIF(projection)`. Each projection traces its own input, so BatchNorm and dropout run once per step.
+- Added `layer.DPETLIF` for soft-reset LIF projections with per-sample trace decay and a batch-shared bias trace.
 
 #### spikingjelly.activation_based.ann2snn
 
@@ -45,6 +47,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.learning
 
 - Call `functional_forward` on STDP, MSTDP and MSTDPET learners to compute updates without clearing monitor records or writing weight gradients.
+- SLTT, OTTT and DPET support explicit state transitions inside recurrent containers. Pass the full subtree state from `base.extract_memories`.
+- `ottt_online_training` requires matching batch and time dimensions, one model output tensor and a scalar loss per step. Select the training output explicitly for multi-output models.
 
 #### spikingjelly.activation_based.neuron
 
@@ -75,17 +79,6 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.functional
 
 - Conv1d and Conv2d STDP now use matrix products to speed up most updates, with possible differences in floating-point rounding.
-
-#### spikingjelly.activation_based.layer
-
-- **Breaking change** — Replace `OTTTSequential`, `OTTTLIFNode` and spike/trace helpers with `nn.Sequential` and `layer.OTTTLIF(projection)`. Each projection traces its own input, so BatchNorm and dropout run once per step.
-- Added `layer.DPETLIF` for soft-reset LIF projections with per-sample trace decay and a batch-shared bias trace.
-
-#### spikingjelly.activation_based.learning
-
-- SLTT, OTTT and DPET support explicit state transitions inside recurrent containers. Pass the full subtree state from `base.extract_memories`.
-- FPTT restores registered states and voltage histories after auxiliary replay, including when replay raises. Shared state owners now require separate instances.
-- `ottt_online_training` requires matching batch and time dimensions, one model output tensor and a scalar loss per step. Select the training output explicitly for multi-output models.
 
 #### spikingjelly.activation_based.model
 
@@ -124,6 +117,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.learning
 
+- `fptt_online_training` restores registered state and voltage history even if auxiliary replay fails. Use a distinct instance for each stateful layer.
 - `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
 - `fptt_online_training` now sums squared differences across all parameter elements, removing the dependence of each element's regularization strength on tensor size. Retune `alpha` if you used the previous per-tensor mean.
 
