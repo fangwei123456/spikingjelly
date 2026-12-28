@@ -23,15 +23,46 @@ Installation
 spikingjelly.activation_based.base
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- ``MemoryModule.functional_forward`` now takes the entire nested state tuple. Replace local-only tuples with ``tuple(base.extract_memories(module))`` after resetting the network.
+- State enumeration and replay reject multiple paths to one stateful instance. Use distinct modules and share their parameters instead.
+- ``MultiStepModule`` defaults to ``"m"`` and rejects ``"s"``. If both modes are needed, wrap the original single-step layers in ``StepModeContainer``.
+- ``functional.set_step_mode`` skips the children of containers that schedule them internally.
+- ``to_functional_forward`` follows PyTorch module calls, including hooks and overrides. Use a custom ``forward`` to unpack multiple arguments between sequential layers.
 - ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
 - Registration fixes whether a memory is a queue. Register ``base.TensorQueue()`` for an empty history and reserve ``None`` for lazy tensor initialization.
 - ``extract_memories`` and ``load_memories`` copy queue containers while retaining tensor references. Use ``module.queue`` for live edits.
 
+spikingjelly.activation_based.layer
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Containers now check single-step mode through ordinary nested blocks. Set ``functional.set_step_mode(block, "s")`` before wrapping the block.
+- Recurrent containers reject mismatched feedback shapes from the first step. Use ``LinearRecurrentContainer`` for different input and output widths.
+- Recurrent containers and ``DropConnectLinear`` include child states in explicit calls and reject unsupported keyword arguments.
+- ``DropConnectLinear.reset()`` now clears only the masks. Use ``functional.reset_net(module)`` to reset the activation too.
+
 spikingjelly.activation_based.ann2snn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- Built-in multi-input TD operators store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
+- TD accumulators reject scalar placeholders. Pass tensors or ``None``, and keep SpikeZIP step counters as integers.
+- Use ``functional.reset_net(op)`` between independent sequences. Local ``reset()`` leaves child states intact in SpikeZIP attention and ``TDMultiheadAttention``.
+- SpikeZIP attention resumes cumulative products and static inputs across chunks. Reinitialize converted ViT runtime states for the token counter and pass nonempty sequences.
+- Native ``TDMultiheadAttention.functional_forward`` returns ``((out, None), next_states)``.
+- ``TDMultiheadAttention`` now inherits from ``MemoryModule`` directly. Replace ``op.x_cum`` with ``op.attention.x_cum`` and include MHA explicitly in ``TDModule`` type checks.
+- The first four ``TDMultiheadAttention`` slots (``q_cum``, ``k_cum``, ``v_cum``, ``y_cum``) gained the ``attention.`` prefix without changing flat order.
+- TD MHA bypasses child forward hooks. Attach hooks and checkpointing to the whole MHA.
+- Built-in multi-input ``TDModule`` subclasses store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
 - Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
+
+spikingjelly.activation_based.learning
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Call ``functional_forward`` on STDP, MSTDP and MSTDPET learners to compute updates without clearing monitor records or writing weight gradients.
+
+spikingjelly.activation_based.neuron
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Simple IF and LIF support native explicit states. Override ``single_step_functional_forward`` when customizing charge, fire or reset methods.
+- FlexSN now uses its registered static tensors by default in ``single_step_functional_forward`` and ``multi_step_functional_forward``.
 
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^
@@ -71,7 +102,7 @@ spikingjelly.activation_based.layer
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- SLTT, OTTT and DPET layers reject nested ``MemoryModule`` instances and require one explicit state per registered memory. Place stateful operations outside these layers.
+- SLTT, OTTT and DPET support explicit state transitions inside recurrent containers. Pass the full subtree state from ``base.extract_memories``.
 - ``ottt_online_training`` requires matching batch and time dimensions, one model output tensor and a scalar loss per step. Select the training output explicitly for multi-output models.
 
 spikingjelly.activation_based.model
@@ -86,10 +117,17 @@ spikingjelly.activation_based.nir_exchange
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - ``export_to_nir(..., fuse_bn=True)`` folds BatchNorm directly after Conv1d or Conv2d in evaluation mode.
-- NIR export restores registered memories and clears FX shape-inference constants, but NIRTorch’s conversion trace can still leave constants on the model.
+- NIR exchange supports uniform whole-step delays, sum pooling and elementwise scaling in both directions.
+- NIR export converts adaptive average pooling with uniform windows and strides and skips Identity and evaluation-mode dropout.
+- Single-layer NIR exports now save a complete graph, and importing a standalone node returns a graph module with explicit state.
 
 Fixes
 ~~~~~
+
+spikingjelly.activation_based.quantize
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``clamp_by_linear`` returns zeros instead of ``nan`` for constant inputs whose magnitude or precision rounded the default ``eps`` away, and no longer overflows on small integer types.
 
 spikingjelly.activation_based.encoding
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -134,6 +172,16 @@ spikingjelly.activation_based.lynxi_exchange
 
 - Lynxi IF and LIF neurons now start at the configured ``v_reset``, LIF neurons leak toward it, and converted ``BatchNorm2d`` layers preserve ``track_running_stats``.
 
+spikingjelly.activation_based.nir_exchange
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- NIR export preserves registered memories and voltage traces and keeps FX tensor constants off the original model.
+- In-memory NIR exchange keeps model and graph weights independent.
+- NIR import preserves input decay near one-step LIF time constants and accepts rounded one-step CubaLIF time constants.
+- NIR export rejects invalid PLIF decay values and non-finite timing parameters before writing a file.
+- NIR export rejects incorrect Conv2d output shapes, shared stateful layers, flattening across the batch and additions that would change results.
+- NIR exchange rejects ambiguous inputs and outputs, and import rejects explicit delays on feedback paths to avoid an extra time step.
+
 spikingjelly.activation_based.profiler
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -152,6 +200,8 @@ spikingjelly.activation_based.op_counter
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- DSR and GatedLIF reject single-step assignment.
+- Neuron ``MemoryModule`` classes reject surrogate functions and LIAF activation callbacks that own temporal state.
 - Each neuron now creates its own default surrogate. Pass the same object explicitly to share it across neurons.
 - ``MPBNLIFNode`` with ``learnable_vth=True`` and soft reset (``v_reset=None``) now subtracts the learned firing threshold in training, eval and folded inference, which changes the forward pass and the gradient of ``a`` for existing models.
 - Folded ``MPBNLIFNode`` with ``learnable_vth=True`` and soft reset broadcasts the per-channel threshold correctly for convolutional inputs.

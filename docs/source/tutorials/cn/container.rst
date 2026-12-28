@@ -220,13 +220,13 @@ tuple中每个tensor的形状均为 ``shape = [T, N, *]``，且 ``T`` 和 ``N`` 
     Load success!
 
 
-:class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` 和 :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>` 都是只支持多步模式的，不允许切换为单步模式。\
+``MultiStepContainer`` 和 ``SeqToANNContainer`` 只能接收序列。
+如果同一组单步层既要接收单步输入，也要接收序列，请改用
+:class:`~spikingjelly.activation_based.layer.StepModeContainer` 包装这些层。
 
-:class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` 类似于融合版的 :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` 和 :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>`，\
-可以用于包装无状态或有状态的单步模块，需要在包装时指明是否有状态，但此包装器还支持切换单步和多步模式。
-
-
-包装无状态层的示例：
+``stateful`` 决定容器如何处理序列。设为 ``False`` 时，容器把时间维和批次维
+合并后一次计算。下面的批归一化层在训练时会用全部 ``T × N`` 个样本
+计算统计量。
 
 .. code-block:: python
 
@@ -256,7 +256,8 @@ tuple中每个tensor的形状均为 ``shape = [T, N, *]``，且 ``T`` 和 ``N`` 
         y = net(x_seq[0])
         # y.shape = [N, C, H, W]
 
-包装有状态层的示例：
+神经元的膜电位取决于上一步的计算结果。设为 ``stateful=True`` 后，
+容器会按时间顺序逐步调用神经元。
 
 
 .. code-block:: python
@@ -287,24 +288,22 @@ tuple中每个tensor的形状均为 ``shape = [T, N, *]``，且 ``T`` 和 ``N`` 
         # y.shape = [N, C, H, W]
         functional.reset_net(net)
 
-使用 :func:`set_step_mode <spikingjelly.activation_based.functional.set_step_mode>` 改变 :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` 时，只会改变容器本身的 ``step_mode``，\
-而包装器内的模块仍然保持单步：
+``functional.set_step_mode`` 会切换 ``StepModeContainer`` 和容器外的层。
+容器逐步调用内部神经元，因此神经元仍按单步运行。
 
 .. code-block:: python
 
-    import torch
-    from spikingjelly.activation_based import neuron, layer, functional
+    from torch import nn
+    from spikingjelly.activation_based import functional, layer, neuron
 
+    cell = neuron.IFNode()
+    container = layer.StepModeContainer(True, "s", cell)
+    net = nn.Sequential(container, neuron.IFNode())
 
-    with torch.no_grad():
-        net = layer.StepModeContainer(
-            True,
-            's',
-            neuron.IFNode()
-        )
-        functional.set_step_mode(net, 'm')
-        print(f'net.step_mode={net.step_mode}')
-        print(f'net[0].step_mode={net[0].step_mode}')
+    functional.set_step_mode(net, "m")
+    assert container.step_mode == "m"
+    assert cell.step_mode == "s"
+    assert net[1].step_mode == "m"
 
 如果模块本身支持单步和多步模式，直接使用它自身的前向方法，无需再用 :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` 或 :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` 对其进行包装。\
 因为包装器使用的多步前向传播，可能不如模块自身定义的前向传播速度快。

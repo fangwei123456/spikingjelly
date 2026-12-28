@@ -142,12 +142,60 @@ class STBIFNode(base.MemoryModule):
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         step_mode: str,
-    ) -> tuple[object, ...]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        r"""
+        **API Language** - :ref:`中文 <STBIFNode.materialize_states-cn>` | :ref:`English <STBIFNode.materialize_states-en>`
+
+        ----
+
+        .. _STBIFNode.materialize_states-cn:
+
+        * **中文**
+
+        用单步输入准备两个显式状态，不修改模块。两个状态都为 ``None`` 时，
+        将残差 ``q`` 初始化为 0.5，将累计净脉冲数 ``acc_q`` 初始化为 0。
+
+        :param inputs: 单个张量的元组，形状为 ``[N, *]`` 或非空的 ``[T, N, *]``。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: ``(q, acc_q)``，两个状态都为 ``None`` 或均为与单步输入同形的张量。
+        :type states: tuple[object, ...]
+        :param step_mode: ``"s"`` 使用单步输入，``"m"`` 使用第一步输入。
+        :type step_mode: str
+        :return: 与输入 dtype 和设备相同的 ``(q, acc_q)``。
+        :rtype: tuple[torch.Tensor, torch.Tensor]
+        :raises TypeError: 两个状态既非同时为 ``None``，也非同时为张量。
+        :raises ValueError: 状态数量不是两个，或 ``q`` 与单步输入形状不同。
+
+        ----
+
+        .. _STBIFNode.materialize_states-en:
+
+        * **English**
+
+        Prepare both explicit states without changing the module. If both are
+        ``None``, initialize the residual ``q`` to 0.5 and the accumulated net
+        spike count ``acc_q`` to zero.
+
+        :param inputs: One tensor of shape ``[N, *]`` or nonempty ``[T, N, *]``.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: ``(q, acc_q)``, both ``None`` or two tensors matching
+            the shape of a single input step.
+        :type states: tuple[object, ...]
+        :param step_mode: ``"s"`` uses one step and ``"m"`` uses the first step.
+        :type step_mode: str
+        :return: ``(q, acc_q)`` on the input device with the input dtype.
+        :rtype: tuple[torch.Tensor, torch.Tensor]
+        :raises TypeError: The states are neither both ``None`` nor both tensors.
+        :raises ValueError: The pair has the wrong length or the shape of ``q``
+            differs from a single input step.
+        """
         x = inputs[0] if step_mode == "s" else inputs[0][0]
         q, acc_q = states
-        if q is None:
+        if q is None and acc_q is None:
             q = torch.full_like(x, 0.5)
             acc_q = torch.zeros_like(x)
+        elif not isinstance(q, torch.Tensor) or not isinstance(acc_q, torch.Tensor):
+            raise TypeError("ST-BIF q and acc_q must both be tensors or both be None.")
         elif q.shape != x.shape:
             raise ValueError(
                 f"{type(self).__name__} state shape {tuple(q.shape)} does not "

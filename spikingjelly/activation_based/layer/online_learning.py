@@ -7,7 +7,6 @@ import torch.nn.functional as F
 
 from .. import base, functional, neuron, surrogate
 from ..functional.neuron import _lif_step_with_charge
-from ..neuron.online_learning import _check_online_leaf, _check_online_states
 from .stateless_wrapper import Conv1d, Conv2d, Conv3d, Linear, WSConv2d, WSLinear
 
 __all__ = ["OTTTLIF", "DPETLIF"]
@@ -54,6 +53,8 @@ class _TraceProjection(torch.autograd.Function):
 
 
 class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
+    _set_step_mode_visits_children = False
+
     def __init__(self, projection, tau, decay_input, v_threshold, v_reset, **kwargs):
         # A subclass can change the forward map and invalidate the trace Jacobian.
         if type(projection) in (
@@ -92,8 +93,8 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
             v_reset=None if v_reset is None else float(v_reset),
             **kwargs,
         )
+        base._check_stateless(projection, "projection")
         self.projection = projection
-        _check_online_leaf(self)
         self.tau = tau
         self.decay_input = decay_input
         self.register_memory("trace", None)
@@ -129,7 +130,11 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
-        _check_online_states(self, states)
+        if len(states) != len(self._memories):
+            raise ValueError(
+                f"{self._get_name()} expected {len(self._memories)} states, "
+                f"but got {len(states)}."
+            )
         (x,) = inputs
         p = self.projection
         if x.ndim < 2 or x.numel() == 0:
@@ -145,7 +150,8 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         self._check_history(x, states)
         if self.training:
             return self._training_step(x, states)
-        return self._lif_step(p(x), *states)
+        spike, v = self._lif_step(p(x), states)
+        return (spike,), (v, *states[1:])
 
     def _check_history(self, x, states):
         trace = states[1]
@@ -159,16 +165,16 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
                 "Call reset_net before changing input shape."
             )
 
-    def _voltage(self, current, v):
-        if self.training and isinstance(v, torch.Tensor):
-            v = v.detach()
-        (v,) = super().materialize_states((current,), (v,), "s")
+    def _voltage(self, current, states):
+        v = super().materialize_states((current,), states, "s")[0]
+        if self.training and isinstance(states[0], torch.Tensor):
+            return v.detach()
         return v
 
-    def _lif_step(self, current, v, *traces):
-        spike, v = functional.lif_step(
+    def _lif_step(self, current, states):
+        return functional.lif_step(
             current,
-            self._voltage(current, v),
+            self._voltage(current, states),
             self.tau,
             self.decay_input,
             self.v_threshold,
@@ -176,7 +182,6 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
             self.surrogate_function if self.training else surrogate.heaviside,
             self.detach_reset,
         )
-        return (spike,), (v, *traces)
 
 
 class OTTTLIF(_ProjectedLIF):
@@ -231,8 +236,8 @@ class OTTTLIF(_ProjectedLIF):
         :type step_mode: str
         :param store_v_seq: 记录重置后电压，默认 False。开启时每步复制 ``v_seq``。
         :type store_v_seq: bool
-        :raises TypeError: 投影类型不受支持。
-        :raises ValueError: 含嵌套 ``MemoryModule``，或步进模式、填充、时间常数、
+        :raises TypeError: 投影类型不受支持，或投影、替代函数持有时间状态。
+        :raises ValueError: 步进模式、填充、时间常数、
             阈值、状态数量或形状无效。
 
         ----
@@ -277,8 +282,9 @@ class OTTTLIF(_ProjectedLIF):
         :param store_v_seq: Append post-reset voltage to ``v_seq`` (default False).
             Enabling this copies the history every step.
         :type store_v_seq: bool
-        :raises TypeError: The projection type is unsupported.
-        :raises ValueError: Nested ``MemoryModule`` or invalid step mode, padding,
+        :raises TypeError: Unsupported projection type, or a projection or surrogate
+            that owns temporal state.
+        :raises ValueError: Invalid step mode, padding,
             tau, voltage, state count or shape.
         """
         super().__init__(
@@ -294,14 +300,15 @@ class OTTTLIF(_ProjectedLIF):
         )
 
     def _training_step(self, x, states):
-        v, trace = states[:2]
+        trace = states[1]
         with torch.no_grad():
             trace = (
                 x.clone()
                 if trace is None
                 else torch.add(x, trace.to(x), alpha=1.0 - 1.0 / self.tau)
             )
-        return self._lif_step(self._project(x, trace), v, trace, *states[2:])
+        spike, v = self._lif_step(self._project(x, trace), states)
+        return (spike,), (v, trace, *states[2:])
 
 
 class DPETLIF(_ProjectedLIF):
@@ -349,8 +356,8 @@ class DPETLIF(_ProjectedLIF):
         :type step_mode: str
         :param store_v_seq: 记录重置后电压，默认 False。开启时每步复制 ``v_seq``。
         :type store_v_seq: bool
-        :raises TypeError: 投影或替代函数类型不受支持。
-        :raises ValueError: 含嵌套 ``MemoryModule``，或步进模式、填充、时间常数、
+        :raises TypeError: 投影或替代函数类型不受支持或持有时间状态。
+        :raises ValueError: 步进模式、填充、时间常数、
             阈值、状态数量、形状或替代函数配置无效。
 
         ----
@@ -390,8 +397,8 @@ class DPETLIF(_ProjectedLIF):
         :param store_v_seq: Append post-reset voltage to ``v_seq`` (default False).
             Enabling this copies the history every step.
         :type store_v_seq: bool
-        :raises TypeError: Unsupported projection or surrogate type.
-        :raises ValueError: Nested ``MemoryModule`` or invalid surrogate settings, step mode,
+        :raises TypeError: Unsupported or stateful projection or surrogate.
+        :raises ValueError: Invalid surrogate settings, step mode,
             padding, time constant, threshold, state count or shape.
         """
         super().__init__(
@@ -451,13 +458,13 @@ class DPETLIF(_ProjectedLIF):
 
     def _training_step(self, x, states):
         self._check_surrogate()
-        v, trace, phi = states[:3]
+        trace, phi = states[1:3]
         bias_trace = states[3] if self.projection.bias is not None else None
         trace, bias_trace = self._update_traces(x, trace, phi, bias_trace)
         current = self._project(x, trace, bias_trace)
         spike, v, h = _lif_step_with_charge(
             current,
-            self._voltage(current, v),
+            self._voltage(current, states),
             self.tau,
             self.v_threshold,
             self.surrogate_function,

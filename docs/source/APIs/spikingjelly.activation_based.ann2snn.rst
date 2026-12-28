@@ -107,31 +107,25 @@ SpikingJelly step-mode semantics:
 
 * ``ann_forward(...)`` runs the ordinary stateless ANN/PyTorch operation and
   does not read or write module memory.
-* ``step_mode="s"`` / ``single_step_forward(...)`` consumes one differential
+* ``step_mode="s"`` consumes one differential
   timestep, updates cumulative memory, and returns one differential output.
-* ``step_mode="m"`` / ``multi_step_forward(...)`` consumes a complete sequence
+* ``step_mode="m"`` consumes a time sequence
   whose first dimension is time, uses vectorized cumulative-sum /
   temporal-difference execution where implemented, and leaves the final memory.
-* Call ``reset()`` before starting an independent sequence.
+* Call ``functional.reset_net(op)`` before starting an independent sequence.
 
-This means ``single_step_forward`` is not the ordinary ANN forward path for TD
-operators. Use ``ann_forward`` when comparing a TD module with the source
-PyTorch module at one non-temporal input.
+Use ``functional.set_step_mode(op, mode)`` followed by ``op(...)`` for TD layers
+and composite attention. Use ``ann_forward`` to compare a TD module with its
+source PyTorch module at a single non-temporal input.
 
-多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
-本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
-``(q_cum, k_cum, v_cum, y_cum)``。多头注意力保存投影并分头后的 Q/K/V。
-``base.extract_memories`` 还会在其后依次提取 Q、K、V 和输出投影各自的
-``(x_cum, y_cum)``。恢复旧的显式状态时，展开原来的输入元组。若尚未初始化，
-请从重置后的模块重新提取状态。
+多输入 TD 算子按参数顺序保存累计输入，最后保存 ``y_cum``。乘法算子使用
+``(a_cum, b_cum, y_cum)``，注意力使用 ``(q_cum, k_cum, v_cum, y_cum)``。
+恢复旧状态时需展开原来的输入元组。若尚未初始化，请重置后重新提取。
 
-Multi-input TD operators store one cumulative tensor per input in argument
-order, followed by ``y_cum``. Products use ``(a_cum, b_cum, y_cum)``. Attention
-uses ``(q_cum, k_cum, v_cum, y_cum)``. Multi-head attention stores projected
-Q/K/V split into heads. For this operator, ``base.extract_memories`` also appends
-the ``(x_cum, y_cum)`` pair for each projection in Q, K, V and output order.
-To restore an old explicit state, unpack the input tuple.
-For uninitialized states, extract fresh values from the reset module.
+Multi-input TD operators store one accumulator per argument, then ``y_cum``.
+Products use ``(a_cum, b_cum, y_cum)`` and attention uses
+``(q_cum, k_cum, v_cum, y_cum)``. Unpack the input tuple in old snapshots.
+For uninitialized states, reset the module and extract fresh states.
 
 .. code-block:: python
 
@@ -175,13 +169,71 @@ Construction registers ``y_cum`` last.
 .. py:property:: SNNMatrixOperator.x_cum
                  SNNElementWiseProduct.x_cum
                  TDScaledDotProductAttention.x_cum
-                 TDMultiheadAttention.x_cum
    :module: spikingjelly.activation_based.ann2snn.operators
 
    只读属性。初始化前或重置后为 ``None``，初始化后按输入顺序返回累计张量的元组。
 
    This read-only property is ``None`` before initialization or after reset.
    Once initialized, it returns a tuple of cumulative tensors in input order.
+
+**TDMultiheadAttention**
+
+* 多头注意力直接继承 ``MemoryModule``。按 ``TDModule`` 筛选算子时需单独包含它。
+  ``functional.set_step_mode`` 只切换外层。外层按自己的模式调用各子层，
+  不触发子层前向钩子。请对整个算子使用监控和梯度检查点。
+* ``op`` 没有本地状态。``base.extract_memories(op)`` 先取 ``attention`` 的四项，
+  再按 Q、K、V、输出的顺序取各投影层的 ``(x_cum, y_cum)``，共 12 项。
+  用 ``op.attention.x_cum`` 读取分头后的累计输入。用 ``functional.reset_net(op)``
+  重置所有子层，``op.reset()`` 不重置子层。
+* ``op.functional_forward((q, k, v), states, attn_mask=mask)`` 返回
+  ``((out, None), next_states)``。掩码按关键字传入。若 ``is_causal=True``，
+  多头注意力忽略显式掩码。直接调用 ``TDScaledDotProductAttention`` 时，
+  同时指定这两种掩码会抛出 ``ValueError``。
+
+* MHA inherits directly from ``MemoryModule``. Include it explicitly in
+  ``TDModule`` type checks. ``functional.set_step_mode`` switches only the parent.
+  MHA runs its children in its own mode and bypasses their forward hooks.
+  Attach monitors and checkpoints to the whole operator.
+* MHA has no local state. ``base.extract_memories(op)`` returns the four
+  ``attention`` states followed by ``(x_cum, y_cum)`` for each projection in
+  Q, K, V and output order, 12 entries in total. Read the accumulated head
+  inputs via ``op.attention.x_cum``. Use ``functional.reset_net(op)`` to reset
+  all children. ``op.reset()`` leaves them unchanged.
+* ``op.functional_forward((q, k, v), states, attn_mask=mask)`` returns
+  ``((out, None), next_states)``. Pass masks by keyword. With ``is_causal=True``,
+  MHA ignores an explicit mask. Passing both directly to
+  ``TDScaledDotProductAttention`` raises ``ValueError``.
+
+SpikeZIP 注意力 | SpikeZIP attention
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+重置后用 ``tuple(base.extract_memories(op))`` 获取初态，用 ``base.named_memories(op)``
+查看每个位置对应的状态名。RoBERTa 注意力有 22 项状态，第一项是步数 ``t``。
+只有 ``t == 0`` 时才加上 ``attention_mask``，后续分段会忽略新传入的掩码。
+ViT 注意力在使用 softmax 时有 20 项状态，否则为 18 项。
+
+TD 累计量使用张量或 ``None``。SpikeZIP 计数器使用 Python 整数。
+每个 ST-BIF 神经元的 ``q`` 和 ``acc_q`` 必须同时为张量或同时为 ``None``。
+
+``op.reset()`` 对 RoBERTa 只清零步数，对没有本地状态的 ViT 不起作用。
+在独立序列之间，用 ``functional.reset_net(op)`` 重置整个注意力模块及其子层。
+
+After reset, use ``tuple(base.extract_memories(op))`` for the initial state and
+``base.named_memories(op)`` to inspect the names in order. RoBERTa attention
+has 22 entries, starting with the step counter ``t``. Only the first step
+(``t == 0``) adds ``attention_mask``. Subsequent chunks ignore any new mask.
+ViT attention has 20 entries with softmax and 18 without it.
+
+TD accumulators accept tensors or ``None``. SpikeZIP counters are Python
+integers. Each ST-BIF neuron requires ``q`` and ``acc_q`` to be either both
+tensors or both ``None``.
+
+``op.reset()`` clears only the step counter in RoBERTa and has no effect
+on ViT attention, which has no local state. Between independent sequences,
+call ``functional.reset_net(op)`` to reset the attention module and its children.
+
+算子参考 | Operator reference
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. automodule:: spikingjelly.activation_based.ann2snn.operators
    :members:

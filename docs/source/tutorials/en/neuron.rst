@@ -88,9 +88,8 @@ We use the sub-threshold neuronal dynamics :math:`\frac{\mathrm{d}V(t)}{\mathrm{
 .. math::
     V[t] = f(V[t-1], X[t]) = V[t-1] + X[t]
 
-The equation is written directly in
-:class:`spikingjelly.activation_based.neuron.SimpleIFNode` for dynamics
-experiments:
+The charging step of :class:`spikingjelly.activation_based.neuron.SimpleIFNode`
+is equivalent to the following code.
 
 .. code-block:: python
 
@@ -314,40 +313,32 @@ neuron behavior or trying new dynamics.
 
     * - Base class
       - Forward model
-      - ``to_functional_forward``
+      - Native ``functional_forward``
       - Intended use
     * - :class:`SimpleBaseNode <spikingjelly.activation_based.neuron.SimpleBaseNode>`
       - ``neuronal_charge`` → ``neuronal_fire`` → ``neuronal_reset``
-      - General state-substitution path
+      - Implement the matching transition
       - Teaching, dynamics experiments, and rapid prototypes
     * - :class:`BaseNode <spikingjelly.activation_based.neuron.BaseNode>`
       - Native functional state transition
-      - Direct functional-forward call
+      - Explicit local states
       - Production neuron implementations
 
-Inherit from ``SimpleBaseNode`` when only the neuron equation needs to change. Its
-single-step forward always applies charge, fire, and reset in order, and its
-multi-step forward invokes the complete single-step forward at every time step.
-You only need to implement ``neuronal_charge``. ``SimpleIFNode`` and
-``SimpleLIFNode`` use the same interface.
-
-``SimpleBaseNode`` does not define a native functional transition. Calling
-``functional_forward`` directly raises an error. Calling
+At each ordinary step, ``SimpleBaseNode`` calls the three methods in the table.
+``SimpleIFNode`` and ``SimpleLIFNode`` also implement matching explicit transitions.
+If you override one of these methods or ``single_step_forward``, implement
+``single_step_functional_forward`` with the same dynamics. To replay an ordinary
+call including forward hooks, use
 :func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`
-on a module derived from ``SimpleBaseNode`` uses the general fallback, which
-temporarily substitutes explicit registered memories, runs the regular forward,
-and restores those memories. This preserves your custom equations but adds state-substitution overhead.
-For frequent explicit state transitions, use neurons such as ``LIFNode`` that
-implement the interface directly.
+outside the module.
 
-``MemoryModule`` implementations using explicit state transitions call
-``materialize_states(inputs, states, step_mode)`` before functional forward. Its
-default implementation returns states unchanged; override it only when scalar
-or empty states must become tensors based on the current inputs. ``inputs``
-contains the complete inputs of the current forward pass. An implementation may
-use ``step_mode`` to select the first time step as its reference in multi-step
-mode; it must not assume that every input has a time dimension. The method
-returns a new state tuple and must not mutate module memory.
+The default ``MemoryModule.functional_forward`` calls
+``materialize_states(inputs, states, step_mode)`` before dispatching the
+transition. By default this returns ``states`` unchanged. Override it to
+initialize or validate local state. For example, a neuron can use the first
+step of a sequence to determine the shape and device of the initial voltage.
+When a call also takes static inputs, index only the time-varying tensors.
+Leave supplied tensors and registered states unchanged.
 
 Suppose we want to build a Square-Integrated-and-Fire neuron, whose neuronal charge equation is:
 
@@ -361,9 +352,14 @@ Define the charge equation in a subclass:
     import torch
     from spikingjelly.activation_based import neuron
 
-    class SquareIFNode(neuron.SimpleBaseNode):
+    class SquareIFNode(neuron.SimpleIFNode):
         def neuronal_charge(self, x: torch.Tensor):
-            self.v = self.v + x.square()
+            super().neuronal_charge(x.square())
+
+        def single_step_functional_forward(self, inputs, states, **kwargs):
+            return super().single_step_functional_forward(
+                (inputs[0].square(),), states, **kwargs
+            )
 
 Run ``SquareIFNode`` in single-step and multi-step modes:
 
@@ -417,8 +413,4 @@ A direct subclass without a sequence implementation raises on multi-step calls.
 Choose the Simple family when a single-step override should also change multi-step
 execution, or FlexSN for a compilable custom core.
 
-.. note::
-
-    Override charge, fire and reset equations in ``SimpleBaseNode`` subclasses.
-    Implement explicit state transitions in ``BaseNode`` subclasses.
-    See :doc:`./migrate_from_legacy` to migrate existing code.
+See :doc:`./migrate_from_legacy` for changes to existing subclasses.

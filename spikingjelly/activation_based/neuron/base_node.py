@@ -4,7 +4,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
-from .. import base, surrogate
+from .. import base, functional, surrogate
 
 __all__ = ["BaseNode", "NonSpikingBaseNode", "SimpleBaseNode"]
 
@@ -27,13 +27,10 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **中文**
 
-        面向教学和神经元动力学自定义的纯 PyTorch 接口。``Simple`` 描述的是接口
-        目标，并不表示一种神经元数学模型。该类将 SNN 神经元的充电、放电和重置
-        职责直接表达为 :meth:`neuronal_charge`、:meth:`neuronal_fire` 和
-        :meth:`neuronal_reset`；用户通常只需要重写充电方程。该类不提供原生
-        functional 状态转移，
-        :func:`spikingjelly.activation_based.base.to_functional_forward` 会通过通用
-        状态替换路径转换其实例。
+        普通前向每步依次调用 :meth:`neuronal_charge`、:meth:`neuronal_fire` 和
+        :meth:`neuronal_reset` 来更新膜电位。``SimpleIFNode`` 和 ``SimpleLIFNode``
+        也支持显式传入膜电位。若重写上述任一方法或 ``single_step_forward``，
+        请在 ``single_step_functional_forward`` 中实现相同的计算规则。
 
         :param v_threshold: 神经元的阈值电压
         :type v_threshold: float
@@ -53,15 +50,11 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **English**
 
-        A pure-PyTorch interface for teaching and customizing neuron dynamics.
-        ``Simple`` describes the interface goal; it is not a neuron mathematical
-        model. The class exposes the charge, fire, and reset responsibilities of an
-        SNN neuron directly as :meth:`neuronal_charge`, :meth:`neuronal_fire`, and
-        :meth:`neuronal_reset`; users normally only need to override the charge
-        equation. This class does not provide a native functional transition.
-        Instances are converted by
-        :func:`spikingjelly.activation_based.base.to_functional_forward` through
-        the general state-substitution path.
+        Each ordinary step calls :meth:`neuronal_charge`, :meth:`neuronal_fire`
+        and :meth:`neuronal_reset` in order to update the voltage.
+        ``SimpleIFNode`` and ``SimpleLIFNode`` also accept an explicit voltage.
+        If you override any of these methods or ``single_step_forward``,
+        implement the same equations in ``single_step_functional_forward``.
 
         :param v_threshold: threshold of this neurons layer
         :type v_threshold: float
@@ -80,6 +73,7 @@ class SimpleBaseNode(base.MemoryModule):
         self.v_reset = v_reset
         if surrogate_function is None:
             surrogate_function = surrogate.Sigmoid()
+        base._check_stateless(surrogate_function, "surrogate_function")
         self.surrogate_function = surrogate_function
         self.detach_reset = detach_reset
         self.step_mode = step_mode
@@ -162,8 +156,7 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **中文**
 
-        使用单步输入更新 ``self.v``。继承 :class:`SimpleBaseNode` 自定义动力学时，
-        通常只需要实现本方法。
+        用当前输入更新 ``self.v``。重写此方法时，请同步实现 ``single_step_functional_forward``。
 
         :param x: 单步输入张量
         :type x: torch.Tensor
@@ -175,14 +168,16 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **English**
 
-        Update ``self.v`` from one input step. Subclasses of
-        :class:`SimpleBaseNode` normally only need to implement this method to
-        customize their dynamics.
+        Update ``self.v`` from one input step. If you override this method,
+        also implement ``single_step_functional_forward``.
 
         :param x: Single-step input tensor
         :type x: torch.Tensor
         :raises NotImplementedError: If the subclass does not implement a charge equation
         """
+        self.v = self._charge(x, self.v)
+
+    def _charge(self, x, v):
         raise NotImplementedError
 
     def neuronal_fire(self) -> torch.Tensor:
@@ -239,21 +234,91 @@ class SimpleBaseNode(base.MemoryModule):
         :param spike: Output spikes of the current time step
         :type spike: torch.Tensor
         """
-        if self.detach_reset:
-            spike_d = spike.detach()
-        else:
-            spike_d = spike
+        self.v = functional.voltage_reset(
+            self.v, spike, self.v_threshold, self.v_reset, self.detach_reset
+        )
 
-        if self.v_reset is None:
-            # soft reset
-            self.v = self.v - self.v_threshold * spike_d
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <SimpleBaseNode.single_step_functional_forward-cn>` | :ref:`English <SimpleBaseNode.single_step_functional_forward-en>`
 
-        else:
-            # hard reset
-            self.v = spike_d * self.v_reset + (1.0 - spike_d) * self.v
+        ----
+
+        .. _SimpleBaseNode.single_step_functional_forward-cn:
+
+        * **中文**
+
+        调用子类的 ``_charge(x, v)`` 计算充电后的膜电位，再计算脉冲和重置后的膜电位。
+        ``SimpleIFNode`` 和 ``SimpleLIFNode`` 分别实现了各自的充电方程。
+        此调用不修改 ``self.v``。
+
+        :param inputs: 单步输入 ``(x,)``。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 标量或与输入同形的电压 ``(v,)``。
+        :type states: tuple[object, ...]
+        :param kwargs: 保留的关键字参数。
+        :type kwargs: object
+        :return: ``((spike,), (v_next,))``。
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises NotImplementedError: 子类未实现 ``_charge``，或重写了普通前向的计算规则
+            却没有同步重写本方法。
+
+        ----
+
+        .. _SimpleBaseNode.single_step_functional_forward-en:
+
+        * **English**
+
+        Call the subclass's ``_charge(x, v)``, then compute the spike and reset
+        voltage without changing ``self.v``. ``SimpleIFNode`` and ``SimpleLIFNode``
+        each supply their own charge equation.
+
+        :param inputs: One input step ``(x,)``.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Voltage ``(v,)``, scalar or shaped like x.
+        :type states: tuple[object, ...]
+        :param kwargs: Reserved keyword arguments.
+        :type kwargs: object
+        :return: ``((spike,), (v_next,))``.
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises NotImplementedError: The subclass lacks ``_charge`` or customizes the
+            ordinary step without overriding this method.
+        """
+        cls = type(self)
+        if (
+            cls.single_step_functional_forward
+            is SimpleBaseNode.single_step_functional_forward
+            and any(
+                getattr(cls, name) is not getattr(SimpleBaseNode, name)
+                for name in (
+                    "single_step_forward",
+                    "neuronal_charge",
+                    "neuronal_fire",
+                    "neuronal_reset",
+                )
+            )
+        ):
+            raise NotImplementedError(
+                f"{cls.__name__} overrides managed dynamics. Implement a matching "
+                "single_step_functional_forward."
+            )
+        (v,) = states
+        h = self._charge(inputs[0], v)
+        spike = self.surrogate_function(h - self.v_threshold)
+        v = functional.voltage_reset(
+            h, spike, self.v_threshold, self.v_reset, self.detach_reset
+        )
+        return (spike,), (v,)
 
 
 class BaseNode(base.MemoryModule):
+    _trace_attributes = ("v_seq",)
+
     def __init__(
         self,
         v_threshold: float = 1.0,
@@ -363,6 +428,7 @@ class BaseNode(base.MemoryModule):
         self.detach_reset = detach_reset
         if surrogate_function is None:
             surrogate_function = surrogate.Sigmoid()
+        base._check_stateless(surrogate_function, "surrogate_function")
         self.surrogate_function = surrogate_function
 
         self.step_mode = step_mode
@@ -631,6 +697,11 @@ class BaseNode(base.MemoryModule):
         states: tuple[object, ...],
         step_mode: str,
     ) -> tuple[object, ...]:
+        if len(states) != len(self._memories):
+            raise ValueError(
+                f"{self._get_name()} expected {len(self._memories)} states, "
+                f"but got {len(states)}."
+            )
         x = inputs[0][0] if step_mode == "m" else inputs[0]
         state_dtype = (
             self._neuron_precision[0]
@@ -638,7 +709,11 @@ class BaseNode(base.MemoryModule):
             else x.dtype
         )
         v = states[0]
-        if isinstance(v, float):
+        if v is None:
+            raise TypeError(
+                f"{self._get_name()} requires a scalar or tensor for state 'v'."
+            )
+        if type(v) in (int, float):
             v = torch.full_like(x, v, dtype=state_dtype, requires_grad=False)
         elif isinstance(v, torch.Tensor):
             if v.shape != x.shape:

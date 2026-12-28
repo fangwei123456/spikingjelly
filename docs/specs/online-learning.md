@@ -72,16 +72,23 @@ Conv → LIF → BN，或权重标准化投影。框架不移动 BN，不按注�
 - **训练调度独立。** 模型决定每一处的资格迹，调用方决定在哪一步计算损失、
   反传和更新。论文基础设置逐步反传，参数在整个序列内固定，序列末更新一次。
   缺失的未来误差信号不会由局部迹恢复。LTD、膜电位正则、反传采样属于训练方案，
-  不进入基础层。FPTT 与局部可塑性接口保持原样。
+  不进入基础层。FPTT 和局部可塑性的调用接口保持原样。
 - **一次迁移。** 旧输出协议、对应容器、模型组装、训练示例和导出一起切换，
   避免旧代码在缺少迹的情况下无声训练。迁移和回退都在序列边界进行。
+
+### 与 MemoryModule 的接口
+
+遵守[子树状态契约](activation-based.md#state-model)。三种算法仍由单层登记状态。
+输入迹与投影输入同形，电压与投影输出同形。先投影，再把电流和完整状态元组
+交给 `BaseNode` 初始化电压。单传 `(v,)` 会漏掉迹及附加状态。单独嵌套一个 LIF
+会改变既有状态顺序，还要为 DPET 额外传出放电前电压，因此保留无状态动力学函数。
 
 ## 归属与依赖
 
 | 模块 | 责任 |
 | --- | --- |
 | [layer.online_learning](../../spikingjelly/activation_based/layer/online_learning.py) | 持有投影、输入迹、LIF 电压及衰减状态，执行投影反向 |
-| [neuron.online_learning](../../spikingjelly/activation_based/neuron/online_learning.py) | 独立的单步 SLTT 神经元，无权重迹。三种在线 LIF 共用的状态叶和登记数量检查 |
+| [neuron.online_learning](../../spikingjelly/activation_based/neuron/online_learning.py) | 独立的单步 SLTT 神经元，无权重迹 |
 | [functional.neuron](../../spikingjelly/activation_based/functional/neuron.py)、[surrogate](../../spikingjelly/activation_based/surrogate.py) | 无状态的充电、放电、重置和替代梯度 |
 | [learning.online_learning](../../spikingjelly/activation_based/learning/online_learning.py) | 时间循环、损失、反传、断图和优化器调度 |
 | [model.spiking_vggws_ottt](../../spikingjelly/activation_based/model/spiking_vggws_ottt.py) | 配对位置、池化、缩放、Dropout 和读出 |

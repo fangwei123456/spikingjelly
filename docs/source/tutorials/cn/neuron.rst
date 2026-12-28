@@ -85,7 +85,7 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
     V[t] = f(V[t-1], X[t]) = V[t-1] + X[t]
 
 在用于动力学实验的 :class:`spikingjelly.activation_based.neuron.SimpleIFNode`
-中，充电方程直接写为：
+中，充电操作等价于以下代码。
 
 .. code-block:: python
 
@@ -302,35 +302,29 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
 
     * - 基类
       - 前向模型
-      - ``to_functional_forward``
+      - 原生 ``functional_forward``
       - 适用场景
     * - :class:`SimpleBaseNode <spikingjelly.activation_based.neuron.SimpleBaseNode>`
       - ``neuronal_charge`` → ``neuronal_fire`` → ``neuronal_reset``
-      - 通用状态替换路径
+      - 实现对应的显式转移
       - 教学、动力学实验和快速原型
     * - :class:`BaseNode <spikingjelly.activation_based.neuron.BaseNode>`
       - 原生 functional 状态转移
-      - 直接调用 functional forward
+      - 显式传递局部状态
       - 生产级神经元实现
 
-若只需要修改神经元方程，应继承 ``SimpleBaseNode``。其单步前向固定按照充电、放电、
-重置的顺序执行，多步前向则逐时间步调用完整的单步前向。因而你只需要实现
-``neuronal_charge``。``SimpleIFNode`` 和 ``SimpleLIFNode`` 也是基于这一接口实现的。
+``SimpleBaseNode`` 的普通多步前向在每一步调用表中的三个方法。
+``SimpleIFNode`` 和 ``SimpleLIFNode`` 同时提供方程一致的显式转移。
+重写这三个方法中的任意一个或 ``single_step_forward`` 时，请同步实现 ``single_step_functional_forward``。
+若要重放带前向钩子的普通调用，在模块外使用
+:func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`。
 
-``SimpleBaseNode`` 没有原生 functional 状态转移。直接调用 ``functional_forward`` 会报错。
-对其实例调用
-:func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`
-时，会临时换入显式注册的状态，执行前向计算，再恢复模块状态。这个通用转换
-保留了自定义方程接口，但增加了状态替换的开销。频繁调用显式状态转移时，
-可使用 ``LIFNode`` 等直接实现该接口的神经元。
-
-使用显式状态转移的 ``MemoryModule`` 在计算前会调用
-``materialize_states(inputs, states, step_mode)``。
-默认实现原样返回状态；只有当标量或空状态需要依据当前输入转换成张量时才需要重写。
-``inputs`` 是当前前向传播的完整输入；实现可依据 ``step_mode`` 在多步模式下选取第一个
-时间步作为形状和设备参照，不能假定所有输入都具有时间维。该方法返回新的状态元组，不应
-修改模块状态或传入的状态。
-
+``MemoryModule.functional_forward`` 默认先调用
+``materialize_states(inputs, states, step_mode)``，再执行状态转移。
+该方法默认原样返回 ``states``。可以重写它来初始化或校验本层状态。
+例如，神经元可以用输入序列的第一步确定初始膜电位的形状和设备。
+如果还有静态输入，请只对时间序列取第一步，静态输入直接使用原值。
+不要修改传入的张量或模块已登记的状态。
 
 假设我们构造一种平方积分发放神经元，其充电方程为：
 
@@ -344,9 +338,14 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
     import torch
     from spikingjelly.activation_based import neuron
 
-    class SquareIFNode(neuron.SimpleBaseNode):
+    class SquareIFNode(neuron.SimpleIFNode):
         def neuronal_charge(self, x: torch.Tensor):
-            self.v = self.v + x.square()
+            super().neuronal_charge(x.square())
+
+        def single_step_functional_forward(self, inputs, states, **kwargs):
+            return super().single_step_functional_forward(
+                (inputs[0].square(),), states, **kwargs
+            )
 
 使用平方积分发放神经元进行单步或多步传播：
 
@@ -396,7 +395,4 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
 ``store_v_seq`` 只控制轨迹记录。直接继承基类且未实现序列计算时，多步调用报错。
 若希望修改单步后自动改变多步，请继承 Simple 系列；定制可编译核心可使用 FlexSN。
 
-.. note::
-
-    在 ``SimpleBaseNode`` 子类中重写充电、放电和重置方程；在 ``BaseNode``
-    子类中实现显式状态转移接口。旧代码的迁移方法见 :doc:`./migrate_from_legacy`。
+旧子类的迁移方法见 :doc:`./migrate_from_legacy`。

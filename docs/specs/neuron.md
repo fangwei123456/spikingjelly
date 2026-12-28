@@ -48,8 +48,11 @@ Every explicit-state transition has the form
   Recording must not change the output, gradient rule or final states. A sequence
   may call a kernel or loop over a fixed functional transition. A direct subclass
   without a sequence implementation raises on multi-step execution.
-- **`SimpleBaseNode`** exposes mutable `neuronal_charge`, `neuronal_fire` and
-  `neuronal_reset` hooks. Multi-step execution calls its single-step method at each time step.
+- **`SimpleBaseNode`** exposes overridable `neuronal_charge`, `neuronal_fire` and
+  `neuronal_reset` methods. Managed sequences call the single-step method at
+  each time step. Simple IF and LIF also expose matching explicit transitions.
+  A subclass that overrides one of these methods or `single_step_forward`
+  must implement the same dynamics in `single_step_functional_forward`.
 - **`FlexSN`** is for custom dynamics. A user writes a core, and FlexSN picks Torch,
   Triton or a higher-order-operator path itself. It does not use `ops` selection or its
   environment overrides. Its Triton kernels take the number of time steps and the
@@ -61,6 +64,12 @@ Every explicit-state transition has the form
 Sequence-native models retain their sequence semantics (for example, MaskedPSN
 does not advance its streaming queue in sequence mode). The standalone SLTT neuron and the
 [OTTT and DPET projection pairs](online-learning.md) support single steps only.
+
+In neuron `MemoryModule` classes, surrogate functions and the LIAF activation
+are tensor-only callbacks.
+They cannot advance registered temporal states. Use a composite with explicit
+state arguments for a stateful activation. DSR and GatedLIF reject single-step
+assignment as well as unsupported construction modes.
 
 A new built-in neuron needs reference equations in `ops`, a transition in `functional`,
 and a module here. Custom neurons use explicit-state transitions or FlexSN.

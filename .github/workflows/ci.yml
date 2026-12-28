@@ -43,7 +43,7 @@ jobs:
             torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 \
             --constraints .github/ci-constraints.txt \
             --index-url https://download.pytorch.org/whl/cpu
-          uv pip install --python .venv/bin/python --editable . --group dev \
+          uv pip install --python .venv/bin/python --editable ".[nir]" --group dev \
             --constraints .github/ci-constraints.txt \
             --build-constraints .github/ci-constraints.txt
 

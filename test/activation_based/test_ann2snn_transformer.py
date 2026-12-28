@@ -1054,6 +1054,17 @@ def test_spikezip_linear_casts_single_step_bias_to_output_dtype():
     assert y.dtype == x.dtype
 
 
+def test_spikezip_rejects_invalid_counter_and_partial_neuron_state():
+    embedding = SpikeZIPEmbedding(nn.Embedding(4, 2))
+    with pytest.raises(TypeError, match="counter"):
+        embedding.functional_forward((torch.tensor([1]),), (None,))
+    node = STBIFNode(1.0, level=8, sym=True)
+    x = torch.ones(2, 3)
+    for bad in ((x, None), (None, x)):
+        with pytest.raises(TypeError, match="acc_q"):
+            node.functional_forward((x,), bad)
+
+
 def test_spikezip_embedding_multi_step_matches_single_step_loop():
     torch.manual_seed(281)
     source = nn.Embedding(12, 5).eval()
@@ -1071,6 +1082,7 @@ def test_spikezip_embedding_multi_step_matches_single_step_loop():
     assert torch.allclose(y_seq, loop_seq)
     assert torch.allclose(y_seq[0], source(x))
     assert torch.count_nonzero(y_seq[1:]) == 0
+    assert torch.count_nonzero(multi(x_seq)) == 0
 
 
 def test_spikezip_embedding_single_step_zero_shape_tracks_current_input():
@@ -1178,6 +1190,51 @@ def test_spikezip_softmax_layernorm_single_step_matches_multi_step_td():
 
 
 @torch.inference_mode()
+@pytest.mark.parametrize("family", ["roberta", "vit"])
+def test_spikezip_attention_explicit_replay(family):
+    torch.manual_seed(277)
+    if family == "roberta":
+        op = SpikeZIPRobertaSelfAttention(_TinyQRobertaSelfAttention(), 8)
+        kwargs = {"attention_mask": torch.randn(2, 1, 1, 5), "output_attentions": True}
+    else:
+        op = SpikeZIPViTSelfAttention(_TinyQViTSelfAttention(), 8)
+        kwargs = {}
+    op.eval()
+    run = op.functional_forward
+    x = torch.randn(2, 5, 8) * 0.2
+    initial = tuple(base.extract_memories(op))
+    with pytest.raises(ValueError, match="set_step_mode"):
+        op(x.unsqueeze(0), **kwargs)
+    assert tuple(base.extract_memories(op)) == initial
+    expected = op(x, **kwargs)
+    saved = tuple(base.extract_memories(op))
+    invalid = (
+        [(1, [saved[1]]), (20, 0.5), (0, torch.tensor(1)), (3, None), (11, None)]
+        if family == "roberta"
+        else [(0, [saved[0]]), (18, 1), (2, False), (5, 1.5), (6, None)]
+    )
+    for i, value in invalid:
+        malformed = list(saved)
+        malformed[i] = value
+        with pytest.raises(TypeError):
+            run((x,), tuple(malformed), **kwargs)
+    for _ in range(2):
+        outputs, updated = run((x,), initial, **kwargs)
+        torch.testing.assert_close(
+            outputs, expected if isinstance(expected, tuple) else (expected,)
+        )
+        torch.testing.assert_close(updated, saved)
+        assert all(a is b for a, b in zip(saved, base.memories(op)))
+    op.reset()
+    if family == "roberta":
+        assert op.t == 0 and op.query.x_cum is not None
+    else:
+        assert op.qkv.x_cum is not None
+    functional.reset_net(op)
+    assert tuple(base.extract_memories(op)) == initial
+
+
+@torch.inference_mode()
 def test_spikezip_roberta_attention_matches_qann_accumulated_output():
     torch.manual_seed(271)
     qann = _TinyQRobertaSelfAttention().eval()
@@ -1186,7 +1243,7 @@ def test_spikezip_roberta_attention_matches_qann_accumulated_output():
     attention_mask = torch.zeros(2, 1, 1, 5)
     qann_out = qann(x, attention_mask=attention_mask)[0]
 
-    snn.reset()
+    functional.reset_net(snn)
     accumulated = None
     for step in range(32):
         delta = x if step == 0 else torch.zeros_like(x)
@@ -1206,7 +1263,7 @@ def test_spikezip_roberta_attention_single_step_matches_multi_step():
     functional.set_step_mode(snn, "m")
     multi_seq = snn(x_seq, attention_mask=attention_mask)[0]
     functional.set_step_mode(snn, "s")
-    snn.reset()
+    functional.reset_net(snn)
     loop_seq = torch.stack(
         [snn(x, attention_mask=attention_mask)[0] for x in x_seq],
         dim=0,
@@ -1224,7 +1281,7 @@ def test_spikezip_roberta_attention_matches_qann_with_finite_mask():
     attention_mask = torch.randn(2, 1, 1, 5) * 0.1
     qann_out = qann(x, attention_mask=attention_mask)[0]
 
-    snn.reset()
+    functional.reset_net(snn)
     accumulated = None
     for step in range(32):
         delta = x if step == 0 else torch.zeros_like(x)
@@ -1250,7 +1307,7 @@ def test_spikezip_vit_attention_matches_qann_accumulated_output():
     x = torch.randn(2, 5, 8) * 0.2
     qann_out = qann(x)
 
-    snn.reset()
+    functional.reset_net(snn)
     accumulated = None
     for step in range(32):
         delta = x if step == 0 else torch.zeros_like(x)
@@ -1269,7 +1326,7 @@ def test_spikezip_vit_attention_single_step_matches_multi_step():
     functional.set_step_mode(snn, "m")
     multi_seq = snn(x_seq)
     functional.set_step_mode(snn, "s")
-    snn.reset()
+    functional.reset_net(snn)
     loop_seq = torch.stack([snn(x) for x in x_seq], dim=0)
 
     assert torch.allclose(multi_seq, loop_seq, atol=1e-6, rtol=1e-6)
@@ -1346,6 +1403,99 @@ def test_spikezip_qann_recipe_converts_tiny_vit_classifier():
     actual = sequence.sum(dim=0)
     assert sequence.shape[0] == 32
     assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_spikezip_vit_replays_tokens_and_resumes_across_chunks():
+    torch.manual_seed(277)
+    qann = _TinySpikeZIPViTQANNClassifier().eval()
+    qann.cls_token.normal_(0.0, 0.1)
+    qann.pos_embed.normal_(0.0, 0.1)
+    net = ModuleConverter(
+        recipe=SpikeZIPTFQANNRecipe(time_steps=16, model_family="vit")
+    ).convert(qann)
+    x = _first_real_then_zero_sequence(torch.randn(2, 3, 4, 4) * 0.2, 16)
+    run = base.to_functional_forward(net)
+    initial = tuple(base.extract_memories(net))
+    tokens = net._spikezip_tokens
+    with pytest.raises(ValueError, match="non-empty"):
+        tokens.multi_step_functional_forward(
+            (x.new_empty(0, 2, 4, 8), net.cls_token, net.pos_embed), (0,)
+        )
+    out, state = run((x[0],), initial)
+    replay, replay_state = run((x[0],), initial)
+    torch.testing.assert_close((replay, replay_state), (out, state))
+    functional.set_step_mode(net, "m")
+    (tail,), _ = run((x[1:],), state)
+    assert tuple(base.extract_memories(net)) == initial
+    torch.testing.assert_close(torch.cat((out[0].unsqueeze(0), tail)), net(x))
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("family", ["roberta", "vit", "vit-no-softmax"])
+def test_spikezip_attention_resumes_product_history(family):
+    torch.manual_seed(277)
+    if family == "roberta":
+        op = SpikeZIPRobertaSelfAttention(_TinyQRobertaSelfAttention(), 8)
+    else:
+        qann = _TinyQViTSelfAttention()
+        qann.is_softmax = family == "vit"
+        op = SpikeZIPViTSelfAttention(qann, 8)
+    op.eval()
+    functional.set_step_mode(op, "m")
+    x = torch.randn(8, 2, 5, 8) * 0.25
+    kwargs = (
+        {"attention_mask": torch.randn(2, 1, 1, 5) * 0.3} if family == "roberta" else {}
+    )
+    run = op.functional_forward
+    initial = tuple(base.extract_memories(op))
+    (expected,), final = run((x,), initial, **kwargs)
+    (head,), state = run((x[:3],), initial, **kwargs)
+    (tail,), chunked = run((x[3:],), state, **kwargs)
+    torch.testing.assert_close(torch.cat((head, tail)), expected)
+    torch.testing.assert_close(chunked, final)
+
+    # Keep the quantization boundary stable when changing reduction order.
+    op.double()
+    x = x.double()
+    if family == "roberta":
+        kwargs["attention_mask"] = kwargs["attention_mask"].double()
+    op.step_mode = "s"
+    (first,), state = run((x[0],), initial, **kwargs)
+    op.step_mode = "m"
+    if family == "roberta":
+        (middle,), state = run(
+            (x[1:-1],), state, attention_mask=torch.ones_like(kwargs["attention_mask"])
+        )
+    else:
+        (middle,), state = run((x[1:-1],), state)
+    op.step_mode = "s"
+    (last,), state = run((x[-1],), state, **kwargs)
+    op.step_mode = "m"
+    (whole,), end = run((x,), initial, **kwargs)
+    torch.testing.assert_close(torch.cat((first[None], middle, last[None])), whole)
+    torch.testing.assert_close(state, end)
+    assert tuple(base.extract_memories(op)) == initial
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_spikezip_resumes_with_stbif_states_from_another_dtype_or_device(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    torch.manual_seed(277)
+    op = SpikeZIPViTSelfAttention(_TinyQViTSelfAttention(), 8).eval().to(device)
+    op.step_mode = "m"
+    x = torch.randn(5, 2, 5, 8, device=device)
+    _, states = op.functional_forward((x[:2],), tuple(base.extract_memories(op)))
+    expected = op.functional_forward((x[2:],), states)
+    saved = tuple(
+        value.to(device="cpu", dtype=torch.float64)
+        if name.endswith((".q", ".acc_q"))
+        else value
+        for (name, _), value in zip(base.named_memories(op), states, strict=True)
+    )
+    torch.testing.assert_close(op.functional_forward((x[2:],), saved), expected)
 
 
 @torch.inference_mode()
@@ -2790,6 +2940,9 @@ def test_sta_transformer_constant_multistep_continues_state():
     )
     assert torch.equal(second, torch.zeros(3, 2))
     assert constant.t == 6
+    (replayed,), states = base.to_functional_forward(constant)((), (0,))
+    torch.testing.assert_close(replayed, first)
+    assert states == (3,) and constant.t == 6
 
 
 def test_sta_transformer_recipe_mha_default_need_weights_runs():

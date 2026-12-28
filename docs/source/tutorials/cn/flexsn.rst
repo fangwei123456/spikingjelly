@@ -185,8 +185,8 @@ PLIF 动力学使用可训练参数控制膜电位衰减：
 输入和状态的单步元素数、数据类型及设备必须相同。静态张量也须使用相同的数据类型
 和设备，并且是标量或与单步输入具有相同元素数；不支持任意广播。
 显式 ``()`` 表示没有静态输入，仅在未注册静态输入时有效。底层的
-``single_step_functional_forward`` 和 ``multi_step_functional_forward`` 仍须
-显式传入 ``static_inputs``。
+``single_step_functional_forward`` 和 ``multi_step_functional_forward`` 也默认
+使用已注册的 ``static_inputs``。
 
 自动执行与 ``torch.compile``
 ----------------------------------------

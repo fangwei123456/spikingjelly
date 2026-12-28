@@ -221,3 +221,42 @@ def test_recording_toggle_during_sequence(node_type, flag, trace, enable):
         node(torch.full((3, 2), 0.25, requires_grad=True))
     assert getattr(node, flag) == enable
     assert getattr(node, trace) is None
+
+
+@pytest.mark.parametrize(
+    "factory, attributes",
+    [
+        (lambda: save_v_LIFNode(store_v_seq=True), ("v_seq", "v_before_spike")),
+        (lambda: neuron.ComplementaryLIFNode(store_state_seqs=True), ("state_seqs",)),
+        (lambda: neuron.ActivationAwareIFNode(store_v_seq=True), ("v_seq",)),
+    ],
+)
+def test_explicit_network_restores_neuron_observations(factory, attributes):
+    node = factory()
+    node.step_mode = "m"
+    x = torch.full((3, 2), 0.25)
+    initial = tuple(base.extract_memories(node))
+    expected = node(x)
+    saved = [getattr(node, attr) for attr in attributes]
+    (output,), _ = base.to_functional_forward(node)((x,), initial)
+    torch.testing.assert_close(output, expected)
+    for name, value in zip(attributes, saved):
+        assert value is not None and getattr(node, name) is value
+
+
+@pytest.mark.parametrize(
+    "node_type", [neuron.DSRIFNode, neuron.DSRLIFNode, neuron.GatedLIFNode]
+)
+def test_sequence_only_neurons_reject_single_step_assignment(node_type):
+    node = node_type(T=2)
+    with pytest.raises(ValueError, match="step_mode"):
+        node.step_mode = "s"
+    assert node.step_mode == "m"
+
+
+def test_stateless_callback_cannot_hide_time_state():
+    callback = torch.nn.Sequential(neuron.IFNode())
+    with pytest.raises(TypeError, match="surrogate_function"):
+        neuron.SimpleIFNode(surrogate_function=callback)
+    with pytest.raises(TypeError, match="act"):
+        neuron.LIAFNode(callback, threshold_related=False)

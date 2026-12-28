@@ -107,6 +107,8 @@ def _infer_num_inputs(core: Callable, num_states: int, num_static: int) -> int:
 
 
 class FlexSN(base.MemoryModule):
+    _trace_attributes = ("state_seqs",)
+
     def __init__(
         self,
         core: Callable,
@@ -128,6 +130,8 @@ class FlexSN(base.MemoryModule):
         ``core(*step_inputs, *states, *static_inputs)``，返回
         ``(*outputs, *updated_states)``。输入和输出数量由函数签名与一次单位
         张量追踪推导，``num_states`` 个更新状态始终位于返回值末尾。
+        公开和底层显式前向省略 ``static_inputs`` 时都使用当前登记值。
+        显式传入的元组只覆盖本次调用，不替换参数或缓冲区。
 
         :param core: 不捕获 Tensor 或 ``nn.Module`` 的纯单步函数。
             构造时会用与首个 static input 相同 dtype/device 的单位张量执行
@@ -158,6 +162,9 @@ class FlexSN(base.MemoryModule):
         ``(*outputs, *updated_states)``. Input and output arities are inferred
         from the callable signature and a unit-tensor trace; the final
         ``num_states`` returns are the updated states.
+
+        All explicit forward methods use the current registered static tensors
+        when ``static_inputs`` is omitted. A supplied tuple applies only to this call.
 
         :param core: Pure single-step callable that captures no Tensor or module.
             Construction runs ``core`` once with unit tensors matching the first
@@ -223,12 +230,10 @@ class FlexSN(base.MemoryModule):
     def static_inputs(self) -> tuple[torch.Tensor, ...]:
         return tuple(getattr(self, name) for name in self._static_input_names)
 
-    @property
-    def states(self) -> tuple[torch.Tensor | None, ...]:
+    def _get_states(self) -> tuple[torch.Tensor | None, ...]:
         return tuple(self._memories[name] for name in self._state_names)
 
-    @states.setter
-    def states(self, values: tuple[torch.Tensor, ...]) -> None:
+    def _set_states(self, values: tuple[torch.Tensor, ...]) -> None:
         values = tuple(values)
         if len(values) != self.num_states:
             raise ValueError(
@@ -238,6 +243,8 @@ class FlexSN(base.MemoryModule):
             if not isinstance(value, torch.Tensor):
                 raise TypeError("FlexSN states must be tensors.")
             self._memories[name] = value
+
+    states = property(_get_states, _set_states)
 
     @property
     def store_state_seqs(self) -> bool:
@@ -392,7 +399,7 @@ class FlexSN(base.MemoryModule):
             self.core(*inputs, *states, *static_inputs), reference
         )
 
-    def functional_forward(
+    def single_step_functional_forward(
         self,
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
@@ -401,81 +408,56 @@ class FlexSN(base.MemoryModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         r"""
-        **API Language** - :ref:`中文 <FlexSN.functional_forward-cn>` | :ref:`English <FlexSN.functional_forward-en>`
+        **API Language** - :ref:`中文 <FlexSN.single_step_functional_forward-cn>` | :ref:`English <FlexSN.single_step_functional_forward-en>`
 
         ----
 
-        .. _FlexSN.functional_forward-cn:
+        .. _FlexSN.single_step_functional_forward-cn:
 
         * **中文**
 
-        使用显式递推状态执行当前步进模式的前向，不修改模块的 ``states`` 或
-        ``state_seqs``。省略静态输入时，每次调用读取当前注册的参数和 buffer；
-        显式传入元组可覆盖本次计算的静态输入，不替换模块注册值。
+        使用已物化的状态计算一步，不写入模块或记录轨迹。
 
-        :param inputs: 输入 Tensor 元组；单步为单步张量，多步各输入共享时间维 T。
+        :param inputs: 单步输入。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 长度为 ``num_states`` 的状态元组；包含 ``None`` 时由
-            ``init_states`` 初始化。Tensor 须匹配单步输入的元素数量、dtype 和 device。
+        :param states: 与单步输入元素数、类型、设备一致的状态张量。
         :type states: tuple[object, ...]
-        :param static_inputs: 默认 ``None`` 使用 ``self.static_inputs``；显式元组的
-            长度须与注册数量相同，每个 Tensor 为标量或匹配单步元素数量，且 dtype、
-            device 与输入一致。``()`` 表示空元组；梯度按 Tensor 的 ``requires_grad`` 传播。
+        :param static_inputs: 默认为 ``None``，使用已登记的张量。每个张量须与输入的
+            dtype 和设备一致，元素数为 1 或与单步输入相同。
         :type static_inputs: Optional[tuple[torch.Tensor, ...]]
-        :param kwargs: 转发给当前单步或多步 functional 方法的额外关键字参数。
+        :param kwargs: 保留的关键字参数。
         :type kwargs: object
-        :return: ``(outputs, updated_states)``；多步输出包含时间维，末态仅含单步元素。
+        :return: 输出元组和末态元组。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises TypeError: 输入、物化状态或静态输入不是 Tensor。
-        :raises ValueError: 输入/状态数量、时间维、元素数量、dtype 或 device 不符合约束。
+        :raises TypeError: 输入、状态、静态输入或核心函数的返回值含非张量。
+        :raises ValueError: 张量个数、元素数、dtype 或设备不匹配。
 
         ----
 
-        .. _FlexSN.functional_forward-en:
+        .. _FlexSN.single_step_functional_forward-en:
 
         * **English**
 
-        Run the current step mode with explicit recurrent states without changing
-        the module's ``states`` or ``state_seqs``. Omitted static inputs read the
-        currently registered parameters and buffers on each call. An explicit
-        tuple overrides them for this call without replacing registered values.
+        Run one step from materialized states without recording traces.
 
-        :param inputs: Input tensors; single-step tensors in single-step mode,
-            or sequences sharing the time dimension T in multi-step mode.
+        :param inputs: Input tensors for one step.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Tuple of ``num_states`` states. A tuple containing ``None``
-            is initialized by ``init_states``. Tensors must match the per-step
-            input element count, dtype and device.
+        :param states: State tensors matching the element count, dtype and device
+            of one input step.
         :type states: tuple[object, ...]
-        :param static_inputs: ``None`` (default) uses ``self.static_inputs``.
-            An explicit tuple must match the registered count; each tensor must
-            be scalar or match the per-step element count, with the input dtype
-            and device. ``()`` is an empty tuple. Gradients follow ``requires_grad``.
+        :param static_inputs: Use registered tensors when ``None`` (default). Each tensor must
+            match the input dtype and device and contain either one element or
+            as many elements as one input step.
         :type static_inputs: Optional[tuple[torch.Tensor, ...]]
-        :param kwargs: Additional keywords forwarded to the single- or multi-step
-            functional method.
+        :param kwargs: Reserved keyword arguments.
         :type kwargs: object
-        :return: ``(outputs, updated_states)``. Multi-step outputs include the time
-            dimension; final states contain only per-step elements.
+        :return: Output tuple and final state tuple.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises TypeError: If inputs, materialized states or static inputs are not tensors.
-        :raises ValueError: If arities, time dimensions, element counts, dtypes or
-            devices violate the constraints.
+        :raises TypeError: An input, state, static input or core result is not a tensor.
+        :raises ValueError: Tensor counts, element counts, dtypes or devices do not match.
         """
         if static_inputs is None:
             static_inputs = self.static_inputs
-        return super().functional_forward(
-            inputs, states, static_inputs=static_inputs, **kwargs
-        )
-
-    def single_step_functional_forward(
-        self,
-        inputs: tuple[torch.Tensor, ...],
-        states: tuple[object, ...],
-        *,
-        static_inputs: tuple[torch.Tensor, ...],
-        **kwargs: object,
-    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         return self._core_step(inputs, states, tuple(static_inputs))
 
     def _torch_scan(
@@ -737,15 +719,67 @@ class FlexSN(base.MemoryModule):
         inputs: tuple[torch.Tensor, ...],
         states: tuple[object, ...],
         *,
-        static_inputs: tuple[torch.Tensor, ...],
+        static_inputs: Optional[tuple[torch.Tensor, ...]] = None,
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <FlexSN.multi_step_functional_forward-cn>` | :ref:`English <FlexSN.multi_step_functional_forward-en>`
+
+        ----
+
+        .. _FlexSN.multi_step_functional_forward-cn:
+
+        * **中文**
+
+        使用已物化的状态计算整个时间序列，不写入模块或记录轨迹。
+
+        :param inputs: 第 0 维为时间维，长度相同且非空的输入序列。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 与单步输入元素数、类型、设备一致的状态张量。
+        :type states: tuple[object, ...]
+        :param static_inputs: 默认为 ``None``，使用已登记的张量。每个张量须与输入的
+            dtype 和设备一致，元素数为 1 或与单步输入相同。
+        :type static_inputs: Optional[tuple[torch.Tensor, ...]]
+        :param kwargs: 保留的关键字参数。
+        :type kwargs: object
+        :return: 输出元组和末态元组。
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: 输入、状态、静态输入或核心函数的返回值含非张量。
+        :raises ValueError: 张量个数、元素数、dtype 或设备不匹配，或时间维缺失、为空或长度不一致。
+
+        ----
+
+        .. _FlexSN.multi_step_functional_forward-en:
+
+        * **English**
+
+        Run a full sequence from materialized states without recording traces.
+
+        :param inputs: Sequences with the same nonzero length on axis 0.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: State tensors matching the element count, dtype and device
+            of one input step.
+        :type states: tuple[object, ...]
+        :param static_inputs: Use registered tensors when ``None`` (default). Each tensor must
+            match the input dtype and device and contain either one element or
+            as many elements as one input step.
+        :type static_inputs: Optional[tuple[torch.Tensor, ...]]
+        :param kwargs: Reserved keyword arguments.
+        :type kwargs: object
+        :return: Output tuple and final state tuple.
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: An input, state, static input or core result is not a tensor.
+        :raises ValueError: Tensor counts, element counts, dtypes or devices do not match,
+            or a time dimension is missing, empty or differs in length.
+        """
+        if static_inputs is None:
+            static_inputs = self.static_inputs
         outputs, states, _ = self._multi_step(
             inputs, states, tuple(static_inputs), False
         )
         return outputs, states
 
-    def forward(self, *inputs: torch.Tensor):
+    def forward(self, *inputs: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, ...]:
         static_inputs = self.static_inputs
         if self.step_mode == "m" and inputs:
             if inputs[0].dim() == 0:
@@ -766,7 +800,8 @@ class FlexSN(base.MemoryModule):
             outputs, states, self.state_seqs = self._multi_step(
                 inputs, states, static_inputs, self.store_state_seqs
             )
-        self.states = states
+        # Dynamo can defer property setters until after explicit memories are restored.
+        self._set_states(states)
         return outputs[0] if len(outputs) == 1 else outputs
 
     def _release_triton_runtime(self) -> None:

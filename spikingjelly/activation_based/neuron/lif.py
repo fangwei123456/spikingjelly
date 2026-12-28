@@ -31,6 +31,19 @@ class SimpleLIFNode(SimpleBaseNode):
 
         基于 :class:`SimpleBaseNode` 充电-放电-重置接口的纯 PyTorch LIF 实现。
 
+        当 ``v_reset`` 为 ``None`` 时（软重置），
+        充电方程中的 :math:`V_{reset}` 取 ``0``。
+
+        若 ``decay_input == True``：
+
+        .. math::
+            H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
+
+        若 ``decay_input == False``：
+
+        .. math::
+            H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
+
         :param tau: 膜电位时间常数（详见 :class:`LIFNode`）
         :type tau: float
         :param decay_input: 输入是否参与衰减（详见 :class:`LIFNode`）
@@ -56,6 +69,19 @@ class SimpleLIFNode(SimpleBaseNode):
         A pure-PyTorch LIF implementation built on the charge-fire-reset interface
         of :class:`SimpleBaseNode`.
 
+        With soft reset (``v_reset=None``), the charge equation uses
+        :math:`V_{reset}=0`.
+
+        If ``decay_input == True``:
+
+        .. math::
+            H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
+
+        If ``decay_input == False``:
+
+        .. math::
+            H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
+
         :param tau: Membrane time constant (see :class:`LIFNode`)
         :type tau: float
         :param decay_input: Whether input participates in decay (see :class:`LIFNode`)
@@ -79,59 +105,11 @@ class SimpleLIFNode(SimpleBaseNode):
         self.tau = tau
         self.decay_input = decay_input
 
-    def neuronal_charge(self, x: torch.Tensor) -> None:
-        r"""
-        **API Language** - :ref:`中文 <SimpleLIFNode.neuronal_charge-cn>` | :ref:`English <SimpleLIFNode.neuronal_charge-en>`
-
-        ----
-
-        .. _SimpleLIFNode.neuronal_charge-cn:
-
-        * **中文**
-
-        根据单步输入更新膜电位 ``self.v``。当 ``v_reset`` 为 ``None`` 时（软重置），
-        充电方程中的 :math:`V_{reset}` 取 ``0``。
-
-        若 ``decay_input == True``：
-
-        .. math::
-            H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
-
-        若 ``decay_input == False``：
-
-        .. math::
-            H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
-
-        :param x: 单步输入张量
-        :type x: torch.Tensor
-
-        ----
-
-        .. _SimpleLIFNode.neuronal_charge-en:
-
-        * **English**
-
-        Update membrane potential ``self.v`` from a single-step input. When
-        ``v_reset`` is ``None`` (soft reset), :math:`V_{reset}` is taken as ``0``.
-
-        If ``decay_input == True``:
-
-        .. math::
-            H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
-
-        If ``decay_input == False``:
-
-        .. math::
-            H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
-
-        :param x: Single-step input tensor
-        :type x: torch.Tensor
-        """
-        v_reset = 0.0 if self.v_reset is None else self.v_reset
+    def _charge(self, x, v):
+        reset = 0.0 if self.v_reset is None else self.v_reset
         if self.decay_input:
-            self.v = self.v + (v_reset - self.v + x) / self.tau
-        else:
-            self.v = self.v + (v_reset - self.v) / self.tau + x
+            return v + (reset - v + x) / self.tau
+        return v + (reset - v) / self.tau + x
 
 
 class LIFNode(BaseNode):
@@ -146,7 +124,7 @@ class LIFNode(BaseNode):
         step_mode: str = "s",
         store_v_seq: bool = False,
     ) -> None:
-        """
+        r"""
         **API Language** - :ref:`中文 <LIFNode.__init__-cn>` | :ref:`English <LIFNode.__init__-en>`
 
         ----
@@ -160,12 +138,12 @@ class LIFNode(BaseNode):
         若 ``decay_input == True``:
 
             .. math::
-                H[t] = V[t-1] + \\frac{1}{\\tau}(X[t] - (V[t-1] - V_{reset}))
+                H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
 
         若 ``decay_input == False``:
 
             .. math::
-                H[t] = V[t-1] - \\frac{1}{\\tau}(V[t-1] - V_{reset}) + X[t]
+                H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
 
         :param tau: 膜电位时间常数
         :type tau: float
@@ -208,12 +186,12 @@ class LIFNode(BaseNode):
         If ``decay_input == True``:
 
             .. math::
-                H[t] = V[t-1] + \\frac{1}{\\tau}(X[t] - (V[t-1] - V_{reset}))
+                H[t] = V[t-1] + \frac{1}{\tau}(X[t] - (V[t-1] - V_{reset}))
 
         If ``decay_input == False``:
 
             .. math::
-                H[t] = V[t-1] - \\frac{1}{\\tau}(V[t-1] - V_{reset}) + X[t]
+                H[t] = V[t-1] - \frac{1}{\tau}(V[t-1] - V_{reset}) + X[t]
 
         :param tau: membrane time constant
         :type tau: float

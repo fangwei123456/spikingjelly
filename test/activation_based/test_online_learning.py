@@ -239,7 +239,7 @@ def test_online_leaf_uses_only_its_registered_states(make_leaf, training):
         for wrong in (initial[:-1], initial + (None,)):
             with pytest.raises(ValueError, match="states"):
                 step((x,), wrong)
-        with pytest.raises(ValueError, match="voltage"):
+        with pytest.raises(TypeError, match="state 'v'"):
             step((x,), (None, *initial[1:]))
 
     leaf.register_memory("aux", torch.tensor(1.0))
@@ -271,14 +271,53 @@ def test_online_leaves_reject_indirect_stateful_children():
         def forward(self, x):
             return self.hidden(x)
 
-    with pytest.raises(ValueError, match=r"surrogate_function\.hidden\.0"):
+    with pytest.raises(TypeError, match="surrogate_function"):
         neuron.SLTTLIFNode(surrogate_function=StatefulSurrogate())
-    with pytest.raises(ValueError, match=r"surrogate_function\.hidden\.0"):
+    with pytest.raises(TypeError, match="surrogate_function"):
         layer.OTTTLIF(nn.Linear(1, 1), surrogate_function=StatefulSurrogate())
     projection = nn.Linear(1, 1)
     projection.hidden = nn.Sequential(neuron.IFNode())
-    with pytest.raises(ValueError, match=r"projection\.hidden\.0"):
+    with pytest.raises(TypeError, match="projection"):
         layer.DPETLIF(projection)
+
+
+@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+def test_recurrent_online_pair_replays_feedback_and_traces(pair):
+    torch.manual_seed(830)
+    cell = pair(layer.Linear(3, 3), store_v_seq=True)
+    net = layer.ElementWiseRecurrentContainer(cell, torch.add, step_mode="m")
+    initial = tuple(base.extract_memories(net))
+    x = torch.randn(4, 2, 3, requires_grad=True)
+    (spikes,), updated = net.functional_forward((x,), initial)
+    assert tuple(base.extract_memories(net)) == initial and cell.v_seq is None
+    expected = net(x)
+    torch.testing.assert_close(spikes, expected)
+    torch.testing.assert_close(updated, tuple(base.extract_memories(net)))
+    inputs = (x, *net.parameters())
+    torch.testing.assert_close(
+        torch.autograd.grad(spikes.sum(), inputs),
+        torch.autograd.grad(expected.sum(), inputs),
+    )
+
+
+def test_online_network_replay_preserves_hooks_and_voltage_history():
+    cell = layer.DPETLIF(nn.Linear(1, 1, bias=False), store_v_seq=True)
+    nn.init.ones_(cell.projection.weight)
+    cell.register_forward_hook(lambda module, inputs, y: 2 * y)
+    net = nn.Sequential(cell)
+    x = torch.tensor([[1.125]], requires_grad=True)
+    (spikes,), states = base.to_functional_forward(net)(
+        (x,), tuple(base.extract_memories(net))
+    )
+    assert spikes.item() == 2 and cell.v_seq is None
+    assert cell.trace is None
+    out = memopt.checkpoint_module(net)(x)
+    torch.testing.assert_close(out, spikes)
+    torch.testing.assert_close(
+        torch.autograd.grad(out.sum(), x), torch.autograd.grad(spikes.sum(), x)
+    )
+    torch.testing.assert_close(tuple(cell.memories()), states)
+    assert cell.v_seq is None
 
 
 @pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
@@ -921,3 +960,21 @@ def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
         w_ra=w_ra,
     )
     assert len(masks) == 1
+
+
+def test_fptt_reuses_invariant_dropconnect_masks_on_first_replay():
+    torch.manual_seed(93)
+    model = layer.DropConnectLinear(4, 4, invariant=True, activation=None)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    w_ra = fptt_online_training_init_w_ra(optimizer)
+    x = torch.randn(2, 3, 4)
+    masks = []
+
+    def loss(y, target):
+        masks.append((model.weight_mask, model.bias_mask))
+        return nn.functional.mse_loss(y, target)
+
+    fptt_online_training(model, optimizer, x, torch.zeros_like(x), loss, 0.1, w_ra)
+    main, replay, next_step = masks
+    torch.testing.assert_close(replay, main)
+    torch.testing.assert_close(next_step, main)

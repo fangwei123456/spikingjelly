@@ -9,7 +9,7 @@
 This page is auto-generated from ``publications.json`` and lists publications
 that use SpikingJelly.
 
-Total publications: 583
+Total publications: 653
 
 .. rubric:: Publication list
 
@@ -121,11 +121,9 @@ Total publications: 583
 
    - Publisher: Neurocomputing
 
-#. `SNN2ANN: A Fast and Memory-Efficient Training Framework for Spiking Neural Networks <https://arxiv.org/abs/2206.09449>`__
-
-   - Code: `GitHub <https://github.com/TJXTT/SNN2ANN>`__
-
 #. `Spiking Neural Networks for Frame-based and Event-based Single Object Localization <https://arxiv.org/abs/2206.06506>`__
+
+   - Publisher: Neurocomputing
 
 #. `TCJA-SNN: Temporal-Channel Joint Attention for Spiking Neural Networks <https://arxiv.org/abs/2206.10177>`__
 
@@ -161,7 +159,11 @@ Total publications: 583
 
 #. `Label Distribution Learning via Implicit Distribution Representation <https://arxiv.org/abs/2209.13824>`__
 
+   - Publisher: Neurocomputing
+
 #. `Spiking SiamFC++: Deep Spiking Neural Network for Object Tracking <https://arxiv.org/abs/2209.12010>`__
+
+   - Publisher: Nonlinear Dynamics
 
 #. `Spikformer: When Spiking Neural Network Meets Transformer <https://openreview.net/forum?id=frE4fUwz_h>`__
 
@@ -169,6 +171,8 @@ Total publications: 583
    - Code: `GitHub <https://github.com/ZK-Zhou/spikformer>`__
 
 #. `STSC-SNN: Spatio-Temporal Synaptic Connection with Temporal Convolution and Attention for Spiking Neural Networks <https://arxiv.org/abs/2210.05241>`__
+
+   - Publisher: Frontiers in Neuroscience
 
 #. `Online Training Through Time for Spiking Neural Networks <https://arxiv.org/abs/2210.04195>`__
 
@@ -217,9 +221,9 @@ Total publications: 583
 
    - Publisher: ICONIP 2022
 
-#. `Spikeformer: A Novel Architecture for Training High-Performance Low-Latency Spiking Neural Network <https://arxiv.org/abs/2211.10686>`__
+#. `A Low Latency Adaptive Coding Spike Framework for Deep Reinforcement Learning <https://arxiv.org/abs/2211.11760>`__
 
-#. `A Low Latency Adaptive Coding Spiking Framework for Deep Reinforcement Learning <https://arxiv.org/abs/2211.11760>`__
+   - Publisher: IJCAI 2023
 
 #. `Skin Cancer Classification Using Deep Spiking Neural Network <https://link.springer.com/article/10.1007/s10278-023-00776-2>`__
 
@@ -231,7 +235,7 @@ Total publications: 583
 
 #. `Spiking Neuron Network Based on VTEAM Memristor and MOSFET-LIF Neuron <https://link.springer.com/chapter/10.1007/978-3-031-14903-0_5>`__
 
-   - Publisher: International Federation for Information Processing 2022
+   - Publisher: ICIS 2022
 
 #. `Spiking Emotions: Dynamic Vision Emotion Recognition Using Spiking Neural Networks <https://ceur-ws.org/Vol-3331/paper08.pdf>`__
 
@@ -295,6 +299,7 @@ Total publications: 583
 
 #. `SpikeGPT: Generative Pre-trained Language Model with Spiking Neural Networks <https://arxiv.org/abs/2302.13939>`__
 
+   - Publisher: Transactions on Machine Learning Research
    - Code: `GitHub <https://github.com/ridgerchu/SpikeGPT>`__
 
 #. `Trainable quantization for Speedy Spiking Neural Networks <https://www.frontiersin.org/articles/10.3389/fnins.2023.1154241/full>`__
@@ -310,8 +315,6 @@ Total publications: 583
    - Publisher: ICCV 2023
    - Code: `GitHub <https://github.com/qymeng94/SLTT>`__
 
-#. `Biologically inspired structure learning with reverse knowledge distillation for spiking neural networks <https://arxiv.org/abs/2304.09500>`__
-
 #. `Detecting COVID-19 on CT Images with Impulsive-Backpropagation Neural Networks <https://ieeexplore.ieee.org/abstract/document/10033991>`__
 
    - Publisher: Chinese Control and Decision Conference, CCDC 2022
@@ -324,13 +327,11 @@ Total publications: 583
 
 #. `A Hybrid ANN-SNN Architecture for Low-Power and Low-Latency Visual Perception <https://arxiv.org/abs/2303.14176>`__
 
+   - Publisher: CVPR Workshops 2024
+
 #. `Constrain Bias Addition to Train Low-Latency Spiking Neural Networks <https://www.mdpi.com/2076-3425/13/2/319>`__
 
    - Publisher: Brain Sciences
-
-#. `Event-based Human Pose Tracking by Spiking Spatiotemporal Transformer <https://arxiv.org/abs/2303.09681>`__
-
-   - Code: `GitHub <https://github.com/JimmyZou/HumanPoseTracking_SNN>`__
 
 #. `Constructing Deep Spiking Neural Networks from Artificial Neural Networks with Knowledge Distillation <https://arxiv.org/abs/2304.05627>`__
 
@@ -345,8 +346,9 @@ Total publications: 583
    - Publisher: NeurIPS 2023
    - Code: `GitHub <https://github.com/fangwei123456/Parallel-Spiking-Neuron>`__
 
-#. `Spikingformer: Spike-driven Residual Learning for Transformer-based Spiking Neural Network <https://arxiv.org/abs/2304.11954>`__
+#. `Spikingformer: A Key Foundation Model for Spiking Neural Networks <https://arxiv.org/abs/2304.11954>`__
 
+   - Publisher: AAAI 2026
    - Code: `GitHub <https://github.com/zhouchenlin2096/Spikingformer>`__
 
 #. `Enhancing the Performance of Transformer-based Spiking Neural Networks by Improved Downsampling with Precise Gradient Backpropagation <https://arxiv.org/abs/2305.05954>`__
@@ -357,15 +359,17 @@ Total publications: 583
 
    - Publisher: International Conference on Image, Signal Processing, and Pattern Recognition 2023
 
-#. `Deep recurrent spiking neural networks capture both static and dynamic representations of the visual cortex under movie stimuli <https://arxiv.org/abs/2306.01354>`__
-
 #. `Low Precision Quantization-aware Training in Spiking Neural Networks with Differentiable Quantization Function <https://arxiv.org/abs/2305.19295>`__
+
+   - Publisher: IJCNN 2023
 
 #. `A Brain-Inspired Spiking Network Framework Based on Multi-Time-Step Self-Attention for Lithium-ion Batteries Capacity Prediction <https://ieeexplore.ieee.org/abstract/document/10132013>`__
 
    - Publisher: IEEE Transactions on Consumer Electronics
 
 #. `Neurogenesis Dynamics-inspired Spiking Neural Network Training Acceleration <https://arxiv.org/abs/2304.12214>`__
+
+   - Publisher: DAC 2023
 
 #. `Exploring Joint Embedding Architectures and Data Augmentations for Self-Supervised Representation Learning in Event-Based Vision <https://openaccess.thecvf.com/content/CVPR2023W/EventVision/html/Barchid_Exploring_Joint_Embedding_Architectures_and_Data_Augmentations_for_Self-Supervised_Representation_CVPRW_2023_paper.html>`__
 
@@ -397,16 +401,20 @@ Total publications: 583
 
 #. `Spiking-Diffusion: Vector Quantized Discrete Diffusion Model with Spiking Neural Networks <https://arxiv.org/abs/2308.10187>`__
 
-#. `SpikeBERT: A Language Spikformer Trained with Two-Stage Knowledge Distillation from BERT <https://arxiv.org/abs/2308.15122>`__
+   - Publisher: ICCBD+AI 2024
+
+#. `SpikeBERT: A language spikformer learned from BERT with knowledge distillation <https://arxiv.org/abs/2308.15122>`__
+
+   - Publisher: Neural Networks
 
 #. `Resource Constrained Model Compression via Minimax Optimization for Spiking Neural Networks <https://arxiv.org/abs/2308.04672>`__
 
    - Publisher: ACM MM 2023
    - Code: `GitHub <https://github.com/chenjallen/Resource-Constrained-Compression-on-SNN>`__
 
-#. `Privacy-Preserving Discretized Spiking Neural Networks <https://arxiv.org/abs/2308.12529>`__
+#. `Privacy Preserving Discretized Spiking Neural Network with TFHE <https://arxiv.org/abs/2308.12529>`__
 
-#. `Attention-free Spikformer: Mixing Spike Sequences with Simple Linear Transforms <https://arxiv.org/abs/2308.02557>`__
+   - Publisher: ICNC 2023
 
 #. `Improving Spiking Neural Network Performance with Auxiliary Learning <https://www.mdpi.com/2504-4990/5/3/52>`__
 
@@ -471,12 +479,11 @@ Total publications: 583
 #. `AC2AS: Activation Consistency Coupled ANN-SNN framework for fast and memory-efficient SNN training <https://www.sciencedirect.com/science/article/pii/S0031320323005241>`__
 
    - Publisher: Pattern Recognition
+   - Code: `GitHub <https://github.com/TJXTT/SNN2ANN>`__
 
 #. `Back to Homogeneous Computing: A Tightly-Coupled Neuromorphic Processor With Neuromorphic ISA <https://ieeexplore.ieee.org/abstract/document/10226235/>`__
 
    - Publisher: IEEE Transactions on Parallel and Distributed Systems
-
-#. `Bioinspired Spiking Spatiotemporal Attention Framework for Lithium-Ion Batteries Capacity and RUL Prediction by Electrochemical Impedance Spectroscopy <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=4472252>`__
 
 #. `Spiking neural network with working memory can integrate and rectify spatiotemporal features <https://www.frontiersin.org/articles/10.3389/fnins.2023.1167134/full>`__
 
@@ -523,11 +530,9 @@ Total publications: 583
 
    - Publisher: ICML 2024
 
-#. `Towards Improved Imbalance Robustness in Continual Multi-Label Learning with Dual Output Spiking Architecture (DOSA) <https://arxiv.org/abs/2402.04596>`__
-
-#. `Facial Expression Recognition Based on Convolutional Spiking Neural Network and STDP Fine-Tune <https://www.preprints.org/manuscript/202401.2165/v1>`__
-
 #. `Spiking-PhysFormer: Camera-Based Remote Photoplethysmography with Parallel Spike-driven Transformer <https://arxiv.org/abs/2402.04798>`__
+
+   - Publisher: Neural Networks
 
 #. `Spiking CenterNet: A Distillation-boosted Spiking Neural Network for Object Detection <https://arxiv.org/abs/2402.01287>`__
 
@@ -576,7 +581,9 @@ Total publications: 583
 
    - Publisher: AAAI 2024
 
-#. `Event-based Shape from Polarization with Spiking Neural Networks <https://arxiv.org/abs/2312.16071>`__
+#. `When Event-Based Shape from Polarization Meets Spiking Neural Networks <https://arxiv.org/abs/2312.16071>`__
+
+   - Publisher: IEEE CAI 2025
 
 #. `Spiking Neural Networks for Active Time-Resolved SPAD Imaging <https://openaccess.thecvf.com/content/WACV2024/html/Lin_Spiking_Neural_Networks_for_Active_Time-Resolved_SPAD_Imaging_WACV_2024_paper.html>`__
 
@@ -596,6 +603,8 @@ Total publications: 583
 
 #. `RFI Detection with Spiking Neural Networks <https://arxiv.org/abs/2311.14303>`__
 
+   - Publisher: Publications of the Astronomical Society of Australia
+
 #. `A brain-inspired energy-efficient Wide Spiking Residual Attention Framework for intelligent fault diagnosis <https://www.sciencedirect.com/science/article/pii/S0951832023007871>`__
 
    - Publisher: Reliability Engineering & System Safety
@@ -610,6 +619,8 @@ Total publications: 583
 
 #. `Rethinking Residual Connection in Training Large-Scale Spiking Neural Networks <https://arxiv.org/abs/2311.05171>`__
 
+   - Publisher: Neurocomputing
+
 #. `OR Residual Connection Achieving Comparable Accuracy to ADD Residual Connection in Deep Residual Spiking Neural Networks <https://arxiv.org/abs/2311.06570>`__
 
 #. `SUSHI: Ultra-High-Speed and Ultra-Low-Power Neuromorphic Chip Using Superconducting Single-Flux-Quantum Circuits <https://dl.acm.org/doi/abs/10.1145/3613424.3623787>`__
@@ -622,7 +633,11 @@ Total publications: 583
 
 #. `Spiking Semantic Communication for Feature Transmission with HARQ <https://arxiv.org/abs/2310.08804>`__
 
+   - Publisher: IEEE Transactions on Vehicular Technology
+
 #. `SpikePoint: An Efficient Point-based Spiking Neural Network for Event Cameras Action Recognition <https://arxiv.org/abs/2310.07189>`__
+
+   - Publisher: ICLR 2024
 
 #. `Enhancing neuromorphic computing with advanced spiking neural network architectures <https://helvia.uco.es/handle/10396/26030>`__
 
@@ -642,6 +657,7 @@ Total publications: 583
 
 #. `Autonomous Driving using Spiking Neural Networks on Dynamic Vision Sensor Data: A Case Study of Traffic Light Change Detection <https://arxiv.org/abs/2311.09225>`__
 
+   - Publisher: ICARM 2025
    - Code: `GitHub <https://github.com/xueleichen/snn-dvs-carla>`__
 
 #. `Bioinspired spiking spatiotemporal attention framework for lithium-ion batteries state-of-health estimation <https://www.sciencedirect.com/science/article/pii/S1364032123005853>`__
@@ -652,7 +668,9 @@ Total publications: 583
 
    - Publisher: Université Côte d'Azur
 
-#. `Hardware-Algorithm Co-design Enabling Processing-in-Pixel-in-Memory (P2M) for Neuromorphic Vision Sensors <https://arxiv.org/abs/2310.16844>`__
+#. `Hardware-Algorithm Co-Design Enabling Processing-In-Pixel-In-Memory (P²M) for Neuromorphic Vision Sensors <https://arxiv.org/abs/2310.16844>`__
+
+   - Publisher: ICASSP 2024
 
 #. `Mitigating Overfitting for Deep Learning-based Aging-related Bug Prediction via Brain-inspired Regularization in Spiking Neural Networks <https://ieeexplore.ieee.org/abstract/document/10301319>`__
 
@@ -663,6 +681,8 @@ Total publications: 583
 #. `Efficient Privacy-Preserving Convolutional Spiking Neural Networks with FHE <https://arxiv.org/abs/2309.09025v1>`__
 
 #. `Learning Spiking Neural Network from Easy to Hard task <https://arxiv.org/abs/2309.04737>`__
+
+   - Publisher: DSInS 2023
 
 #. `Reconstruction of Adaptive Leaky Integrate-and-Fire Neuron to Enhance the Spiking Neural Networks Performance by Establishing Complex Dynamics <https://ieeexplore.ieee.org/abstract/document/10375825>`__
 
@@ -705,11 +725,9 @@ Total publications: 583
 
 #. `A Unified Evaluation Framework for Spiking Neural Network Hardware Accelerators Based on Emerging Non-Volatile Memory Devices <https://arxiv.org/abs/2402.19139>`__
 
-#. `SpikeNAS: A Fast Memory-Aware Neural Architecture Search Framework for Spiking Neural Network-based Autonomous Agents <https://arxiv.org/abs/2402.11322>`__
+#. `SDiT: Scalable and efficient spiking diffusion transformers for image generation <https://arxiv.org/abs/2402.11588>`__
 
-   - Publisher: IEEE Transactions on Artificial Intelligence (TAI) 2025
-
-#. `SDiT: Spiking Diffusion Model with Transformer <https://arxiv.org/abs/2402.11588>`__
+   - Publisher: Pattern Recognition Letters
 
 #. `RepSViT: An Efficient Vision Transformer Based on Spiking Neural Networks for Object Recognition in Satellite On-Orbit Remote Sensing Images <https://ieeexplore.ieee.org/abstract/document/10440355>`__
 
@@ -725,13 +743,15 @@ Total publications: 583
 
 #. `EAS-SNN: End-to-End Adaptive Sampling and Representation for Event-based Detection with Recurrent Spiking Neural Networks <https://arxiv.org/abs/2403.12574>`__
 
+   - Publisher: ECCV 2024
+
 #. `Using spiking neural networks to assist fine art and philology study: to classify styles of Chinese calligraphy with minimal computing power <https://openreview.net/forum?id=1715SJkbj7>`__
 
    - Publisher: ICLR 2024 Tiny Papers
 
 #. `Spiking Wavelet Transformer <https://arxiv.org/abs/2403.11138>`__
 
-#. `A Hybrid SNN-ANN Network for Event-based Object Detection with Spatial and Temporal Attention <https://arxiv.org/abs/2403.10173>`__
+   - Publisher: ECCV 2024
 
 #. `A novel stochastic resonance based deep residual network for fault diagnosis of rolling bearing system <https://www.sciencedirect.com/science/article/pii/S0019057824001289>`__
 
@@ -741,11 +761,13 @@ Total publications: 583
 
    - Publisher: ICASSP 2024
 
-#. `Fourier or Wavelet bases as counterpart self-attention in spikformer for efficient visual classification <https://arxiv.org/abs/2403.18228>`__
+#. `Fourier or Wavelet bases as counterpart self-attention in spikformer for efficient visual classification <https://doi.org/10.3389/fnins.2024.1516868>`__
 
    - Publisher: Frontiers in Neuroscience, 2025
 
 #. `Spikewhisper: Temporal Spike Backdoor Attacks on Federated Neuromorphic Learning over Low-power Devices <https://arxiv.org/abs/2403.18607>`__
+
+   - Publisher: ICONIP 2024
 
 #. `GET: Group Event Transformer for Event-Based Vision <https://openaccess.thecvf.com/content/ICCV2023/html/Peng_GET_Group_Event_Transformer_for_Event-Based_Vision_ICCV_2023_paper.html>`__
 
@@ -754,6 +776,7 @@ Total publications: 583
 
 #. `Fast gradient-free activation maximization for neurons in spiking neural networks <https://arxiv.org/abs/2401.10748>`__
 
+   - Publisher: Neurocomputing
    - Code: `GitHub <https://github.com/iabs-neuro/mango>`__
 
 #. `Direct training high-performance deep spiking neural networks: a review of theories and methods <https://www.frontiersin.org/journals/neuroscience/articles/10.3389/fnins.2024.1383844/full>`__
@@ -787,6 +810,8 @@ Total publications: 583
    - Publisher: ACM MM 2025
 
 #. `Temporal Reversal Regularization for Spiking Neural Networks: Hybrid Spatio-Temporal Invariance for Generalization <https://arxiv.org/abs/2408.09108>`__
+
+   - Publisher: IEEE Transactions on Circuits and Systems for Video Technology
 
 #. `Adaptive Spiking TD3+ BC for Offline-to-Online Spiking Reinforcement Learning <https://ieeexplore.ieee.org/abstract/document/10650965/>`__
 
@@ -825,6 +850,8 @@ Total publications: 583
 
 #. `TONUS: Neuromorphic human pose estimation for artistic sound co-creation <https://arxiv.org/abs/2507.15734>`__
 
+   - Publisher: IJCNN 2025
+
 #. `Reconfigurable neuromorphic functions in antiferroelectric transistors through coupled polarization switching and charge trapping dynamics <https://www.nature.com/articles/s41467-025-59603-7>`__
 
    - Publisher: Nature Communications
@@ -861,7 +888,9 @@ Total publications: 583
 
    - Publisher: Applied Intelligence 2025
 
-#. `Signal-SGN: A spiking graph convolutional network for skeletal action recognition via learning temporal-frequency dynamics <https://arxiv.org/abs/2408.01701>`__
+#. `Signal-SGN: A Spiking Graph Convolutional Network for Skeleton Action Recognition via Learning Temporal-Frequency Dynamics <https://arxiv.org/abs/2408.01701>`__
+
+   - Publisher: ACM MM 2025
 
 #. `Cost-Effective and High-Speed Implementation of Brain-Like Spiking Neural Network with Encoding Architectures on FPGA <https://ieeexplore.ieee.org/abstract/document/10838496/>`__
 
@@ -886,15 +915,15 @@ Total publications: 583
 
 #. `Spiking Neural Network for Intra-cortical Brain Signal Decoding <https://arxiv.org/abs/2504.09213>`__
 
-#. `Pedestrian intention prediction in adverse weather conditions with spiking neural networks and dynamic vision sensors <https://arxiv.org/abs/2406.00473>`__
-
-   - Code: `GitHub <https://github.com/szmazurek/snn_dvs>`__
+   - Publisher: Knowledge-Based Systems
 
 #. `Photoactive Monolayer MoS2 for Spiking Neural Networks Enabled Machine Vision Applications <https://advanced.onlinelibrary.wiley.com/doi/abs/10.1002/admt.202401677>`__
 
    - Publisher: Advanced Materials Technologies, 2025
 
 #. `Improvement of Spiking Neural Network with Bit Planes and Color Models <https://arxiv.org/abs/2410.08229>`__
+
+   - Publisher: IEEE Access
 
 #. `Dynamic activation with knowledge distillation for energy-efficient spiking nn ensembles <https://arxiv.org/abs/2502.14023>`__
 
@@ -904,7 +933,7 @@ Total publications: 583
 
 #. `On Reducing Activity with Distillation and Regularization for Energy Efficient Spiking Neural Networks <https://link.springer.com/chapter/10.1007/978-3-031-72359-9_30>`__
 
-   - Publisher: Cham: Springer Nature Switzerland, 2024
+   - Publisher: ICANN 2024
 
 #. `TAIL: Exploiting Temporal Asynchronous Execution for Efficient Spiking Neural Networks with Inter-Layer Parallelism <https://ieeexplore.ieee.org/abstract/document/10993093/>`__
 
@@ -965,7 +994,7 @@ Total publications: 583
 
 #. `SDformerFlow: Spiking neural network transformer for event-based optical flow <https://link.springer.com/chapter/10.1007/978-3-031-78354-8_30>`__
 
-   - Publisher: International Conference on Pattern Recognition. Cham: Springer Nature Switzerland, 2024
+   - Publisher: ICPR 2024
    - Code: `GitHub <https://github.com/yitian97/SDformerFlow>`__
 
 #. `Flexible and scalable deep dendritic spiking neural networks with multiple nonlinear branching <https://arxiv.org/abs/2412.06355>`__
@@ -977,12 +1006,15 @@ Total publications: 583
 
 #. `Spiking monocular event based 6D pose estimation for space application <https://arxiv.org/abs/2501.02916>`__
 
+   - Publisher: SPAICE 2024
+
 #. `WTxGRN: Wavelet Transform-based Extended Gated Recurrent Network for Palm Vein Recognition <https://ieeexplore.ieee.org/abstract/document/11095785/>`__
 
    - Publisher: IEEE Transactions on Information Forensics and Security, 2025.
 
-#. `Accuracy-Robustness Trade Off via Spiking Neural Network Gradient Sparsity Trail <https://arxiv.org/abs/2509.23762>`__
+#. `Quantifying How Training Gradient Sparsity Affect Spiking Neural Network Accuracy And Robustness <https://arxiv.org/abs/2509.23762>`__
 
+   - Publisher: Procedia Computer Science
    - Code: `GitHub <https://github.com/luutn2002/grad-obf-snn>`__
 
 #. `Spike-HAR++: an energy-efficient and lightweight parallel spiking transformer for event-based human action recognition <https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2024.1508297/full>`__
@@ -995,8 +1027,11 @@ Total publications: 583
 
 #. `Binary event-driven spiking transformer <https://arxiv.org/abs/2501.05904>`__
 
+   - Publisher: IJCAI 2025
+
 #. `Efficient Logit-based Knowledge Distillation of Deep Spiking Neural Networks for Full-Range Timestep Deployment <https://arxiv.org/abs/2501.15925>`__
 
+   - Publisher: ICML 2025
    - Code: `GitHub <https://github.com/Intelli-Chip-Lab/snn_temporal_decoupling_distillation>`__
 
 #. `Hybrid Neural Networks: Integrating Spikes for Energy Efficient Computation <https://ieeexplore.ieee.org/abstract/document/11173113/>`__
@@ -1018,6 +1053,8 @@ Total publications: 583
    - Publisher: 2025 International Conference on Electronics, Computing, Communication and Control Technology (ICECCC)
 
 #. `Spatiotemporal Attention Learning Framework for Event-Driven Object Recognition <https://arxiv.org/abs/2504.00370>`__
+
+   - Publisher: IEEE NSENS 2025
 
 #. `Event-Based Spiking Neural Networks for Object Detection: A Review of Datasets, Architectures, Learning Rules, and Implementation <https://ieeexplore.ieee.org/abstract/document/10716373>`__
 
@@ -1122,6 +1159,8 @@ Total publications: 583
 
 #. `Head-Tail-Aware KL Divergence in Knowledge Distillation for Spiking Neural Networks <https://arxiv.org/abs/2504.20445>`__
 
+   - Publisher: IJCNN 2025
+
 #. `EOS: An Energy-Oriented Attack Framework for Spiking Neural Networks <https://dl.acm.org/doi/abs/10.1145/3649329.3655981>`__
 
    - Publisher: DAC 2024
@@ -1136,13 +1175,13 @@ Total publications: 583
 
    - Publisher: Science China Materials
 
-#. `SNNSIR: A Simple Spiking Neural Network for Stereo Image Restoration <https://arxiv.org/abs/2508.12271>`__
+#. `SNNSIR: A fully Spiking Neural Network for Stereo Image Restoration <https://arxiv.org/abs/2508.12271>`__
+
+   - Publisher: Pattern Recognition
 
 #. `Effet d'un masquage d'impulsions sur la consommation énergétique d'un SNN: application au Spikformer <https://hal.science/hal-05263225/>`__
 
    - Publisher: XXXe Colloque Francophone de Traitement du Signal et des Images, GRETSI 2025
-
-#. `EventCrab: Harnessing Frame and Point Synergy for Event-based Action Recognition and Beyond <https://arxiv.org/abs/2411.18328>`__
 
 #. `A Comparative Study: Error Analysis and Model Efficiency in Event-Based Action Recognition <https://ieeexplore.ieee.org/abstract/document/10755929>`__
 
@@ -1175,6 +1214,8 @@ Total publications: 583
 
 #. `NEURAL: An Elastic Neuromorphic Architecture with Hybrid Data-Event Execution and On-the-fly Attention Dataflow <https://arxiv.org/abs/2509.15036>`__
 
+   - Publisher: ASP-DAC 2026
+
 #. `Synergy Between the Strong and the Weak: Spiking Neural Networks are Inherently Self-Distillers <https://arxiv.org/abs/2510.07924>`__
 
    - Publisher: NeurIPS 2025
@@ -1201,6 +1242,8 @@ Total publications: 583
    - Publisher: IEEE Transactions on Vehicular Technology
 
 #. `Efficiently Training Time-to-First-Spike Spiking Neural Networks from Scratch <https://arxiv.org/abs/2410.23619>`__
+
+   - Publisher: ICML 2026
 
 #. `Topology optimization of random memristors for input-aware dynamic SNN <https://www.science.org/doi/full/10.1126/sciadv.ads5340>`__
 
@@ -1230,13 +1273,17 @@ Total publications: 583
    - Publisher: NeurIPS 2024
    - Code: `GitHub <https://github.com/microsoft/SeqSNN>`__
 
-#. `Temporal Information Reconstruction and Non-Aligned Residual in Spiking Neural Networks for Speech Classification <https://arxiv.org/abs/2501.00348>`__
+#. `Temporal Information Reconstruction and Temporal Alignment in Spiking Neural Networks for Speech Classification <https://arxiv.org/abs/2501.00348>`__
+
+   - Publisher: IEEE Transactions on Cognitive and Developmental Systems
 
 #. `基于脉冲神经网络微调方法的遥感图像目标检测 (Research on Spiking Neural Network fine-tuning method for object detection in remote sensing images) <https://www.ygxb.ac.cn/rc-pub/front/front-article/download/64961748/lowqualitypdf/%E5%9F%BA%E4%BA%8E%E8%84%89%E5%86%B2%E7%A5%9E%E7%BB%8F%E7%BD%91%E7%BB%9C%E5%BE%AE%E8%B0%83%E6%96%B9%E6%B3%95%E7%9A%84%E9%81%A5%E6%84%9F%E5%9B%BE%E5%83%8F%E7%9B%AE%E6%A0%87%E6%A3%80%E6%B5%8B.pdf>`__
 
    - Publisher: 遥感学报 (National Remote Sensing Bulletin)
 
 #. `MK-SGN: A Spiking Graph Convolutional Network with Multimodal Fusion and Knowledge Distillation for Skeleton-based Action Recognition <https://arxiv.org/abs/2404.10210>`__
+
+   - Publisher: Neurocomputing
 
 #. `Wavelet and time domain attention-guided stochastic resonance network for fault diagnosis of rotating machinery in strong noise environment <https://iopscience.iop.org/article/10.1088/1361-6501/adecb6/meta>`__
 
@@ -1289,6 +1336,8 @@ Total publications: 583
 
 #. `Biologically Plausible Learning via Bidirectional Spike-Based Distillation <https://arxiv.org/abs/2509.20284>`__
 
+   - Publisher: ICLR 2026
+
 #. `Spiking Variational Graph Representation Inference for Video Summarization <https://ieeexplore.ieee.org/abstract/document/11146420>`__
 
    - Publisher: IEEE Transactions on Image Processing
@@ -1329,6 +1378,8 @@ Total publications: 583
 
 #. `DVS-PedX: Synthetic-and-Real Event-Based Pedestrian Dataset <https://arxiv.org/pdf/2509.04117?>`__
 
+   - Publisher: Scientific Data
+
 #. `Slax: a composable JAX library for rapid and flexible prototyping of spiking neural networks <https://iopscience.iop.org/article/10.1088/2634-4386/ada9a8/pdf>`__
 
    - Publisher: Neuromorphic Computing and Engineering
@@ -1345,12 +1396,8 @@ Total publications: 583
 
 #. `STEP: A Unified Spiking Transformer Evaluation Platform for Fair and Reproducible Benchmarking <https://arxiv.org/pdf/2505.11151>`__
 
+   - Publisher: NeurIPS 2025
    - Code: `GitHub <https://github.com/Fancyssc/STEP>`__
-
-#. `SU-YOLO: Spiking Neural Network for Efficient Underwater Object Detection <https://arxiv.org/pdf/2503.24389>`__
-
-   - Publisher: Neurocomputing 2025
-   - Code: `GitHub <https://github.com/lwxfight/snn-underwater>`__
 
 #. `Rsnn: Recurrent spiking neural networks for dynamic spatial-temporal information processing <https://openreview.net/pdf?id=FFIh7vYgyx>`__
 
@@ -1365,6 +1412,8 @@ Total publications: 583
    - Publisher: 2024 International Joint Conference on Neural Networks (IJCNN)
 
 #. `NeuCODEX: Edge-Cloud Co-Inference with Spike-Driven Compression and Dynamic Early-Exit <https://arxiv.org/pdf/2509.19156>`__
+
+   - Publisher: ICMLA 2025
 
 #. `A Self-attention Spiking Neural Network for Human-to-Human Interaction Recognition Based on Wi-Fi Signals <https://ieeexplore.ieee.org/stamp/stamp.jsp?tp=&arnumber=10924957>`__
 
@@ -1397,6 +1446,8 @@ Total publications: 583
 
 #. `Membership privacy evaluation in deep spiking neural networks <https://arxiv.org/abs/2409.19413>`__
 
+   - Publisher: ESORICS 2025
+
 #. `DAFF-SNN: Dual attention-driven and feature fusion-based spiking neural network for epilepsy detection based on electroencephalogram <https://ieeexplore.ieee.org/abstract/document/11080273/>`__
 
    - Publisher: IEEE Journal of Biomedical and Health Informatics (2025)
@@ -1412,8 +1463,6 @@ Total publications: 583
 #. `ST-BPTT: A Memory-efficient BPTT SNN Training Approach through Gradient-Contribution-Driven Time-Step Selection <https://ieeexplore.ieee.org/abstract/document/10798378/>`__
 
    - Publisher: BioCAS 2024
-
-#. `Spiking St-Former: An Improved Spiking Transformer with Spatio-Temporal Self Attention <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=5107273>`__
 
 #. `Spiking Meets Ann: A Hybrid Architecture For Energy-Efficient, Multimodal Language Modeling <https://papers.ssrn.com/sol3/papers.cfm?abstract_id=5080177>`__
 
@@ -1460,6 +1509,8 @@ Total publications: 583
    - Publisher: IEEE Geoscience and Remote Sensing Letters (2025)
 
 #. `QSViT: A Methodology for Quantizing Spiking Vision Transformers <https://arxiv.org/abs/2504.00948>`__
+
+   - Publisher: IJCNN 2025
 
 #. `Eye tracking based on event camera and spiking neural network <https://www.mdpi.com/2079-9292/13/14/2879>`__
 
@@ -1513,7 +1564,9 @@ Total publications: 583
 
    - Publisher: IEEE Access
 
-#. `SM-Former: Spiking Symmetric Mixing Branchformer for Brain Auditory Attention Detection <https://arxiv.org/abs/2508.05164>`__
+#. `S$^2$M-Former: Spiking Symmetric Mixing Branchformer for Brain Auditory Attention Detection <https://arxiv.org/abs/2508.05164>`__
+
+   - Publisher: NeurIPS 2025
 
 #. `Spiking graph neural network on riemannian manifolds <https://proceedings.neurips.cc/paper_files/paper/2024/hash/3ba7560b4c3e66d760fbdd472cf4a5a9-Abstract-Conference.html>`__
 
@@ -1522,6 +1575,7 @@ Total publications: 583
 
 #. `THE-SEAN: A Heart Rate Variation-Inspired Temporally High-Order Event-Based Visual Odometry with Self-Supervised Spiking Event Accumulation Networks <https://arxiv.org/abs/2503.05112>`__
 
+   - Publisher: IROS 2025
    - Code: `GitHub <https://github.com/Franky-X/THE-SEAN>`__
 
 #. `Adaptive Time-step Training for Enhancing Spike-Based Neural Radiance Fields <https://arxiv.org/abs/2507.23033>`__
@@ -1530,15 +1584,20 @@ Total publications: 583
 
 #. `Spiking Neural Networks for Temporal Processing: Status Quo and Future Prospects <https://arxiv.org/abs/2502.09449>`__
 
+   - Publisher: IEEE Transactions on Neural Networks and Learning Systems
    - Code: `GitHub <https://github.com/liyc5929/neuroseqbench>`__
 
 #. `Deep event-based object detection in autonomous driving: a survey <https://arxiv.org/abs/2405.03995>`__
+
+   - Publisher: BigDIA 2024
 
 #. `EPOC: A 28-nm 5.3 pJ/SOP Event-driven Parallel Neuromorphic Hardware with Neuromodulation-based Online Learning <https://ieeexplore.ieee.org/abstract/document/10704604/>`__
 
    - Publisher: IEEE Transactions on Biomedical Circuits and Systems (2024)
 
 #. `Unsupervised Backdoor Detection and Mitigation for Spiking Neural Networks <https://arxiv.org/abs/2510.06629>`__
+
+   - Publisher: RAID 2025
 
 #. `Spiking Depth: Depth Estimation from Sparse Events with Spiking Neural Networks <https://www.sciencedirect.com/science/article/pii/S0957417425035924>`__
 
@@ -1554,9 +1613,12 @@ Total publications: 583
 
 #. `Enhanced Self-Distillation Framework for Efficient Spiking Neural Network Training <https://arxiv.org/abs/2510.06254>`__
 
+   - Publisher: NeurIPS 2025
    - Code: `GitHub <https://github.com/Intelli-Chip-Lab/enhanced-self-distillation-framework-for-snn>`__
 
-#. `Neuromorphic Optical Tracking and Imaging of Randomly Moving Targets through Strongly Scattering Media <https://arxiv.org/abs/2501.03874>`__
+#. `Neuromorphic Optical Tracking and Imaging of Randomly Moving Targets Through Dynamic Dense Scattering Media <https://doi.org/10.1002/advs.77082>`__
+
+   - Publisher: Advanced Science
 
 #. `Visual feature extraction through brain inspired algorithms: towards efficiency, accuracy and continual learning <https://stax.strath.ac.uk/concern/theses/hh63sw52p>`__
 
@@ -1575,7 +1637,9 @@ Total publications: 583
 
    - Publisher: 2024 International Conference on Neuromorphic Systems (ICONS)
 
-#. `Fractional Spike Differential Equations Neural Network with Efficient Adjoint Parameters Training <https://arxiv.org/pdf/2507.16937>`__
+#. `Fractional-Order Spiking Neural Network <https://arxiv.org/pdf/2507.16937>`__
+
+   - Publisher: ICLR 2026
 
 #. `Design and Application of Spiking Neural Networks Based on LIF Neurons <https://ieeexplore.ieee.org/abstract/document/10835501/>`__
 
@@ -1587,6 +1651,8 @@ Total publications: 583
 
 #. `SPAIC: a spike-based artificial intelligence computing framework <https://arxiv.org/pdf/2207.12750>`__
 
+   - Publisher: IEEE Computational Intelligence Magazine
+
 #. `TinySpiking: a lightweight and efficient python framework for unsupervised learning spiking neural networks <https://iopscience.iop.org/article/10.1088/2631-8695/ada725/meta>`__
 
    - Publisher: Engineering Research Express 2025
@@ -1596,6 +1662,8 @@ Total publications: 583
    - Publisher: AAAI 2025
 
 #. `Efficient Event-based Delay Learning in Spiking Neural Networks <https://arxiv.org/pdf/2501.07331>`__
+
+   - Publisher: Nature Communications
 
 #. `Compressed Sensing Spiking Neural Network for Sparse Signal Classification <https://ieeexplore.ieee.org/abstract/document/10798352>`__
 
@@ -1652,7 +1720,9 @@ Total publications: 583
 
    - Publisher: JCRAI '24
 
-#. `A dynamic vision sensor object recognition model based on trainable event-driven convolution and spiking attention mechanism <https://arxiv.org/pdf/2409.12691?>`__
+#. `A Dynamic Vision Sensor Object Recognition Model with Fusion of Multi-spiking Attention Mechanisms <https://doi.org/10.1007/s12559-026-10587-6>`__
+
+   - Publisher: Cognitive Computation
 
 #. `Advancing Neuromorphic Architecture Towards Emerging Spiking Neural Network on FPGA <https://ieeexplore.ieee.org/abstract/document/10908632>`__
 
@@ -1684,6 +1754,8 @@ Total publications: 583
 
 #. `Spatio-Temporal Decoupled Learning for Spiking Neural Networks <https://arxiv.org/pdf/2506.01117>`__
 
+   - Publisher: IEEE Transactions on Neural Networks and Learning Systems
+
 #. `Spikelm: Towards general spike-driven language modeling via elastic bi-spiking mechanisms <https://arxiv.org/pdf/2406.03287?>`__
 
    - Publisher: ICML 2024
@@ -1696,7 +1768,9 @@ Total publications: 583
 
    - Publisher: CVPR 2025
 
-#. `STF: Shallow-Level Temporal Feedback to Enhance Spiking Transformers <https://arxiv.org/pdf/2508.00387?>`__
+#. `Enhancing spiking transformers with temporal feedback coding and global-local dynamic neurons <https://doi.org/10.1016/j.neunet.2026.109338>`__
+
+   - Publisher: Neural Networks
 
 #. `SGSAFormer: Spike Gated Self-Attention Transformer and Temporal Attention <https://www.mdpi.com/2079-9292/14/1/43>`__
 
@@ -1711,6 +1785,8 @@ Total publications: 583
    - Publisher: IEEE Transactions on Circuits and Systems I: Regular Papers 2025
 
 #. `Efficient Training of Spiking Neural Networks by Spike-aware Data Pruning <https://arxiv.org/pdf/2510.04098>`__
+
+   - Publisher: IEEE Transactions on Neural Networks and Learning Systems
 
 #. `Time-e2v: Overcoming limitations of e2vid <https://www.eurecom.fr/publication/7789/download/sec-publi-7789.pdf>`__
 
@@ -1742,7 +1818,12 @@ Total publications: 583
 
 #. `Spiking Neural Networks for Real-Time Pedestrian Street-Crossing Detection Using Dynamic Vision Sensors in Simulated Adverse Weather Conditions <https://www.mdpi.com/2079-9292/13/21/4280>`__
 
+   - Publisher: Electronics
+   - Code: `GitHub <https://github.com/szmazurek/snn_dvs>`__
+
 #. `SpikeSMOKE: Spiking Neural Networks for Monocular 3D Object Detection with Cross-Scale Gated Coding <https://arxiv.org/pdf/2506.07737>`__
+
+   - Publisher: IEEE Transactions on Emerging Topics in Computational Intelligence
 
 #. `Brain-inspired computing: A systematic survey and future trends <https://ieeexplore.ieee.org/abstract/document/10636118/>`__
 
@@ -1753,6 +1834,8 @@ Total publications: 583
    - Publisher: IEEE Access 2025
 
 #. `Improving the sparse structure learning of spiking neural networks from the view of compression efficiency <https://arxiv.org/abs/2502.13572>`__
+
+   - Publisher: ICLR 2025
 
 #. `Computation-Efficient Hardware Accelerator for Unstructured-Pruned Spiking Convolutional Neural Networks <https://ieeexplore.ieee.org/abstract/document/11173146/>`__
 
@@ -1804,7 +1887,9 @@ Total publications: 583
 
    - Publisher: WACV Workshops, 2025
 
-#. `An Asynchronous Multi-core Accelerator for SNN inference <https://arxiv.org/abs/2407.20947>`__
+#. `DepAsync: An Asynchronous SNN Accelerator Based on Core-Dependency <https://arxiv.org/abs/2407.20947>`__
+
+   - Publisher: IEEE Transactions on Computers
 
 #. `Timestep-parallel 4D Neuromorphic Computing Array Enabling High Computing Power Density and High Energy Efficiency <https://ieeexplore.ieee.org/abstract/document/11143567/>`__
 
@@ -1929,7 +2014,7 @@ Total publications: 583
 
 #. `PSViT: Structurally Pruning Spiking Vision Transformers <https://arxiv.org/abs/2606.03257>`__
 
-#. `SU-YOLO: SNN for efficient underwater object detection <https://www.sciencedirect.com/science/article/pii/S0925231225009828>`__
+#. `SU-YOLO: Spiking neural network for efficient underwater object detection <https://www.sciencedirect.com/science/article/pii/S0925231225009828>`__
 
    - Publisher: Neurocomputing
    - Code: `GitHub <https://github.com/lwxfight/snn-underwater>`__
@@ -1952,6 +2037,7 @@ Total publications: 583
 
 #. `Closing the Theory-Practice Gap in Spiking Transformers via Effective Dimension <https://arxiv.org/abs/2604.15769>`__
 
+   - Publisher: IJCNN 2026
    - Code: `GitHub <https://github.com/airesearchrepo2025/spiking-attention-expressivity>`__
 
 #. `All-Spiking ECG Analysis for Arrhythmia Classification on Low-Power FPGA <https://ieeexplore.ieee.org/abstract/document/11399628/>`__
@@ -1975,6 +2061,8 @@ Total publications: 583
    - Publisher: ACM MM 2025
 
 #. `Event-Driven Neuromorphic Vision Enables Energy-Efficient Visual Place Recognition <https://arxiv.org/abs/2604.03277>`__
+
+   - Publisher: Neuromorphic Computing and Engineering
 
 #. `Brain-Inspired Multimodal Spike Neural Network for Image-Text Retrieval <https://openaccess.thecvf.com/content/CVPR2026F/html/Zong_Brain-Inspired_Multimodal_Spike_Neural_Network_for_Image-Text_Retrieval_CVPRF_2026_paper.html>`__
 
@@ -2143,14 +2231,17 @@ Total publications: 583
 
 #. `ShiftLIF: Efficient Multi-Level Spiking Neurons with Power-of-Two Quantization <https://arxiv.org/abs/2605.01866>`__
 
+   - Publisher: ACM MM 2026
+
 #. `BrainFuse: a unified infrastructure integrating realistic biological modeling and core AI methodology <https://arxiv.org/abs/2601.21407>`__
 
 #. `Spiking CNN with ECA Mechanism for EEG-Based Motor Imagery <https://link.springer.com/chapter/10.1007/978-981-96-9894-3_25>`__
 
    - Publisher: Advanced Intelligent Computing Technology and Applications (ICIC 2025)
 
-#. `SpikeCLR: Contrastive Self-Supervised Learning for Few-Shot Event-Based Vision using Spiking Neural Networks <https://arxiv.org/abs/2603.16338>`__
+#. `EventCLR: contrastive self-supervised learning for few-shot event-based vision using spiking neural networks <https://arxiv.org/abs/2603.16338>`__
 
+   - Publisher: Neuromorphic Computing and Engineering
    - Code: `GitHub <https://github.com/maxime-vaillant/SpikeCLR>`__
 
 #. `COVID-19 Detection from CT Scans Using Hybrid CNN-SNN Deep Learning <https://ieeexplore.ieee.org/abstract/document/11484852/>`__
@@ -2199,3 +2290,293 @@ Total publications: 583
 #. `ESTU: Enabling Spiking Transformers on Ultra-Low-Power FPGAs <https://ieeexplore.ieee.org/abstract/document/11218914/>`__
 
    - Publisher: IEEE Transactions on Circuits and Systems II: Express Briefs
+
+#. `A Comparative Analysis of Convolutional Neural Networks and Spiking Neural Networks for MNIST Handwritten Digit Classification <https://doi.org/10.1109/cvidl70130.2026.11637662>`__
+
+   - Publisher: CVIDL 2026
+
+#. `Dygenn dynamic Gaussian weighted evolving Spiking Neural Network model for enhanced neurological disease detection <https://doi.org/10.1007/s10791-026-10423-3>`__
+
+   - Publisher: Discover Computing
+
+#. `A High-Efficiency, Low-Latency SNN for Gesture Recognition <https://doi.org/10.1007/978-981-92-3082-2_31>`__
+
+   - Publisher: ICBSR 2025
+
+#. `SPiKe-Med: a hybrid spiking-CNN-transformer framework for energy-efficient brain tumor MRI segmentation <https://doi.org/10.3389/frai.2026.1852940>`__
+
+   - Publisher: Frontiers in Artificial Intelligence
+
+#. `ReSNNance: an HDL generation framework for spiking neural networks <https://doi.org/10.3389/fnins.2026.1958451>`__
+
+   - Publisher: Frontiers in Neuroscience
+
+#. `Evaluating Spiking MoveNet Deployability for Near-Future Onboard Spiking Satellite Pose Estimation <https://arxiv.org/abs/2610.33061>`__
+
+#. `Real-time frame- and event-based object detection with spiking neural networks on edge neuromorphic hardware: Design, deployment and benchmark <https://doi.org/10.1016/j.neucom.2026.133820>`__
+
+   - Publisher: Neurocomputing
+
+#. `SpikeTimer: Exploring Active Copyright Protection in Spiking Neural Networks via Temporal Backdoor Regularization <https://doi.org/10.1109/tifs.2026.3725556>`__
+
+   - Publisher: IEEE Transactions on Information Forensics and Security
+
+#. `3DSMT: A Hybrid Spiking Mamba-Transformer for Point Cloud Analysis <https://proceedings.iclr.cc/paper_files/paper/2026/hash/27c8b849acba6793f0b73f7ee7ea7397-Abstract-Conference.html>`__
+
+   - Publisher: ICLR 2026
+
+#. `VD-TTFS: Efficient TTFS Computing Architecture on Vector Devices <https://doi.org/10.1007/978-981-92-8128-2_13>`__
+
+   - Publisher: ICONIP 2026
+
+#. `High-Fidelity ANN-to-SNN Conversion via Closed-Loop CKA Distillation <https://proceedings.mlr.press/v306/li26db.html>`__
+
+   - Publisher: ICML 2026
+
+#. `Neuronal Self-Adaptation Enhances Capacity and Robustness of Representation in Spiking Neural Networks <https://arxiv.org/abs/2603.20687>`__
+
+   - Publisher: NeurIPS 2026
+
+#. `Hard Resets Compose: Exact Time-Parallel Spiking Neurons via Piecewise-Affine Map Scans <https://arxiv.org/abs/2612.11799>`__
+
+#. `Spik4lite: Refactoring Neuromorphic Sparsity for Efficient Spiking Neural Networks on Commodity Edge Devices <https://proceedings.mlr.press/v306/she26b.html>`__
+
+   - Publisher: ICML 2026
+
+#. `Low-Rank Recurrent Spiking Encoder for Implantable Speech Brain-Computer Interfaces <https://arxiv.org/abs/2612.21597>`__
+
+   - Publisher: International Conference on Brain-Computer Interface
+
+#. `SpikeDecoder: Realizing the GPT Architecture with Spiking Neural Networks <https://arxiv.org/abs/2606.12287>`__
+
+#. `EventTracer: Fast Path Tracing-Based Event Stream Rendering <https://doi.org/10.1109/tvcg.2026.3701141>`__
+
+   - Publisher: IEEE Transactions on Visualization and Computer Graphics
+
+#. `Enhancing Spiking Neural Networks with Evidential Deep Learning for Object Classification on Event Based Dataset <https://strathprints.strath.ac.uk/94502/>`__
+
+   - Publisher: ICVGIP 2025
+
+#. `Spiking Neural Networks for Continuous Control: Neuromorphic Reinforcement Learning in Conventional Computing <https://arxiv.org/abs/2608.22729>`__
+
+   - Publisher: ICLR 2026 Workshop on World Models
+
+#. `IFICON: Spike-driven in-context operator learning with graded spike-count neurons <https://arxiv.org/abs/2612.39403>`__
+
+#. `Advancing Spatiotemporal Representations in Spiking Neural Networks via Parametric Invertible Transformation <https://proceedings.iclr.cc/paper_files/paper/2026/hash/0ac46bb0a72a7afe311d9b48b5088df8-Abstract-Conference.html>`__
+
+   - Publisher: ICLR 2026
+
+#. `Spiking Neural Networks for Energy-Efficient Object Detection in Forward-Looking Sonar Imagery <https://arxiv.org/abs/2608.22072>`__
+
+#. `REACT: A Fully Spiking State-Space Model for Real-Time Event-Driven Temporal Perception <https://arxiv.org/abs/2609.19204>`__
+
+#. `The Computational Value of Sensory-Aligned Receptive Fields Depends on Neuronal Expressivity <https://arxiv.org/abs/2609.26940>`__
+
+#. `SpikeDS: Dual Sparsity Spikformer for Perineural Invasion Prediction in 3D MRI <https://doi.org/10.1109/aicas69579.2026.11761847>`__
+
+   - Publisher: AICAS 2026
+
+#. `Parameter-Efficient Fine-Tuning for Spiking Point Cloud Models <https://arxiv.org/abs/2607.29048>`__
+
+#. `SpikeEEGNet: Spike-Driven Masked Autoencoder for Efficient EEG Modeling <https://arxiv.org/abs/2611.39745>`__
+
+   - Publisher: IEEE BIBM 2026
+
+#. `Spiking Neural Networks for fMRI-Based Visual Semantic Decoding <https://arxiv.org/abs/2607.19170>`__
+
+#. `Solution‐Processed Thin‐Film Transistors With Tunable Temporal Dynamics for Neuromorphic Computing <https://doi.org/10.1002/adfm.76270>`__
+
+   - Publisher: Advanced Functional Materials
+
+#. `Resource-Aware Co-Design of Spiking Neural Networks for Intelligent Structural Health Monitoring on Edge FPGAs <https://doi.org/10.32604/cmc.2026.086710>`__
+
+   - Publisher: Computers, Materials & Continua
+
+#. `SpikingLM: Towards Fully Spiking Language Model <https://proceedings.mlr.press/v306/liang26ae.html>`__
+
+   - Publisher: ICML 2026
+
+#. `Intrinsically Stable Spiking Neural Networks: Overcoming the Performance Barrier in the Absence of Batch Normalization <https://doi.org/10.1007/978-3-032-37010-5_28>`__
+
+   - Publisher: ECCV 2026
+
+#. `The Dormant Spiking Neuron: A State-Driven Mechanism for Efficient Spiking Neural Networks <https://arxiv.org/abs/2610.21748>`__
+
+   - Publisher: NeurIPS 2026
+
+#. `Anion‐Engineered Organic Electrochemical Transistors With Multi‐Timescale Synaptic Dynamics for Task‐Adaptive Spiking Neural Networks <https://doi.org/10.1002/smll.74398>`__
+
+   - Publisher: Small
+
+#. `A compressed sensing neuromorphic processor for sparse signal classification <https://doi.org/10.3389/fnins.2026.1777090>`__
+
+   - Publisher: Frontiers in Neuroscience
+
+#. `PS-SNN: pattern separation learning for expandable spiking neural networks in class-incremental learning <https://doi.org/10.1038/s41598-026-42970-6>`__
+
+   - Publisher: Scientific Reports
+
+#. `AQ4SViT: An Automated Quantization Framework with Search Gating Policy for Compressing Spiking Vision Transformers <https://arxiv.org/abs/2606.15523>`__
+
+#. `MSGAT: Multi-Head Spiking Graph Attention with Similarity-Space Fusion for Image-Text Retrieval <https://arxiv.org/abs/2610.11526>`__
+
+#. `Edge-Enabled Pattern Recognition Architecture for Energy-Efficient Intelligent Computing in Next-Generation Wearable Health Devices <https://doi.org/10.59461/ijdiic.v5i2.283>`__
+
+   - Publisher: International Journal of Data Informatics and Intelligent Computing
+
+#. `PrimeSVT: An Automated Memory-aware Pruning Framework with Prioritized Compression Policy for Spiking Vision Transformers <https://arxiv.org/abs/2606.03428>`__
+
+#. `Spiking Neural-Invariant Kalman Fusion for Accurate Localization Using Low-Cost IMUs <https://arxiv.org/abs/2601.08248>`__
+
+#. `Neuromorphic Decoding and Dynamical Image Reconstruction from Populations of Spiking Retinal Ganglion Cells <https://arxiv.org/abs/2610.17154>`__
+
+#. `Breaking Diversity Collapse in Spiking Pseudo-Ensembles for Efficient OOD Detection in Remote Sensing <https://arxiv.org/abs/2608.01090>`__
+
+#. `Algorithm–hardware co-design of neuromorphic networks with dual memory pathways <https://doi.org/10.1038/s42256-026-01255-3>`__
+
+   - Publisher: Nature Machine Intelligence
+
+#. `Breaking Gradient Temporal Collinearity for Robust Spiking Neural Networks <https://proceedings.iclr.cc/paper_files/paper/2026/hash/1e282939ceea7962697a0b8eeecf0960-Abstract-Conference.html>`__
+
+   - Publisher: ICLR 2026
+
+#. `Narrowing the ANN–SNN Gap for Continuous 1D Temporal Signal Classification with Multi-Scale Temporal Encoding and Sparsity-Regularized Transform Encoding <https://proceedings.mlr.press/v306/sun26k.html>`__
+
+   - Publisher: ICML 2026
+
+#. `SMCF: Brain-Inspired Spiking Multi-Compartment Fusion for Multimodal Sentiment Analysis <https://arxiv.org/abs/2612.08880>`__
+
+#. `A brain-inspired information fusion method for enhancing robot GPS outages navigation <https://arxiv.org/abs/2601.08244>`__
+
+#. `BitFair: A 12nm Bit-Serial CNN Accelerator with Learnable Early Termination and Adaptive Bit Ordering for Ultra-Low-Power XR Vision <https://doi.org/10.1109/jetcas.2026.3722396>`__
+
+   - Publisher: IEEE Journal on Emerging and Selected Topics in Circuits and Systems
+
+#. `ExSpike: A General Full-Event Neuromorphic Architecture for Exploiting Irregular Sparsity with Event Compression <https://arxiv.org/abs/2606.20414>`__
+
+   - Publisher: FPL 2026
+
+#. `Learning Without Clocks: Tie Invariance and the State Cost of Event Order <https://arxiv.org/abs/2610.37823>`__
+
+#. `Expressive Power of Recurrent Spiking Neural Networks for Sequence Modeling <https://epub.ub.uni-muenchen.de/138596/1/99_Expressive_Power_of_Recurre.pdf>`__
+
+   - Publisher: ICLR 2026 Workshop on Time Series in the Age of Large Models (TSALM)
+
+#. `Parallel Time-Aligned Spiking Self-Attention for Consistent Integer-Valued Training and Spike-Driven Inference <https://arxiv.org/abs/2610.03291>`__
+
+#. `Weight-Quantized Spiking Neural Networks for Low-Power Neuromorphic Circuits with Resistive Synaptic Memory <https://doi.org/10.1587/nolta.2026nhp0003>`__
+
+   - Publisher: Nonlinear Theory and Its Applications, IEICE
+
+#. `Beyond Linear Processing: Dendritic Bilinear Integration in Spiking Neural Networks <https://proceedings.iclr.cc/paper_files/paper/2026/hash/7d1fe4f9eecba80469c7434d1c725ec2-Abstract-Conference.html>`__
+
+   - Publisher: ICLR 2026
+
+#. `Robustify Spiking Neural Networks via Dominant Singular Deflation under Heterogeneous Training Vulnerability <https://proceedings.iclr.cc/paper_files/paper/2026/hash/99786eed5e16920f908572fb00e151c3-Abstract-Conference.html>`__
+
+   - Publisher: ICLR 2026
+
+#. `Federated and Explainable Neuro Nail-SNN: A Privacy-Preserving, Fair, and Energy-Efficient Spiking Neural Framework for Nail Disease Diagnostics <https://ijerst.org/index.php/ijerst/article/view/3617>`__
+
+   - Publisher: International Journal of Engineering Research and Science & Technology
+
+#. `Artificial sparse neuron dendrites for visual information inference <https://doi.org/10.1126/sciadv.aec9948>`__
+
+   - Publisher: Science Advances
+
+#. `Event-driven signal reconstruction through neuromorphic compressive sensing <https://arxiv.org/abs/2609.28063>`__
+
+#. `Parameter efficient hybrid spiking-quantum convolutional neural network with surrogate gradient and quantum data-reupload <https://doi.org/10.7717/peerj-cs.3554>`__
+
+   - Publisher: PeerJ Computer Science
+
+#. `Black-Box Adversarial Example Attacks on Machine Learning based Election Systems <https://arxiv.org/abs/2611.02166>`__
+
+#. `T-Backdoor: Exploiting Temporal Redundancy in Neuromorphic Data for Spike-preserving Backdoor Attacks on SNNs <https://arxiv.org/abs/2609.30119>`__
+
+#. `Spiking Discrepancy Transformer for Point Cloud Analysis <https://proceedings.iclr.cc/paper_files/paper/2026/hash/b238324b309da12c7446d92c14db9f7e-Abstract-Conference.html>`__
+
+   - Publisher: ICLR 2026
+
+#. `Insect-inspired, efficient event-based classification of tactile features <https://doi.org/10.64898/2026.06.18.733073>`__
+
+#. `SAGE: Surrogate-gradient Adaptation via Attention-Guided Entropy for Spiking Transformers <https://arxiv.org/abs/2608.13702>`__
+
+#. `Parallel Training in Spiking Neural Networks <https://doi.org/10.1016/j.neunet.2026.110050>`__
+
+   - Publisher: Neural Networks
+
+#. `SpikeNet: Sparse Spike-Driven Mask Vector Transformer for Energy-Efficient and Stable Spiking Point Cloud Processing <https://proceedings.mlr.press/v306/zhou26n.html>`__
+
+   - Publisher: ICML 2026
+
+#. `Breaking Global Self-Attention Bottlenecks in Transformer-based Spiking Neural Networks with Local Structure-Aware Self-Attention <https://doi.org/10.1109/tcds.2026.3758280>`__
+
+   - Publisher: IEEE Transactions on Cognitive and Developmental Systems
+
+#. `Generalization Bounds of Spiking Neural Networks via Rademacher Complexity <https://arxiv.org/abs/2605.02927>`__
+
+#. `Dynamic Token Masking in Spiking Neural Network <https://doi.org/10.1007/s11263-026-02872-6>`__
+
+   - Publisher: International Journal of Computer Vision
+
+#. `SpikePool: Event-driven spiking transformer with pooling attention <https://doi.org/10.1016/j.neucom.2026.135763>`__
+
+   - Publisher: Neurocomputing
+
+#. `Many Eyes, One Mind: Temporal Multi-Perspective and Progressive Distillation for Spiking Neural Networks <https://proceedings.iclr.cc/paper_files/paper/2026/hash/f04957cc30544d62386f402e1da0b001-Abstract-Conference.html>`__
+
+   - Publisher: ICLR 2026
+
+#. `Why temporal spike order reversal drops spiking network accuracy and how to partially mitigate it <https://doi.org/10.1088/2634-4386/ae98af>`__
+
+   - Publisher: Neuromorphic Computing and Engineering
+
+#. `A Reconfigurable Memristive Spiking Neuron Enabling Advanced Neuromorphic Computing <https://doi.org/10.1002/advs.77375>`__
+
+   - Publisher: Advanced Science
+
+#. `DCPA-SNN, Direct-Coding-Physics-Aware Spiking Neural Network: A Framework for Wearable ECG Denoising Under Dynamic-Noise Conditions <https://doi.org/10.3390/s26154695>`__
+
+   - Publisher: Sensors
+
+#. `Event-Driven Spiking Neural Networks for Private Vehicle Parking Prediction <https://doi.org/10.3390/e28030253>`__
+
+   - Publisher: Entropy
+
+#. `Interlayer Dzyaloshinskii-Moriya Interaction in Synthetic Ferrimagnets for Spiking Neural Networks <https://doi.org/10.1002/advs.202519110>`__
+
+   - Publisher: Advanced Science
+
+#. `NeurALLNet: An attention-based spiking neural network for energy-efficient multi-class classification of acute lymphoblastic leukemia <https://doi.org/10.1177/20552076261466149>`__
+
+   - Publisher: Digital Health
+
+#. `SpikeMicroNet: neuromorphic visual sensing for energy-efficient optical microrobot pose and depth estimation under microscopy <https://www.nature.com/articles/s41598-026-63305-5>`__
+
+   - Publisher: Scientific Reports
+
+#. `SpikeTrack: High-performance and Energy-efficient Event-Based Object Tracking with Spiking Neural Network <https://doi.org/10.1109/cvpr54509.2026.00093>`__
+
+   - Publisher: CVPR 2026
+
+#. `Neuromorphic Cardiac Sensing: A Bio-Inspired Spiking Neural Network with Sensory-Adaptive Encoding for Energy-Efficient Arrhythmia Detection from ECG and PPG Signals <https://www.mdpi.com/2313-7673/11/8/543>`__
+
+   - Publisher: Biomimetics
+
+#. `SpikingDynamicMaskFormer: Enhancing Efficiency in Spiking Neural Networks with Dynamic Masking <https://www.mdpi.com/2079-9292/15/1/189>`__
+
+   - Publisher: Electronics
+
+#. `A Neuromorphic Approach to DDoS Detection: Hardware Accelerator for Integer-Quantized Spiking Neural Networks <https://ieeexplore.ieee.org/document/11523448>`__
+
+   - Publisher: IEEE Access
+
+#. `Ferroelectric-enabled reconfigurable polymer pyroelectric vision sensors for broadband event-driven perception <https://doi.org/10.1016/j.device.2026.101368>`__
+
+   - Publisher: Device
+
+#. `Information-plane dynamics during learning across artificial and biological neural systems <https://neurips.cc/virtual/2026/poster/153429>`__
+
+   - Publisher: NeurIPS 2026

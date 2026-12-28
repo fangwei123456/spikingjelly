@@ -8,25 +8,6 @@ from .lif import LIFNode
 __all__ = ["SLTTLIFNode"]
 
 
-def _check_online_leaf(module: base.MemoryModule) -> None:
-    for name, child in module.named_modules():
-        if name and isinstance(child, base.MemoryModule):
-            raise ValueError(
-                f"{module._get_name()} cannot contain MemoryModule {name!r}. "
-                "Place stateful operations outside the online layer."
-            )
-
-
-def _check_online_states(module: base.MemoryModule, states: tuple[object, ...]) -> None:
-    expected = len(module._memories)
-    if len(states) != expected:
-        raise ValueError(
-            f"{module._get_name()} expected {expected} states, got {len(states)}."
-        )
-    if not isinstance(states[0], (float, torch.Tensor)):
-        raise ValueError("The voltage must be a float or a tensor.")
-
-
 class SLTTLIFNode(LIFNode, base.SingleStepModule):
     def __init__(
         self,
@@ -87,7 +68,8 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
             ``True`` 时每个时间步结束后的电压会被追加到 ``self.v_seq`` ，直到调用
             ``reset()`` ；每一步都会复制整个序列，因此该选项主要用于监控和调试
         :type store_v_seq: bool
-        :raises ValueError: 替代函数包含 ``MemoryModule``，或步进模式不是单步。
+        :raises TypeError: 替代函数持有时间状态。
+        :raises ValueError: 步进模式不是单步。
 
         ----
 
@@ -141,8 +123,8 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
             appended to ``self.v_seq`` until ``reset()`` is called; every step copies
             the whole sequence, so this option is meant for monitoring and debugging
         :type store_v_seq: bool
-        :raises ValueError: The surrogate contains a ``MemoryModule`` or the step
-            mode is not single-step.
+        :raises TypeError: The surrogate owns temporal state.
+        :raises ValueError: The step mode is not single-step.
         """
         super().__init__(
             tau,
@@ -154,56 +136,6 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
             step_mode,
             store_v_seq,
         )
-        _check_online_leaf(self)
-
-    def materialize_states(
-        self,
-        inputs: tuple[torch.Tensor, ...],
-        states: tuple[object, ...],
-        step_mode: str,
-    ) -> tuple[object, ...]:
-        r"""
-        **API Language** - :ref:`中文 <sltt-state-cn>` | :ref:`English <sltt-state-en>`
-
-        ----
-
-        .. _sltt-state-cn:
-
-        * **中文**
-
-        校验登记数量并按电流初始化电压，不修改托管状态。
-
-        :param inputs: 单步电流元组，电流形状为 ``[N, ...]``。
-        :type inputs: tuple[torch.Tensor, ...]
-        :param states: 按登记顺序排列的状态，首项为电压初值或张量。
-        :type states: tuple[object, ...]
-        :param step_mode: 单步模式 ``"s"``。
-        :type step_mode: str
-        :return: 与电流形状、设备和类型匹配的电压，后接其余原状态。
-        :rtype: tuple[object, ...]
-        :raises ValueError: 登记数量、电压类型或形状不匹配。
-
-        ----
-
-        .. _sltt-state-en:
-
-        * **English**
-
-        Check the registered count and materialize voltage without updating memory.
-
-        :param inputs: Tuple containing a single current of shape ``[N, ...]``.
-        :type inputs: tuple[torch.Tensor, ...]
-        :param states: States in registration order, with initial voltage or tensor first.
-        :type states: tuple[object, ...]
-        :param step_mode: Single-step mode ``"s"``.
-        :type step_mode: str
-        :return: Voltage matching the current shape, device and dtype, followed by
-            the remaining states unchanged.
-        :rtype: tuple[object, ...]
-        :raises ValueError: State count, voltage type or shape mismatch.
-        """
-        _check_online_states(self, states)
-        return super().materialize_states(inputs, states, step_mode)
 
     def _multi_step(self, inputs, states, store_v_seq, **kwargs):
         raise ValueError(f"{self._get_name()} only supports single-step execution.")
@@ -234,7 +166,8 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
         :type kwargs: object
         :return: 脉冲元组与更新后的状态元组。脉冲和电压的形状与电流一致。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: 登记数量、电压类型或形状不匹配。
+        :raises ValueError: 状态数量或电压形状不匹配。
+        :raises TypeError: 电压为 ``None``。
 
         ----
 
@@ -256,9 +189,9 @@ class SLTTLIFNode(LIFNode, base.SingleStepModule):
         :return: Spike tuple and updated state tuple. Spikes and voltage have
             the same shape as the current.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises ValueError: State count, voltage type or shape mismatch.
+        :raises ValueError: State count or voltage shape mismatch.
+        :raises TypeError: Voltage is ``None``.
         """
-        _check_online_states(self, states)
         (x,) = inputs
         v = super().materialize_states(inputs, states, "s")[0]
         spike, v = functional.lif_step(

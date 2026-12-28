@@ -12,19 +12,18 @@ needed. Other layers can use ordinary PyTorch operations and
 A stateless readout uses only current spikes. For a training loop, see
 :func:`~spikingjelly.activation_based.learning.online_learning.ottt_online_training`.
 
-SLTT、OTTT 和 DPET 层自行管理时间状态。投影和替代函数的子树中不能有
-``MemoryModule``。需要独立状态的模块放在外层网络中。局部 ``functional_forward``
-按注册顺序接收与 ``tuple(leaf.memories())`` 等长的状态，保留额外登记的状态。
-训练和评估均校验历史状态的形状。整网请使用 ``base.to_functional_forward(net)``
-和 ``tuple(base.extract_memories(net))``。
+SLTT、OTTT 和 DPET 自行登记电压及所需的迹。投影和替代函数只接收张量，
+不能持有时间状态。可以把在线层放入循环容器，容器的反馈状态排在子层状态之前。
+对单层或复合模块调用原生 ``functional_forward`` 时，按
+``tuple(base.extract_memories(module))`` 的顺序传入完整子树状态。
+整网重放请使用 ``base.to_functional_forward(net)``。
 
-SLTT, OTTT and DPET own their temporal state. Projections and surrogates must
-contain no ``MemoryModule`` at any depth. Place stateful operations in the outer
-network. Local ``functional_forward`` accepts exactly one state per registered
-memory in registration order and preserves additional registered states.
-Training and evaluation both validate history shapes. For a network use
-``base.to_functional_forward(net)`` with
-``tuple(base.extract_memories(net))``.
+SLTT, OTTT and DPET register their own voltage and any required traces.
+Projections and surrogates take tensors only and cannot own temporal state.
+In a recurrent container, the feedback state precedes the online layer's states.
+For native ``functional_forward`` on a layer or composite, supply the entire
+subtree state in the order of ``tuple(base.extract_memories(module))``.
+Use ``base.to_functional_forward(net)`` for network replay.
 
 规则与更新时机 | Rules and update timing
 --------------------------------------------
@@ -103,14 +102,12 @@ without backward. Reset before evaluation to avoid carrying training voltages
 into new samples. The input trace has a fixed size as the sequence grows.
 The returned ``logits`` and optional voltage history grow with sequence length.
 
-局部显式调用不写 ``v_seq``。整网显式调用和 checkpoint 可能跳过前向钩子，
-也可能经普通前向追加电压历史。重放时从返回状态读取电压，将影响输出的计算写进
-``forward``。
+原生显式调用不写 ``v_seq``。整网重放与 checkpoint 执行普通前向钩子并恢复原有
+电压记录。钩子可能在反向重算时再次触发。
 
-Local explicit calls leave ``v_seq`` untouched. Network-level explicit calls and
-checkpointing may skip forward hooks or run a managed forward that appends to
-the voltage history. Read replayed voltages from returned states and put
-output transformations in ``forward``.
+Native transitions leave ``v_seq`` untouched. Network replay and checkpointing
+run ordinary forward hooks and restore the previous voltage history. Hooks
+may fire again during backward recomputation.
 
 单步评估和 SLTT 一样使用硬阈值。CUDA 上默认训练内核按 FP32 充电后判阈，
 评估的 Torch 参考路径使用当前数据类型。半精度下，阈值附近的脉冲可能随模式改变。

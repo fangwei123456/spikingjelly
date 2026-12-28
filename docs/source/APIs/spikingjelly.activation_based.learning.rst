@@ -4,17 +4,24 @@ spikingjelly.activation_based.learning package
 Learning method organization / 学习方法组织
 --------------------------------------------------------------------------------
 
-``learning.plasticity`` owns local update records, traces and learner lifecycles.
-The three learner classes remain available directly through ``learning``. Tensor-only rules stay in
-``functional.learning``. Gradient-based FPTT and OTTT/SLTT/DPET training pipelines
-live in ``learning.online_learning``; their neurons and layers remain in
-``neuron.online_learning`` and ``layer.online_learning``.
+Import STDP, MSTDP and MSTDPET learners from ``learning``. Tensor rules live in
+``functional.learning``, gradient-based training in ``learning.online_learning``.
 
-``learning.plasticity`` 管理局部更新记录、trace 和学习器生命周期。
-三个学习器类继续通过 ``learning`` 直接导出同一实现；
-纯张量规则保留在 ``functional.learning``。FPTT、OTTT/SLTT/DPET 梯度训练流程位于
-``learning.online_learning``，对应神经元和层仍位于 ``neuron.online_learning``、
-``layer.online_learning``。两类方法分别管理自己的更新流程。
+从 ``learning`` 导入 STDP、MSTDP 和 MSTDPET 学习器。
+纯张量规则见 ``functional.learning``，梯度训练流程见 ``learning.online_learning``。
+
+**Explicit updates / 显式更新**
+
+``learner.functional_forward(inputs, states)`` returns ``((delta_w,), next_states)``
+without consuming records or writing gradients. Pass ``(pre, post)`` for STDP
+or ``(pre, post, reward)`` for the reward rules. Use the order from
+``base.extract_memories(learner)``. Synapse states follow the learning traces
+and pass through unchanged.
+
+``learner.functional_forward(inputs, states)`` 返回 ``((delta_w,), next_states)``，
+不消耗监控记录，也不写入梯度。STDP 接收 ``(pre, post)``，奖励学习规则接收
+``(pre, post, reward)``。按 ``base.extract_memories(learner)`` 的顺序传入状态。
+突触状态排在学习器的迹之后，原样返回。
 
 **Migration / 迁移**
 
@@ -132,9 +139,10 @@ FP64，以保留微弱的 trace 更新。两个相关项经调制后相减，仅
 Reward timing / 奖励时间对齐
 --------------------------------------------------------------------------------
 
-Each reward learner consumes exactly one forward activity pair. At call ``t``:
+When records are available, each reward learner uses one pair per call.
+The update at step ``t`` is given below.
 
-每个奖励学习器每次消费恰好一对前向活动。第 ``t`` 次调用：
+有记录时，每个奖励学习器一次只处理一对突触前、突触后活动。第 ``t`` 步的更新如下。
 
 .. math::
 
@@ -142,38 +150,69 @@ Each reward learner consumes exactly one forward activity pair. At call ``t``:
    e_t^{MSTDPET} &= \exp(-1/\tau_e)e_{t-1}+\xi_{t-1}/\tau_e \\
    \Delta W_t^{MSTDPET} &= r_t e_t
 
-The learner then computes ``xi[t]`` from current activity. Initial eligibility
-is zero, so the first update is zero. A reward after the last activity requires
-another forward step, including a quiet step where appropriate. Calling
-``step()`` without activity returns ``None`` and does not advance time.
+Current activity determines :math:`\xi_t` for the next step. Initial eligibility
+is zero, so the first update is zero. A reward for the last recorded step
+requires one more forward pass, for example with a zero input. With no
+recorded activity, ``learner.step(reward)`` returns ``None`` and leaves the
+traces unchanged.
 
-随后学习器根据当前活动计算 ``xi[t]``。初始 eligibility 为零，因此第一步更新为零。
-最终活动之后的奖励需要后续前向推进，可按任务使用静默输入。
-无活动时调用 ``step()`` 返回 ``None``，不会推进时间。
+学习器根据当前活动计算下一步要用的 ``eligibility``（公式中的 :math:`\xi_t`）。
+初始值为零，因此第一步的更新量为零。
+要把奖励用于最后一步的活动，还需要再执行一次前向计算，例如输入全零张量。
+如果监控器没有记录，``learner.step(reward)`` 会返回 ``None``，学习器的迹保持不变。
 
 State and migration / 状态与迁移
 --------------------------------------------------------------------------------
 
-* ``step(on_grad=True)`` adds the negative scaled update to ``weight.grad`` and
-  returns ``None``. ``on_grad=False`` returns the scaled update. Neither updates
-  weights directly. This optimizer channel is not a task-loss gradient.
-* ``step`` consumes records and keeps learning states; ``reset`` clears states
-  and records without changing weights, gradients or recording enablement.
-* ``disable`` stops new records; it does not clear existing records. Evaluation
-  requires explicit disablement; ``net.eval()`` alone does not disable learners.
-* ``close`` permanently removes hooks and clears learning states/records. A
-  closed learner cannot be enabled or stepped again.
-* Remove ``batch_size`` from ``MSTDPLearner`` construction. Batch size comes from
-  actual activity; reset before changing it. Call reward ``step`` immediately
-  after every forward instead of accumulating multiple activity pairs.
+Call ``learner.step()`` for STDP or ``learner.step(reward)`` after each forward
+for MSTDP and MSTDPET. The learner consumes the records without rerunning
+the synapse. It subtracts the scaled update from ``weight.grad`` and returns
+``None`` by default. With ``on_grad=False`` it returns the update instead.
+Neither call changes the weights directly.
 
-* ``step(on_grad=True)`` 向 ``weight.grad`` 累加负的缩放更新量，返回 ``None``；
-  ``on_grad=False`` 返回缩放更新量。两者均不直接改权重，这个优化器通道不是任务梯度。
-* ``step`` 消费记录、保留学习状态；``reset`` 清状态和记录，不修改权重、梯度或启停状态。
-* ``disable`` 停止新增记录，不清已有记录。评估时需要显式停用；``net.eval()`` 不会停用学习器。
-* ``close`` 永久移除钩子并清空状态和记录；关闭后不能重新启用或推进。
-* 创建 ``MSTDPLearner`` 时删除 ``batch_size`` 参数，batch 从实际活动确定。
-  更换 batch 大小前 reset；每次前向后立即调用奖励 step，不积压多对活动。
+STDP 调用 ``learner.step()``，MSTDP 和 MSTDPET 每次前向后调用
+``learner.step(reward)``。学习器消耗记录，不重复执行突触计算。
+默认从 ``weight.grad`` 中减去缩放后的更新量并返回 ``None``。
+设置 ``on_grad=False`` 可直接返回更新量。两种方式都不直接修改权重。
+
+Omit ``batch_size`` when constructing ``MSTDPLearner``. It infers the batch size
+from activity. Reset before changing it.
+
+创建 ``MSTDPLearner`` 时省略 ``batch_size``。学习器从输入推断批次大小，
+更改批次大小前请调用 ``reset()``。
+
+.. py:method:: STDPLearner.reset()
+               MSTDPLearner.reset()
+               MSTDPETLearner.reset()
+   :module: spikingjelly.activation_based.learning
+
+   Clear learning states and records. Keep weights, gradients and monitor status.
+   清空学习状态和记录，保留权重、梯度和监控器状态。
+
+.. py:method:: STDPLearner.disable()
+               MSTDPLearner.disable()
+               MSTDPETLearner.disable()
+   :module: spikingjelly.activation_based.learning
+
+   Pause recording without discarding records. ``net.eval()`` does not pause recording.
+   暂停记录并保留已有记录。单独调用 ``net.eval()`` 不会暂停记录。
+
+.. py:method:: STDPLearner.enable()
+               MSTDPLearner.enable()
+               MSTDPETLearner.enable()
+   :module: spikingjelly.activation_based.learning
+
+   Resume recording. 恢复记录。
+
+.. py:method:: STDPLearner.close()
+               MSTDPLearner.close()
+               MSTDPETLearner.close()
+   :module: spikingjelly.activation_based.learning
+
+   Remove hooks permanently and clear learning states and records.
+   Subsequent calls to ``enable`` or ``step`` raise ``RuntimeError``.
+   永久移除钩子，清空学习状态和记录。此后调用 ``enable`` 或 ``step`` 会抛出
+   ``RuntimeError``。
 
 For runnable examples and the MNIST protocol, see :doc:`../tutorials/en/stdp`
 and :doc:`../tutorials/cn/stdp`.
@@ -183,7 +222,6 @@ and :doc:`../tutorials/cn/stdp`.
    :imported-members:
    :exclude-members: online_learning, plasticity
    :undoc-members:
-   :show-inheritance:
 
 Online learning pipelines
 +++++++++++++++++++++++++++++++

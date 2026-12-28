@@ -294,6 +294,8 @@ class LeakyIntegratorStep(torch.autograd.Function):
 
 
 class CubaLIFNode(neuron.BaseNode):
+    _trace_attributes = (*neuron.BaseNode._trace_attributes, "i_seq")
+
     def __init__(
         self,
         current_decay: Union[float, torch.Tensor],
