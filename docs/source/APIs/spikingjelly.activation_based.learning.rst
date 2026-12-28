@@ -175,22 +175,24 @@ The update at step ``t`` is given below.
    \Delta W_t^{MSTDPET} &= r_t e_t
 
 Current activity determines :math:`\xi_t` for the next step. Initial eligibility
-is zero, so the first update is zero. A reward after the last activity requires
-another forward step, including a quiet step where appropriate. Calling
-``step()`` without activity returns ``None`` and does not advance time.
+is zero, so the first update is zero. A reward for the last recorded step
+requires one more forward pass, for example with a zero input. With no
+recorded activity, ``learner.step(reward)`` returns ``None`` and leaves the
+traces unchanged.
 
 学习器根据当前活动计算下一步要用的 ``eligibility``（公式中的 :math:`\xi_t`）。
 初始值为零，因此第一步的更新量为零。
-最终活动之后的奖励需要后续前向推进，可按任务使用静默输入。
-无活动时调用 ``step()`` 返回 ``None``，不会推进时间。
+要把奖励用于最后一步的活动，还需要再执行一次前向计算，例如输入全零张量。
+如果监控器没有记录，``learner.step(reward)`` 会返回 ``None``，学习器的迹保持不变。
 
 State and migration / 状态与迁移
 --------------------------------------------------------------------------------
 
-* ``step(on_grad=True)`` adds the negative scaled update to ``weight.grad`` and
-  returns ``None``. ``on_grad=False`` returns the scaled update. Neither updates
-  weights directly. The value written to ``weight.grad`` comes from the local
-  learning rule, independently of the task loss.
+* Call ``learner.step()`` for STDP or ``learner.step(reward)`` for MSTDP
+  and MSTDPET. By default (``on_grad=True``), the learner subtracts the scaled
+  update from ``weight.grad`` and returns ``None``. With ``on_grad=False`` it
+  returns the scaled update instead. The local learning rule computes the
+  update independently of the task loss. Neither call changes the weights directly.
 * ``step`` consumes records and keeps learning states; ``reset`` clears states
   and records without changing weights, gradients or recording enablement.
 * ``disable`` stops new records; it does not clear existing records. Evaluation
@@ -201,13 +203,14 @@ State and migration / 状态与迁移
   actual activity; reset before changing it. Call reward ``step`` immediately
   after every forward instead of accumulating multiple activity pairs.
 
-* ``step(on_grad=True)`` 从 ``weight.grad`` 中减去缩放后的更新量，返回 ``None``。
+* STDP 使用 ``learner.step()``，MSTDP 和 MSTDPET 使用 ``learner.step(reward)``。
+  默认情况下（``on_grad=True``），学习器从 ``weight.grad`` 中减去缩放后的更新量，返回 ``None``。
   该更新量由局部学习规则计算，与任务损失无关。``on_grad=False`` 直接返回
   缩放后的更新量。两种调用都不会直接修改权重。
 * ``step`` 成功后清空记录并保留更新后的迹。``reset`` 清空迹和记录，
   保留权重、梯度和监控器的启停状态。
 * ``disable`` 停止新增记录，不清已有记录。评估时需要显式停用；``net.eval()`` 不会停用学习器。
-* ``close`` 永久移除钩子并清空状态和记录；关闭后再调用 ``enable()`` 或 ``step()`` 会报错。
+* ``close`` 永久移除钩子并清空状态和记录；关闭后不能再启用监控或调用 ``step``。
 * 创建 ``MSTDPLearner`` 时省略 ``batch_size``，学习器从输入推断批次大小。
   更改批次大小前请调用 ``reset()``。每次前向后立即调用 ``step(reward)``，
   确保每个奖励对应一对活动记录。
