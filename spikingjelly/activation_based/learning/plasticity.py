@@ -264,7 +264,7 @@ class STDPLearner(base.MemoryModule):
         states: tuple[object, ...],
         *,
         scale: float = 1.0,
-    ) -> tuple[tuple[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[tuple[torch.Tensor], tuple[object, ...]]:
         r"""
         **API Language** - :ref:`中文 <STDPLearner.single_step_functional_forward-cn>` | :ref:`English <STDPLearner.single_step_functional_forward-en>`
 
@@ -279,12 +279,13 @@ class STDPLearner(base.MemoryModule):
 
         :param inputs: ``(pre, post)``，活动形状与突触输入输出一致。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(trace_pre, trace_post)``。各项初始值为 ``None``。
+        :param states: ``(trace_pre, trace_post)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
         :type states: tuple[object, ...]
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
         :return: ``((delta_w,), next_states)``，增量与权重同形。
-        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: 活动或状态形状不匹配。
 
         ----
@@ -298,16 +299,17 @@ class STDPLearner(base.MemoryModule):
 
         :param inputs: ``(pre, post)`` with activities matching the synapse.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(trace_pre, trace_post)``. Each slot starts at ``None``.
+        :param states: ``(trace_pre, trace_post)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
         :type states: tuple[object, ...]
         :param scale: Scale only the update, default 1.
         :type scale: float
         :return: ``((delta_w,), next_states)`` with a weight-shaped update.
-        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: Incompatible activity or state shapes.
         """
         pre, post = inputs
-        trace_pre, trace_post = states
+        trace_pre, trace_post = states[:2]
         if isinstance(self.synapse, nn.Linear):
             rule = functional_learning.stdp_linear_step
             kwargs = {}
@@ -333,7 +335,7 @@ class STDPLearner(base.MemoryModule):
             f_post=self.f_post,
             **kwargs,
         )
-        return (delta if scale == 1.0 else delta * scale,), updated
+        return (delta if scale == 1.0 else delta * scale,), (*updated, *states[2:])
 
     def multi_step_functional_forward(
         self,
@@ -356,7 +358,8 @@ class STDPLearner(base.MemoryModule):
 
         :param inputs: ``(pre_seq, post_seq)``，活动形状与突触输入输出一致。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(trace_pre, trace_post)``。各项初始值为 ``None``。
+        :param states: ``(trace_pre, trace_post)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
         :type states: tuple[object, ...]
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
@@ -375,7 +378,8 @@ class STDPLearner(base.MemoryModule):
 
         :param inputs: ``(pre_seq, post_seq)`` with activities matching the synapse.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: ``(trace_pre, trace_post)``. Each slot starts at ``None``.
+        :param states: ``(trace_pre, trace_post)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
         :type states: tuple[object, ...]
         :param scale: Scale only the update, default 1.
         :type scale: float
@@ -409,7 +413,9 @@ class STDPLearner(base.MemoryModule):
                 )
                 if post.shape[3:] != spatial:
                     raise ValueError("Output spatial shape does not match the synapse.")
-            for trace, shape in zip(states, (pre_shape, post.shape[1:]), strict=True):
+            for trace, shape in zip(
+                states[:2], (pre_shape, post.shape[1:]), strict=True
+            ):
                 if isinstance(trace, torch.Tensor):
                     if trace.device != weight.device:
                         raise ValueError(
@@ -690,7 +696,7 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
         states: tuple[object, ...],
         *,
         scale: float = 1.0,
-    ) -> tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]:
+    ) -> tuple[tuple[torch.Tensor], tuple[object, ...]]:
         r"""
         **API Language** - :ref:`中文 <MSTDPLearner.single_step_functional_forward-cn>` | :ref:`English <MSTDPLearner.single_step_functional_forward-en>`
 
@@ -705,12 +711,13 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
 
         :param inputs: ``(pre, post, reward)``，活动形状与突触输入输出一致。
         :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
-        :param states: ``(trace_pre, trace_post, eligibility)``。各项初始值为 ``None``。
+        :param states: ``(trace_pre, trace_post, eligibility)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
         :type states: tuple[object, ...]
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
         :return: ``((delta_w,), next_states)``，增量与权重同形。
-        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: 活动、状态或奖励形状不匹配。
 
         ----
@@ -724,16 +731,17 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
 
         :param inputs: ``(pre, post, reward)`` with activities matching the synapse.
         :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
-        :param states: ``(trace_pre, trace_post, eligibility)``. Each slot starts at ``None``.
+        :param states: ``(trace_pre, trace_post, eligibility)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
         :type states: tuple[object, ...]
         :param scale: Scale only the update, default 1.
         :type scale: float
         :return: ``((delta_w,), next_states)`` with a weight-shaped update.
-        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: Incompatible activity, state or reward shapes.
         """
         pre, post, reward = inputs
-        trace_pre, trace_post, previous = states
+        trace_pre, trace_post, previous = states[:3]
         eligibility, (trace_pre, trace_post) = functional_learning.mstdp_linear_step(
             pre,
             post,
@@ -766,6 +774,7 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
             trace_pre,
             trace_post,
             eligibility,
+            *states[3:],
         )
 
     def step(
@@ -1053,7 +1062,7 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
         states: tuple[object, ...],
         *,
         scale: float = 1.0,
-    ) -> tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]:
+    ) -> tuple[tuple[torch.Tensor], tuple[object, ...]]:
         r"""
         **API Language** - :ref:`中文 <MSTDPETLearner.single_step_functional_forward-cn>` | :ref:`English <MSTDPETLearner.single_step_functional_forward-en>`
 
@@ -1068,12 +1077,13 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
 
         :param inputs: ``(pre, post, reward)``，活动形状与突触输入输出一致。
         :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
-        :param states: ``(trace_pre, trace_post, trace_e, eligibility)``。各项初始值为 ``None``。
+        :param states: ``(trace_pre, trace_post, trace_e, eligibility)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
         :type states: tuple[object, ...]
         :param scale: 仅缩放增量，默认为 1。
         :type scale: float
         :return: ``((delta_w,), next_states)``，增量与权重同形。
-        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: 活动、状态或奖励形状不匹配。
 
         ----
@@ -1087,16 +1097,17 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
 
         :param inputs: ``(pre, post, reward)`` with activities matching the synapse.
         :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
-        :param states: ``(trace_pre, trace_post, trace_e, eligibility)``. Each slot starts at ``None``.
+        :param states: ``(trace_pre, trace_post, trace_e, eligibility)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
         :type states: tuple[object, ...]
         :param scale: Scale only the update, default 1.
         :type scale: float
         :return: ``((delta_w,), next_states)`` with a weight-shaped update.
-        :rtype: tuple[tuple[torch.Tensor], tuple[torch.Tensor, ...]]
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
         :raises ValueError: Incompatible activity, state or reward shapes.
         """
         pre, post, reward = inputs
-        trace_pre, trace_post, trace_e, previous = states
+        trace_pre, trace_post, trace_e, previous = states[:4]
         eligibility, (trace_pre, trace_post) = functional_learning.mstdpet_linear_step(
             pre,
             post,
@@ -1133,6 +1144,7 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
             trace_post,
             trace_e,
             eligibility,
+            *states[4:],
         )
 
     def step(

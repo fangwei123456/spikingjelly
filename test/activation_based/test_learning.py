@@ -381,6 +381,38 @@ def test_plasticity_native_transition_leaves_monitor_records_and_gradients_alone
         learner.close()
 
 
+@pytest.mark.parametrize(
+    "cls, mode, shape, reward",
+    [
+        (learning.STDPLearner, "s", (3, 2), ()),
+        (learning.STDPLearner, "m", (4, 3, 2), ()),
+        (learning.STDPLearner, "m", (0, 3, 2), ()),
+        (learning.MSTDPLearner, "s", (3, 2), (0.25,)),
+        (learning.MSTDPETLearner, "s", (2,), (0.25,)),
+    ],
+)
+def test_learner_preserves_synapse_history(cls, mode, shape, reward):
+    synapse = nn.Linear(2, 2)
+    synapse.cell = neuron.IFNode()
+    node = nn.Identity()
+    options = {"tau_trace": 2.0} if cls is learning.MSTDPETLearner else {}
+    learner = cls(mode, synapse, node, 2.0, 3.0, **options)
+    try:
+        pre = torch.rand(shape)
+        post = node(synapse(pre))
+        voltage = torch.randn(3, 2, requires_grad=True)
+        local = tuple(learner.memories())
+        (delta,), updated = learner.functional_forward(
+            (pre, post, *reward), (*local, voltage)
+        )
+        assert updated[-1] is voltage
+        torch.testing.assert_close(delta, learner.step(*reward, on_grad=False))
+        torch.testing.assert_close(updated[:-1], tuple(learner.memories()))
+        assert synapse.cell.v == 0.0
+    finally:
+        learner.close()
+
+
 def test_stdp_multi_step_preserves_empty_sequence_state():
     synapse, sn = layer.Linear(3, 4), nn.Identity()
     learner = learning.STDPLearner("m", synapse, sn, 2.0, 3.0)

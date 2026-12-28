@@ -171,7 +171,9 @@ optimization through model builders.
 
 - **`learning`** holds local plasticity learners and gradient-based online training
   (FPTT, OTTT, SLTT). Plasticity transitions take activity, optional reward
-  and explicit traces. Only `step` consumes monitor records and optionally
+  and explicit traces. They preserve any synapse states following the local
+  traces because the recorded activities already include the synapse output.
+  Only `step` consumes monitor records and optionally
   writes the negative update to the weight gradient. OTTT layers stay in `layer`.
 - **`monitor`** records values through hooks, and `profiler` measures memory and CUDA
   time.

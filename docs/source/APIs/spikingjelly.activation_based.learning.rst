@@ -23,12 +23,16 @@ live in ``learning.online_learning``; their neurons and layers remain in
 weight gradients. Pass ``(pre, post)`` for STDP and ``(pre, post, reward)``
 for MSTDP or MSTDPET. STDP sums updates over time in multi-step mode.
 Both reward learners are single-step and use the previous eligibility.
+If the synapse has its own memories, pass them after the learner's traces
+in ``base.extract_memories(learner)`` order. The learner returns them unchanged.
 Use ``learner.step(...)`` to consume recorded activities and commit the update.
 
 ``learner.functional_forward(inputs, states, scale=1.0)`` 返回
 ``((delta_w,), next_states)``，不消费监控记录，也不写权重梯度。
 STDP 的输入为 ``(pre, post)``，多步时对时间求和。MSTDP 和 MSTDPET
 的输入为 ``(pre, post, reward)``，仅支持单步，奖励作用于上一步的资格值。
+若突触本身有状态，按 ``base.extract_memories(learner)`` 的顺序将其放在
+学习器的状态之后。学习器原样返回这些突触状态。
 用 ``learner.step(...)`` 消费活动记录并提交更新。
 
 **Migration / 迁移**
