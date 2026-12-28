@@ -7,17 +7,24 @@ Author: `fangwei123456 <https://github.com/fangwei123456>`_
 
 Self-connected Modules
 -----------------------------
-Recurrent connection is the connection from outputs to inputs, e.g., the SRNN(recurrent networks of spiking neurons) in [#Effective]_, which are shown in the following figure:
+A recurrent connection feeds an earlier output back into the network. The figure
+shows a spiking recurrent neural network from [#Effective]_.
 
 .. image:: ../../_static/tutorials/15_recurrent_connection_and_stateful_synapse/SRNN_example.*
     :width: 100%
 
-You can feed a spiking layer's output back into its next input. For addition, the output :math:`s[t]` at time-step :math:`t` is added to the external input :math:`x[t+1]` as the next input. Use :class:`spikingjelly.activation_based.layer.ElementWiseRecurrentContainer` to implement this feedback.
+:class:`~spikingjelly.activation_based.layer.ElementWiseRecurrentContainer`
+calls ``element_wise_function(previous, current)`` before running the body.
+The input and output shapes must match at every step.
 
-:class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.ElementWiseRecurrentContainer>` wraps a ``sub_module`` whose input and output shapes match.
+For stateful feedback, use a module with an explicit transition.
+Construction checks module interfaces. Test custom dynamics with
+``net.functional_forward`` too. Overriding only ``SimpleIFNode.neuronal_charge``
+raises ``NotImplementedError`` on that call. Implement
+``single_step_functional_forward`` as well, as shown in :doc:`neuron`.
 
-The connection can be specified as a user-defined element-wise operation :math:`z=f(y, x)`. Denote :math:`x[t]` as the external input for the whole module (container and ``sub_module``) at time-step :math:`t`, :math:`i[t]` and :math:`y[t]` are the input and output of ``sub_module`` \
-(:math:`y[t]` is also the output of the whole module):
+Let :math:`x[t]` denote the external input and :math:`i[t]` and :math:`y[t]`
+the input and output of the wrapped module at step :math:`t`.
 
 .. math::
 
@@ -31,7 +38,7 @@ Use ``ElementWiseRecurrentContainer`` to wrap one IF neuron. We set the element-
 
     i[t] = x[t] + y[t-1].
 
-The external inputs are :math:`x[t]=[1.5, 0, ..., 0]`:
+The first input is 1.5. All subsequent inputs are zero.
 
 .. code-block:: python
 
@@ -41,10 +48,7 @@ The external inputs are :math:`x[t]=[1.5, 0, ..., 0]`:
     T = 8
     N = 1
 
-    def element_wise_add(y, x):
-        return x + y
-
-    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), element_wise_add)
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add)
     print(net)
     x = torch.zeros([T, N])
     x[0] = 1.5
@@ -53,7 +57,7 @@ The external inputs are :math:`x[t]=[1.5, 0, ..., 0]`:
 
     functional.reset_net(net)
 
-After the module description (whose function address varies), the spike outputs are:
+The network produces the following spikes.
 
 .. code-block:: bash
 
@@ -66,9 +70,23 @@ After the module description (whose function address varies), the spike outputs 
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
 
-We can find that even when :math:`t \ge 1`, :math:`x[t]=0`, the neuron can still fire spikes because of the recurrent connection.
+The first spike feeds back into the next step. This keeps the neuron firing
+even when every subsequent external input is zero.
 
-We can use :class:`spikingjelly.activation_based.layer.LinearRecurrentContainer` to implement the more complex recurrent connection.
+The container stores feedback in ``y`` and the neuron stores its voltage in
+``sub_module.v``. Use ``net.reset()`` to clear feedback only. To reset both
+states, call ``functional.reset_net(net)``. To truncate both gradient paths,
+call ``functional.detach_net(net)``.
+
+If a regular call fails midway through a sequence, reset the network before
+reuse. For ``functional_forward`` to preserve module state, plain callbacks
+must be stateless.
+See :doc:`../../APIs/spikingjelly.activation_based.base` for a replay example.
+
+:class:`~spikingjelly.activation_based.layer.LinearRecurrentContainer` learns
+a projection of the current input concatenated with the previous output.
+With ``bias=False`` and a fixed weight matrix :math:`[I\;R]`, each row of the
+wrapped module's input is :math:`x[t]+y[t-1]R^\top`.
 
 Stateful Synapse
 -----------------------

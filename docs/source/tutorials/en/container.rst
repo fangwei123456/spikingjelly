@@ -219,13 +219,14 @@ The outputs are
     Load success!
 
 
-:class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` and :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>` support only multi-step mode and cannot switch to single-step mode.
+``MultiStepContainer`` and ``SeqToANNContainer`` accept sequences only.
+To run the same single-step layers on either a single step or a sequence,
+wrap those layers in :class:`~spikingjelly.activation_based.layer.StepModeContainer`.
 
-:class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` works like the merged version of :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` and :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>`, which can be used to wrap stateless or stateful single-step modules.
-Specify whether the wrapped modules are stateless or stateful when creating this container. This container also supports switching step modes.
-
-Here is an example of wrapping a stateless layer:
-
+The ``stateful`` argument controls how the container processes sequences.
+With ``False``, it merges time and batch into one dimension and calls
+the layers once. During training, the batch normalization layer below
+computes statistics across all ``T × N`` samples.
 
 .. code-block:: python
 
@@ -255,7 +256,8 @@ Here is an example of wrapping a stateless layer:
         y = net(x_seq[0])
         # y.shape = [N, C, H, W]
 
-Here is an example of wrapping a stateful layer:
+The neuron's voltage depends on the previous step. Set ``stateful=True``
+so the container calls the neuron once per step in time order.
 
 
 .. code-block:: python
@@ -286,23 +288,23 @@ Here is an example of wrapping a stateful layer:
         # y.shape = [N, C, H, W]
         functional.reset_net(net)
 
-Use :func:`set_step_mode <spikingjelly.activation_based.functional.set_step_mode>` to change the step mode of :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>`. Only the ``step_mode`` of the container itself is changed, and the modules inside the container still use single-step:
+``functional.set_step_mode`` switches the ``StepModeContainer`` and the layers
+outside it. The neuron inside stays in single-step mode because the container
+calls it once per step.
 
 .. code-block:: python
 
-    import torch
-    from spikingjelly.activation_based import neuron, layer, functional
+    from torch import nn
+    from spikingjelly.activation_based import functional, layer, neuron
 
+    cell = neuron.IFNode()
+    container = layer.StepModeContainer(True, "s", cell)
+    net = nn.Sequential(container, neuron.IFNode())
 
-    with torch.no_grad():
-        net = layer.StepModeContainer(
-            True,
-            's',
-            neuron.IFNode()
-        )
-        functional.set_step_mode(net, 'm')
-        print(f'net.step_mode={net.step_mode}')
-        print(f'net[0].step_mode={net[0].step_mode}')
+    functional.set_step_mode(net, "m")
+    assert container.step_mode == "m"
+    assert cell.step_mode == "s"
+    assert net[1].step_mode == "m"
 
 If a module already supports single-step and multi-step modes, use its own forward methods instead of wrapping it in :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` or :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>`. Its multi-step implementation may be faster than the container's loop.
 

@@ -8,7 +8,7 @@ from .. import base
 __all__ = ["DSRIFNode", "DSRLIFNode"]
 
 
-class DSRIFNode(base.MemoryModule):
+class DSRIFNode(base.MemoryModule, base.MultiStepModule):
     def __init__(
         self,
         T: int = 20,
@@ -95,7 +95,6 @@ class DSRIFNode(base.MemoryModule):
         assert (
             isinstance(v_threshold_lower_bound, float) and v_threshold_lower_bound > 0.0
         )
-        assert step_mode == "m"
 
         super().__init__()
         self.step_mode = step_mode
@@ -185,7 +184,7 @@ class DSRIFNode(base.MemoryModule):
                 return input_grad, None, v_threshold_grad, None, None
 
 
-class DSRLIFNode(base.MemoryModule):
+class DSRLIFNode(base.MemoryModule, base.MultiStepModule):
     def __init__(
         self,
         T: int = 20,
@@ -285,7 +284,6 @@ class DSRLIFNode(base.MemoryModule):
         assert (
             isinstance(v_threshold_lower_bound, float) and v_threshold_lower_bound > 0.0
         )
-        assert step_mode == "m"
 
         super().__init__()
         self.step_mode = step_mode

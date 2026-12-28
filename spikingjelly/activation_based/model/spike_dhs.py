@@ -144,6 +144,8 @@ class DSpike(SurrogateFunctionBase):
 
 
 class save_v_LIFNode(LIFNode):
+    _trace_attributes = (*LIFNode._trace_attributes, "v_before_spike")
+
     def __init__(self, *args: object, **kwargs: object) -> None:
         r"""
         **API Language** - :ref:`中文 <save_v_LIFNode.__init__-cn>` | :ref:`English <save_v_LIFNode.__init__-en>`
@@ -233,7 +235,7 @@ class save_v_LIFNode(LIFNode):
         return (spikes,), (v, *states[1:]), trace
 
     def multi_step_forward(self, x_seq: torch.Tensor) -> torch.Tensor:
-        (v,) = self.materialize_states((x_seq,), (self.v,), "m")
+        v = self.materialize_states((x_seq,), tuple(self.memories()), "m")[0]
         spikes, self.v, self.v_before_spike, self.v_seq = self._observed_sequence(
             x_seq, v, self.store_v_seq
         )

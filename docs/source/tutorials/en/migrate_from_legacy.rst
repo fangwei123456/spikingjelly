@@ -11,20 +11,20 @@ require migration; pin ``spikingjelly>=2.0,<2.1`` to retain the 2.0 interfaces.
 2.0.0 to 2.1.0: neuron interfaces
 -------------------------------------------
 
-Production neurons now implement single-step and multi-step dynamics independently.
-A single-step override no longer changes sequence execution, including when
-``store_v_seq=True``. Use the Simple family when a single-step override should run
-at every time step. Its customization interfaces are ``single_step_forward`` and
-the charge, fire and reset methods, rather than explicit-state transitions.
+``BaseNode`` subclasses implement single-step and multi-step dynamics
+independently. Overriding a single step does not change sequence execution,
+even with ``store_v_seq=True``. To share a sequence implementation between
+ordinary and explicit calls, implement ``_multi_step(inputs, states,
+store_v_seq, **kwargs)``. Move sequence logic from ``multi_step_functional_forward``
+there, or override both sequence entry points. Return final states in
+registration order and leave the input states and live memories unchanged.
+The base class commits the result for ordinary calls. A direct subclass with
+no sequence implementation raises on multi-step calls.
 
-For production subclasses, implement ``_multi_step(inputs, states, store_v_seq,
-**kwargs)`` for both managed and explicit sequence calls, or implement both sequence
-entry points directly. Move any sequence calculation previously defined only in
-``multi_step_functional_forward`` into that shared transition. Return all final
-states in registration order, leaving input states and module memory untouched;
-the base class commits managed state. A direct ``BaseNode`` subclass without a
-sequence implementation raises on multi-step calls. Recording controls only the
-voltage trace, not dynamics. See :doc:`neuron` for the complete contract.
+Use the Simple family to run ``single_step_forward`` at every step of an
+ordinary sequence. If you change that method or the charge, fire or reset
+equations, implement the same dynamics in ``single_step_functional_forward``.
+Explicit sequences use this method at every step. See :doc:`neuron`.
 
 The functional API adds ``liaf_multi_step``, ``raf_multi_step``, ``klif_multi_step``,
 ``cuba_lif_multi_step``, ``clif_multi_step``, ``ternary_if_multi_step`` and
@@ -38,9 +38,18 @@ Other required migrations from 2.0.0:
   regenerate compiled/exported graphs.
 * Delete ``invalidate_reset_cache`` imports and calls. ``reset_net`` traverses the
   current model; recollect any caller-owned reset snapshot after structural changes.
-* Reinitialize old DropConnect explicit states: ``(None, None)`` with bias, or
-  ``(None,)`` without it. Invariant states now store boolean masks; customize their
-  sampling through ``_sample_masks``. Parameter ``state_dict`` keys are unchanged.
+* For nested modules, replace local state tuples with
+  ``tuple(base.extract_memories(module))`` after ``functional.reset_net(module)``.
+  Use ``functional.detach_net(module)`` to truncate the whole subtree.
+  See :doc:`../../APIs/spikingjelly.activation_based.base` for the state order.
+* DropConnect starts with one empty weight mask and, with bias, one empty bias
+  mask. Activation states follow the masks. For example, ``activation=neuron.IFNode()``
+  with bias starts at ``(None, None, 0.0)``. Customize invariant boolean masks
+  through ``_sample_masks``. The parameter keys in ``state_dict`` are unchanged.
+* ``DropConnectLinear.reset()`` clears only the masks and preserves the
+  activation state. Local resets on TD MHA and SpikeZIP attention also
+  preserve child states. Use ``functional.reset_net(op)`` between independent
+  sequences.
 * Reset neurons before changing input shape, or supply matching explicit states.
   Materialized state shape mismatches now raise instead of silently resetting.
 * Replace non-spiking decoder spellings ``last_mem`` and ``last-me`` with
@@ -71,7 +80,7 @@ checkpoint keys against the linked APIs.
     * - Auto CUDA and retired code/inference-graph generators
       - Use ``FlexSN`` for custom dynamics; stop maintaining generated legacy kernels
     * - ``FlexSNKernel`` or ``FlexSN.kernel``
-      - Use ``FlexSN.functional_forward`` with explicit states/static inputs
+      - Pass explicit states to ``FlexSN.functional_forward``. Omit ``static_inputs`` to use the registered tensors.
     * - ``SpikeLinear``, ``SpikeConv*``, ``spike_linear`` or ``spike_conv*``
       - Ordinary Linear/Conv plus memopt; retained fused/packed/sparse projections for specific algorithms
     * - CuPy dependencies and ``cupy11``/``cupy12`` extras

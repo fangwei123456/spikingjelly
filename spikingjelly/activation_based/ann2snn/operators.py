@@ -37,6 +37,19 @@ def _resolve_dim(dim: int, ndim: int) -> int:
     return resolved
 
 
+def _check_td_states(
+    states: tuple[object, ...], count: int, counters: tuple[int, ...] = ()
+) -> None:
+    if len(states) != count:
+        raise ValueError(f"TD operator expected {count} states, but got {len(states)}.")
+    for index, state in enumerate(states):
+        if index in counters:
+            if type(state) is not int:
+                raise TypeError(f"Expected an integer counter at state {index}.")
+        elif state is not None and not isinstance(state, torch.Tensor):
+            raise TypeError(f"Expected a Tensor or None at state {index}.")
+
+
 class TDModule(base.MemoryModule):
     input_memory_names: ClassVar[tuple[str, ...]] = ("x_cum",)
 
@@ -152,15 +165,6 @@ class TDModule(base.MemoryModule):
     def _same_tensor_meta(a: torch.Tensor, b: torch.Tensor) -> bool:
         return a.shape == b.shape and a.device == b.device and a.dtype == b.dtype
 
-    def _check_state_count(
-        self, inputs: tuple[torch.Tensor, ...], states: tuple[object, ...]
-    ) -> None:
-        if len(states) != len(inputs) + 1:
-            raise ValueError(
-                f"{self._get_name()} expected {len(inputs) + 1} states, "
-                f"but got {len(states)}."
-            )
-
     def _accumulate_inputs(
         self,
         inputs: tuple[torch.Tensor, ...],
@@ -168,7 +172,7 @@ class TDModule(base.MemoryModule):
         *,
         sequence: bool = False,
     ) -> tuple[tuple[torch.Tensor, ...], object]:
-        self._check_state_count(inputs, states)
+        _check_td_states(states, len(inputs) + 1)
         previous_inputs = states[:-1]
         if not all(
             isinstance(previous, torch.Tensor)
@@ -2120,37 +2124,26 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
 
         * **中文**
 
-        Temporal-difference (TD) scaled dot-product attention 算子。
-        ``step_mode="m"`` 时输入必须是完整时间序列，时间维固定为第 0 维。
-        ``query_seq`` 的形状为 ``[T, ..., L, E]``，``key_seq`` 的形状为
-        ``[T, ..., S, E]``，``value_seq`` 的形状为 ``[T, ..., S, Ev]``；
-        模块先分别对 query、key、value 在时间维做累积，再调用
-        :func:`torch.nn.functional.scaled_dot_product_attention`，最后返回
-        累积输出在时间维上的差分。``step_mode="s"`` 时输入被解释为当前差分
-        时间步，模块更新内部累积 memory 并返回当前差分输出；普通 SDPA 路径
-        由 :meth:`ann_forward` 提供。
+        累加查询、键和值的时间差分，在累计值上计算
+        :func:`torch.nn.functional.scaled_dot_product_attention`，返回相邻两步
+        注意力输出的差。输出是浮点张量，可以为负。
 
-        返回值是浮点差分值，可能包含负值；它不是二值脉冲，也不表示 fully
-        spike-driven attention。dtype、device 与 mask broadcast 语义遵循
-        :func:`torch.nn.functional.scaled_dot_product_attention`；推荐使用
-        ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。该算子
-        完全由 PyTorch 可微算子组成，对 autograd 透明。该算子是 stateful
-        TD MemoryModule；重复处理独立序列前应调用 ``reset``。该算子仅依赖 PyTorch
-        SDPA，支持 CPU 与 CUDA，后端与 :mod:`torch` 一致，无 CuPy / Triton
-        专用路径。
+        单步输入的形状分别为 ``[..., L, E]``、``[..., S, E]`` 和
+        ``[..., S, Ev]``。多步模式在每个输入前增加非空时间维 ``T``。
+        同一序列可分段传入，后续调用会沿用之前的累计值。独立序列之间调用
+        ``reset()``。若输入已是累计值，使用不读写状态的 :meth:`ann_forward`。
 
-        该算子的机制来源于 `SpikeZIP-TF: Conversion is All You Need for
-        Transformer-based SNN <https://arxiv.org/abs/2406.03470>`_ 中对
-        Transformer 算子的累积-差分等价转换思路。本文档中的 TD scaled
-        dot-product attention 只实现张量级最小 primitive：在多步模式下它仍
-        调用 PyTorch SDPA，需要完整时间序列输入，不是逐时间步在线算子，也
-        不是面向神经形态硬件的 fully spike-driven attention。本实现固定
-        ``dropout_p=0.0``，且不暴露 ``enable_gqa``。组合 TD Transformer
-        block 时，普通带 bias 的 :class:`torch.nn.Linear` 不能直接作用在差分
-        序列上，因为累计后 bias 会被重复累加；应使用 ``bias=False`` 或专门的
-        TD Linear。
+        该实现采用 `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_ 的累积差分
+        方法，支持 PyTorch 在 CPU 和 CUDA 上的自动微分。输入类型和掩码广播遵循
+        PyTorch SDPA 的约定，``dropout_p`` 固定为 0，不支持分组查询注意力。
+        对差分输入做带偏置的投影时，请用 :class:`TDLinear`，避免重复累加偏置。
 
         .. code-block:: python
+
+            import torch
+            from spikingjelly.activation_based.ann2snn.operators import (
+                TDScaledDotProductAttention,
+            )
 
             op = TDScaledDotProductAttention()
             q_seq = torch.randn(4, 2, 3, 8)
@@ -2158,8 +2151,9 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
             v_seq = torch.randn(4, 2, 5, 6)
             y_seq = op(q_seq, k_seq, v_seq)
 
-        :param is_causal: 是否应用 causal attention mask。若为 ``True``，
-            ``forward`` 中不能同时传入 ``attn_mask``。
+        :param is_causal: 默认是否使用因果掩码，初始为 ``False``。
+            调用时可以用同名关键字覆盖该设置。若本次调用使用因果掩码，
+            同时传入 ``attn_mask`` 会引发 ``ValueError``。
         :type is_causal: bool
         :param scale: attention scale。若为 ``None``，使用 PyTorch SDPA 默认值。
         :type scale: Optional[float]
@@ -2172,45 +2166,30 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
 
         * **English**
 
-        Temporal-difference (TD) scaled dot-product attention operator. With
-        ``step_mode="m"``, the inputs must be complete time sequences whose
-        time dimension is fixed at dimension 0. ``query_seq`` has shape
-        ``[T, ..., L, E]``, ``key_seq`` has shape ``[T, ..., S, E]``, and
-        ``value_seq`` has shape ``[T, ..., S, Ev]``. This module first
-        accumulates query, key, and value over time, calls
-        :func:`torch.nn.functional.scaled_dot_product_attention`, and returns
-        the temporal difference of the cumulative outputs. With
-        ``step_mode="s"``, the inputs are interpreted as the current
-        differential time step; the module updates its cumulative memory and
-        returns the current differential output. The ordinary SDPA path is
-        exposed by :meth:`ann_forward`.
+        Accumulate query, key and value differences over time. Apply
+        :func:`torch.nn.functional.scaled_dot_product_attention` to the totals
+        and return the change in attention output since the previous step.
+        The output is floating point and can be negative.
 
-        The output contains floating-point differential values and may contain
-        negative values. It is not a binary spike tensor and does not represent
-        fully spike-driven attention. Dtype, device, and mask broadcasting
-        follow :func:`torch.nn.functional.scaled_dot_product_attention`;
-        ``float32``, ``float16``, ``bfloat16`` and ``float64`` inputs are
-        recommended. The operator is composed entirely of differentiable
-        PyTorch operations and is transparent to autograd. The operator is a
-        stateful TD MemoryModule; call ``reset`` before processing an
-        independent sequence. It
-        only depends on PyTorch SDPA, supports CPU and CUDA, follows the
-        :mod:`torch` backend behavior, and has no CuPy / Triton specific path.
+        A single step takes tensors of shape ``[..., L, E]``, ``[..., S, E]``
+        and ``[..., S, Ev]``. Multi-step inputs add a nonempty leading time
+        dimension ``T``. Consecutive chunks share the accumulated values.
+        Call ``reset()`` between independent sequences. For inputs that already
+        contain totals, :meth:`ann_forward` leaves the state untouched.
 
-        The mechanism follows the cumulative-difference equivalence idea for
-        Transformer operators in `SpikeZIP-TF: Conversion is All You Need for
-        Transformer-based SNN <https://arxiv.org/abs/2406.03470>`_. This
-        implementation provides only a tensor-level minimal primitive: in
-        multi-step mode it still calls PyTorch SDPA, requires a complete time
-        sequence, is not a step-wise online operator, and is not fully
-        spike-driven attention for neuromorphic hardware. This implementation
-        fixes ``dropout_p=0.0`` and
-        does not expose ``enable_gqa``. When composing TD Transformer blocks,
-        ordinary :class:`torch.nn.Linear` layers with bias must not be applied
-        directly to differential sequences, because the bias would be
-        accumulated repeatedly; use ``bias=False`` or a dedicated TD Linear.
+        This implementation uses the cumulative differences described in
+        `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_. It supports autograd
+        on CPU and CUDA and follows PyTorch SDPA for dtypes and mask broadcasting.
+        Dropout is fixed at zero and grouped query attention is unsupported.
+        Use :class:`TDLinear` for biased projections of differences to avoid
+        accumulating the bias repeatedly.
 
         .. code-block:: python
+
+            import torch
+            from spikingjelly.activation_based.ann2snn.operators import (
+                TDScaledDotProductAttention,
+            )
 
             op = TDScaledDotProductAttention()
             q_seq = torch.randn(4, 2, 3, 8)
@@ -2218,8 +2197,9 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
             v_seq = torch.randn(4, 2, 5, 6)
             y_seq = op(q_seq, k_seq, v_seq)
 
-        :param is_causal: Whether to apply causal attention masking. If
-            ``True``, ``attn_mask`` must not be passed to ``forward``.
+        :param is_causal: Whether to apply causal masking by default (``False``).
+            The same keyword overrides this setting for one call. If causal
+            masking is active, passing ``attn_mask`` raises ``ValueError``.
         :type is_causal: bool
         :param scale: Attention scale. If ``None``, use the PyTorch SDPA
             default.
@@ -2237,8 +2217,62 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
         key: torch.Tensor,
         value: torch.Tensor,
         attn_mask: Optional[torch.Tensor] = None,
+        *,
+        is_causal: Optional[bool] = None,
     ) -> torch.Tensor:
-        if self.is_causal and attn_mask is not None:
+        r"""
+        **API Language** - :ref:`中文 <td-sdpa-ann-cn>` | :ref:`English <td-sdpa-ann-en>`
+
+        ----
+
+        .. _td-sdpa-ann-cn:
+
+        * **中文**
+
+        对累计输入执行 PyTorch 缩放点积注意力，不读写累计状态。
+
+        :param query: 形状为 ``[..., L, E]`` 的浮点查询。
+        :type query: torch.Tensor
+        :param key: 形状为 ``[..., S, E]`` 的键，与查询同设备、同类型。
+        :type key: torch.Tensor
+        :param value: 形状为 ``[..., S, Ev]`` 的值，与查询同设备、同类型。
+        :type value: torch.Tensor
+        :param attn_mask: 可广播到 ``[..., L, S]`` 的布尔或加性掩码。默认 ``None``。
+        :type attn_mask: Optional[torch.Tensor]
+        :param is_causal: 本次调用的因果掩码设置。默认 ``None`` 沿用构造参数。
+        :type is_causal: Optional[bool]
+        :return: 形状为 ``[..., L, Ev]`` 的注意力输出，与查询同设备、同类型。
+        :rtype: torch.Tensor
+        :raises ValueError: 同时指定因果掩码和显式掩码。
+
+        ----
+
+        .. _td-sdpa-ann-en:
+
+        * **English**
+
+        Apply PyTorch scaled dot-product attention to cumulative inputs without
+        reading or updating the accumulators.
+
+        :param query: Floating-point queries of shape ``[..., L, E]``.
+        :type query: torch.Tensor
+        :param key: Keys of shape ``[..., S, E]`` on the query device and dtype.
+        :type key: torch.Tensor
+        :param value: Values of shape ``[..., S, Ev]`` on the query device and dtype.
+        :type value: torch.Tensor
+        :param attn_mask: Boolean or additive mask broadcastable to ``[..., L, S]``.
+            Defaults to ``None``.
+        :type attn_mask: Optional[torch.Tensor]
+        :param is_causal: Causal masking for this call. With ``None`` (default),
+            use the constructor setting.
+        :type is_causal: Optional[bool]
+        :return: Attention output of shape ``[..., L, Ev]`` on the query device and dtype.
+        :rtype: torch.Tensor
+        :raises ValueError: If both causal and explicit masks are requested.
+        """
+        if is_causal is None:
+            is_causal = self.is_causal
+        if is_causal and attn_mask is not None:
             raise ValueError(
                 "TDScaledDotProductAttention does not allow attn_mask when "
                 "is_causal=True; use one masking mode at a time."
@@ -2249,7 +2283,7 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
             value,
             attn_mask=attn_mask,
             dropout_p=0.0,
-            is_causal=self.is_causal,
+            is_causal=is_causal,
             scale=self.scale,
         )
 
@@ -2261,7 +2295,7 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         attn_mask = inputs[3] if len(inputs) > 3 else kwargs.get("attn_mask")
         return super().single_step_functional_forward(
-            inputs[:3], states, attn_mask=attn_mask
+            inputs[:3], states, attn_mask=attn_mask, is_causal=kwargs.get("is_causal")
         )
 
     def multi_step_functional_forward(
@@ -2271,109 +2305,58 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
         r"""
-        .. rubric:: API Language
-
-        :ref:`中文 <TDScaledDotProductAttention.forward-cn>` |
-        :ref:`English <TDScaledDotProductAttention.forward-en>`
+        **API Language** - :ref:`中文 <td-sdpa-seq-cn>` | :ref:`English <td-sdpa-seq-en>`
 
         ----
 
-        .. _TDScaledDotProductAttention.forward-cn:
+        .. _td-sdpa-seq-cn:
 
         * **中文**
 
-        对完整 query、key、value 时间序列执行 TD scaled dot-product
-        attention。计算过程为：
+        在输入差分序列上累加初始状态，计算注意力并对输出沿时间求差分。
+        模块自身的状态保持不变。
 
-        .. math::
-
-            Q_{cum}[t] = \sum_{i=0}^{t} Q[i], \quad
-            K_{cum}[t] = \sum_{i=0}^{t} K[i], \quad
-            V_{cum}[t] = \sum_{i=0}^{t} V[i]
-
-        .. math::
-
-            Y_{cum}[t] =
-            \operatorname{SDPA}(Q_{cum}[t], K_{cum}[t], V_{cum}[t])
-
-        .. math::
-
-            Y[0] = Y_{cum}[0], \quad
-            Y[t] = Y_{cum}[t] - Y_{cum}[t-1]
-
-        因此 ``Y.cumsum(dim=0)`` 与对累积 query、key、value 逐时间步执行 ANN
-        SDPA 的结果一致。输出是浮点差分值，可能为负，不是二值脉冲。当
-        ``T = 1`` 时，``Y[0]`` 直接等于对第一步 query、key、value 执行
-        SDPA 的结果。输出 dtype 与 PyTorch SDPA 一致，且该算子对 autograd
-        透明。
-
-        :param query_seq: query 时间序列，形状为 ``[T, ..., L, E]``，且
-            ``T > 0``。
-        :type query_seq: torch.Tensor
-        :param key_seq: key 时间序列，形状为 ``[T, ..., S, E]``，且时间维长度
-            必须与 ``query_seq`` 相同。
-        :type key_seq: torch.Tensor
-        :param value_seq: value 时间序列，形状为 ``[T, ..., S, Ev]``，且时间维
-            长度必须与 ``query_seq`` 相同。
-        :type value_seq: torch.Tensor
-        :param attn_mask: attention mask，broadcast 语义与 PyTorch SDPA 一致。
-        :type attn_mask: torch.Tensor or None
-        :return: TD scaled dot-product attention 差分序列，形状为
-            ``[T, ..., L, Ev]``。
-        :rtype: torch.Tensor
-        :raises ValueError: 若任一输入少于 3 维、时间维为空、三者时间维长度不一致，
-            或 ``is_causal=True`` 时同时传入 ``attn_mask``。
+        :param inputs: 同设备、同浮点类型的查询、键和值，形状分别为
+            ``[T, ..., L, E]``、``[T, ..., S, E]``、``[T, ..., S, Ev]``，
+            ``T > 0``。第四项可选，为 PyTorch SDPA 掩码。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 按查询、键、值、输出顺序排列的上一步累计张量，无时间维。
+            初始值均为 ``None``。
+        :type states: tuple[object, ...]
+        :param kwargs: 可选的 ``attn_mask``（第四项优先）和 ``is_causal``，
+            后者仅覆盖本次调用的因果掩码设置。
+        :type kwargs: object
+        :return: 含 ``[T, ..., L, Ev]`` 差分输出的单元素元组和四个末步累计量。
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: 累计状态既非张量也非 ``None``。
+        :raises ValueError: 输入少于三维、时间维为空或长度不同、状态数量错误，
+            或同时使用因果掩码和显式掩码。
 
         ----
 
-        .. _TDScaledDotProductAttention.forward-en:
+        .. _td-sdpa-seq-en:
 
         * **English**
 
-        Apply TD scaled dot-product attention to complete query, key, and value
-        time sequences:
+        Accumulate input differences from the supplied state, compute attention,
+        and difference the outputs over time. Leave module memories unchanged.
 
-        .. math::
-
-            Q_{cum}[t] = \sum_{i=0}^{t} Q[i], \quad
-            K_{cum}[t] = \sum_{i=0}^{t} K[i], \quad
-            V_{cum}[t] = \sum_{i=0}^{t} V[i]
-
-        .. math::
-
-            Y_{cum}[t] =
-            \operatorname{SDPA}(Q_{cum}[t], K_{cum}[t], V_{cum}[t])
-
-        .. math::
-
-            Y[0] = Y_{cum}[0], \quad
-            Y[t] = Y_{cum}[t] - Y_{cum}[t-1]
-
-        Thus, ``Y.cumsum(dim=0)`` matches ANN SDPA applied to cumulative query,
-        key, and value at each time step. The output contains floating-point
-        differential values, may be negative, and is not a binary spike tensor.
-        When ``T = 1``, ``Y[0]`` is exactly SDPA applied to the first query,
-        key, and value step. The output dtype follows PyTorch SDPA, and the
-        operator is transparent to autograd.
-
-        :param query_seq: Query time sequence with shape ``[T, ..., L, E]`` and
-            ``T > 0``.
-        :type query_seq: torch.Tensor
-        :param key_seq: Key time sequence with shape ``[T, ..., S, E]``. Its
-            time dimension length must match ``query_seq``.
-        :type key_seq: torch.Tensor
-        :param value_seq: Value time sequence with shape ``[T, ..., S, Ev]``.
-            Its time dimension length must match ``query_seq``.
-        :type value_seq: torch.Tensor
-        :param attn_mask: Attention mask with the same broadcast semantics as
-            PyTorch SDPA.
-        :type attn_mask: torch.Tensor or None
-        :return: TD scaled dot-product attention differential sequence with
-            shape ``[T, ..., L, Ev]``.
-        :rtype: torch.Tensor
-        :raises ValueError: If any input has fewer than 3 dimensions, any time
-            dimension is empty, the time lengths differ, or ``attn_mask`` is
-            passed when ``is_causal=True``.
+        :param inputs: Query, key and value tensors of shapes ``[T, ..., L, E]``,
+            ``[T, ..., S, E]`` and ``[T, ..., S, Ev]``, sharing a device and floating
+            dtype with ``T > 0``. An optional fourth item is a PyTorch SDPA mask.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Previous query, key, value and output accumulators without
+            the time axis. Initially all ``None``.
+        :type states: tuple[object, ...]
+        :param kwargs: Optional ``attn_mask`` (the fourth input takes precedence)
+            and ``is_causal`` to override causal masking for this call.
+        :type kwargs: object
+        :return: A one-item tuple of output differences of shape ``[T, ..., L, Ev]``
+            and the four final accumulators.
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises TypeError: An accumulator is neither a tensor nor ``None``.
+        :raises ValueError: If an input has fewer than three axes, time lengths
+            are empty or unequal, the state count is wrong, or both masks are used.
         """
         query_seq, key_seq, value_seq = inputs[:3]
         attn_mask = inputs[3] if len(inputs) > 3 else kwargs.get("attn_mask")
@@ -2390,22 +2373,11 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
                 f"{query_seq.shape[0]}, {key_seq.shape[0]}, and "
                 f"{value_seq.shape[0]}."
             )
-        if self.is_causal and attn_mask is not None:
-            raise ValueError(
-                "TDScaledDotProductAttention does not allow attn_mask when "
-                "is_causal=True; use one masking mode at a time."
-            )
         return self._td_sequence_forward(
             (query_seq, key_seq, value_seq),
             states,
-            lambda query_cum, key_cum, value_cum: F.scaled_dot_product_attention(
-                query_cum,
-                key_cum,
-                value_cum,
-                attn_mask=attn_mask,
-                dropout_p=0.0,
-                is_causal=self.is_causal,
-                scale=self.scale,
+            lambda q, k, v: self.ann_forward(
+                q, k, v, attn_mask, is_causal=kwargs.get("is_causal")
             ),
         )
 
@@ -2413,8 +2385,20 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
         return f"is_causal={self.is_causal}, scale={self.scale}"
 
 
-class TDMultiheadAttention(_MultiInputTDModule):
-    input_memory_names = ("q_cum", "k_cum", "v_cum")
+def _attention_step(
+    module: base.MemoryModule, x: torch.Tensor, states: tuple[object, ...], mode: str
+) -> tuple[torch.Tensor, tuple[object, ...]]:
+    inputs = (x,)
+    prepared = module.materialize_states(inputs, states, mode)
+    if mode == "s":
+        (out,), updated = module.single_step_functional_forward(inputs, prepared)
+    else:
+        (out,), updated = module.multi_step_functional_forward(inputs, prepared)
+    return out, updated
+
+
+class TDMultiheadAttention(base.MemoryModule):
+    _set_step_mode_visits_children = False
 
     def __init__(
         self,
@@ -2438,39 +2422,31 @@ class TDMultiheadAttention(_MultiInputTDModule):
 
         * **中文**
 
-        Temporal-difference (TD) MultiheadAttention 的窄子集实现。
-        ``step_mode="m"`` 时输入必须是完整时间序列，时间维固定为第 0 维，
-        形状为 ``[T, batch, seq, embed_dim]``；该模块使用 ``TDLinear`` 生成
-        q/k/v projection，执行 TD scaled dot-product attention，再用
-        ``TDLinear`` 执行输出 projection。``step_mode="s"`` 时输入被解释为
-        当前差分时间步，形状为 ``[batch, seq, embed_dim]``，模块更新内部累积
-        memory 并返回当前差分输出；普通 MultiheadAttention 数值路径由
-        :meth:`ann_forward` 提供。
+        对时间差分输入计算多头注意力。每步输入形状为 ``[B, L, embed_dim]``，
+        其中查询长度可以与键、值的长度不同。多步模式在每个输入前增加非空
+        时间维 ``T``。返回 ``(out, None)``，其中 ``out`` 是与查询同形的浮点差分。
 
-        返回值是 ``(attn_output_seq, None)``，用于匹配
-        :class:`torch.nn.MultiheadAttention` 在 ``need_weights=False`` 时的
-        tuple 返回结构。输出是浮点差分值，不是二值脉冲，也不是 fully
-        spike-driven attention。输出 dtype 跟随 PyTorch Linear / SDPA；
-        推荐使用 ``float32``、``float16``、``bfloat16`` 或 ``float64`` 输入。
-        该算子完全由 PyTorch 可微算子组成，对 autograd 透明。该算子是
-        stateful TD MemoryModule。开始独立序列、改变 Q 查询长度或 K/V 源长度前，请调用
-        ``reset()``，同时清空注意力及各投影的状态。支持 CPU 与 CUDA，
-        后端与 :mod:`torch` 一致，无 CuPy / Triton 专用路径。当前只支持
-        ``dropout=0.0``、``batch_first=True`` 和 ``need_weights=False``。
+        本层使用 `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_ 的累积差分方法。
+        四个 :class:`TDLinear` 投影在累计输入上应用偏置，避免每步重复累加。
+        注意力使用 PyTorch SDPA，支持 CPU 和 CUDA 自动微分。
+        若要直接对累计值计算普通多头注意力，请用 :meth:`ann_forward`。
 
-        该算子的机制来源于 `SpikeZIP-TF: Conversion is All You Need for
-        Transformer-based SNN <https://arxiv.org/abs/2406.03470>`_ 中的
-        累积-差分等价转换思路。本实现是窄子集 TD wrapper，仍使用浮点
-        ``TDLinear`` 和 PyTorch SDPA，不是逐时间步在线 attention，也不是面向
-        神经形态硬件的 fully spike-driven MultiheadAttention。``bias=True``
-        时 projection bias 由 ``TDLinear`` 在累积输入上处理，避免普通
-        ``nn.Linear`` 直接作用在差分序列时产生重复累计 bias。
-        父模块的 ``step_mode`` 会同步到内部 q/k/v/out projection。常规
-        ``forward`` 调用由父模块的 ``step_mode`` 分发；直接调用
-        ``single_step_forward`` 或 ``multi_step_forward`` 时，父模块会显式调用内部
-        projection 的对应 step 方法，而不依赖子模块当前 ``step_mode``。
+        连续传入同一序列的不同片段时，子层沿用各自的累计值。独立序列之间
+        或改变查询、键和值的长度前，请调用 ``functional.reset_net(op)``。
+        本层没有本地状态，``op.reset()`` 会保留全部子层状态。
+
+        ``op.functional_forward`` 接收 12 个状态，依次为注意力的 4 个累计量，
+        以及查询、键、值、输出投影各自的输入和输出累计量。
+        返回 ``((out, None), next_states)``。本层统一调度子层，内部计算
+        不触发子层的前向钩子。直接调用 ``functional_forward`` 也不触发本层的前向钩子。
+        请对整层使用监控和梯度检查点。
 
         .. code-block:: python
+
+            import torch
+            from spikingjelly.activation_based.ann2snn.operators import (
+                TDMultiheadAttention,
+            )
 
             op = TDMultiheadAttention(embed_dim=8, num_heads=2)
             x_seq = torch.randn(4, 2, 5, 8)
@@ -2502,49 +2478,37 @@ class TDMultiheadAttention(_MultiInputTDModule):
 
         * **English**
 
-        Narrow temporal-difference (TD) MultiheadAttention implementation. With
-        ``step_mode="m"``, the input must be a complete time sequence whose
-        time dimension is fixed at dimension 0, with shape
-        ``[T, batch, seq, embed_dim]``. This module uses ``TDLinear`` for q/k/v
-        projections, applies TD scaled dot-product attention, and then applies
-        a ``TDLinear`` output projection. With ``step_mode="s"``, the input is
-        interpreted as the current differential time step with shape
-        ``[batch, seq, embed_dim]``; the module updates its cumulative memory
-        and returns the current differential output. The ordinary
-        MultiheadAttention numeric path is exposed by :meth:`ann_forward`.
+        Apply multi-head attention to temporal differences. Each input step
+        has shape ``[B, L, embed_dim]``. The query length may differ from the
+        key and value length. Multi-step inputs add a nonempty leading time
+        dimension ``T``. The result is ``(out, None)``, where ``out`` contains
+        floating-point differences with the same shape as the query.
 
-        The return value is ``(attn_output_seq, None)`` to match the tuple
-        structure of :class:`torch.nn.MultiheadAttention` when
-        ``need_weights=False``. The output contains floating-point differential
-        values, is not a binary spike tensor, and is not fully spike-driven
-        attention. The output dtype follows PyTorch Linear / SDPA;
-        ``float32``, ``float16``, ``bfloat16`` and ``float64`` inputs are
-        recommended. The operator is composed entirely of differentiable
-        PyTorch operations and is transparent to autograd. The operator is a
-        stateful TD MemoryModule. Call ``reset()`` before starting an independent
-        sequence or changing either the query length (Q) or the source length (K/V).
-        This clears both attention and projection states. The operator supports
-        CPU and CUDA, follows the :mod:`torch` backend behavior, and
-        has no CuPy / Triton specific path. Currently only ``dropout=0.0``,
-        ``batch_first=True`` and ``need_weights=False`` are supported.
+        Following `SpikeZIP-TF <https://arxiv.org/abs/2406.03470>`_, the four
+        :class:`TDLinear` projections apply bias to cumulative inputs so the
+        bias is counted once. Attention uses PyTorch SDPA and supports autograd
+        on CPU and CUDA. Use :meth:`ann_forward` for ordinary attention on
+        cumulative inputs.
 
-        The mechanism follows the cumulative-difference equivalence idea in
-        `SpikeZIP-TF: Conversion is All You Need for Transformer-based SNN
-        <https://arxiv.org/abs/2406.03470>`_. This implementation is a narrow
-        TD wrapper: it still uses floating-point ``TDLinear`` and PyTorch SDPA,
-        is not step-wise online attention, and is not fully spike-driven
-        MultiheadAttention for neuromorphic hardware. When ``bias=True``,
-        projection biases are handled by ``TDLinear`` on cumulative inputs,
-        avoiding the repeated bias accumulation that would occur if ordinary
-        ``nn.Linear`` were applied directly to differential sequences.
-        The parent module's ``step_mode`` is synchronized to the internal
-        q/k/v/out projections. Regular ``forward`` calls are dispatched by the
-        parent ``step_mode``; when ``single_step_forward`` or
-        ``multi_step_forward`` is called directly, the parent explicitly invokes
-        the matching child projection step method instead of depending on the
-        child modules' current ``step_mode``.
+        Each child retains its totals across chunks of a sequence. Call
+        ``functional.reset_net(op)`` between independent sequences or before
+        changing query or source lengths. This module has no local state,
+        so ``op.reset()`` leaves all child states intact.
+
+        ``op.functional_forward`` takes 12 states. The four attention totals
+        come first, followed by the input and output totals of the query, key,
+        value and output projections, in that order. It returns
+        ``((out, None), next_states)``. The parent schedules each child and
+        bypasses child forward hooks. Calling ``functional_forward`` directly also
+        bypasses the parent's forward hooks. Attach monitors and gradient
+        checkpoints to the whole module.
 
         .. code-block:: python
+
+            import torch
+            from spikingjelly.activation_based.ann2snn.operators import (
+                TDMultiheadAttention,
+            )
 
             op = TDMultiheadAttention(embed_dim=8, num_heads=2)
             x_seq = torch.randn(4, 2, 5, 8)
@@ -2570,7 +2534,8 @@ class TDMultiheadAttention(_MultiInputTDModule):
         :raises ValueError: If ``embed_dim`` is not divisible by ``num_heads``,
             or unsupported ``dropout`` / ``batch_first`` is passed.
         """
-        super().__init__(step_mode)
+        super().__init__()
+        self.step_mode = step_mode
         if embed_dim <= 0:
             raise ValueError("embed_dim must be positive.")
         if num_heads <= 0:
@@ -2588,76 +2553,18 @@ class TDMultiheadAttention(_MultiInputTDModule):
         self.batch_first = batch_first
         self.head_dim = embed_dim // num_heads
 
+        self.attention = TDScaledDotProductAttention()
         factory_kwargs = {"device": device, "dtype": dtype}
-        self.q_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-        self.k_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-        self.v_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-        self.out_proj = TDLinear(
-            embed_dim, embed_dim, bias=bias, step_mode=step_mode, **factory_kwargs
-        )
-        self.step_mode = step_mode
+        self.q_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
+        self.k_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
+        self.v_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
+        self.out_proj = TDLinear(embed_dim, embed_dim, bias=bias, **factory_kwargs)
 
-    def reset(self):
-        super().reset()
-        self.q_proj.reset()
-        self.k_proj.reset()
-        self.v_proj.reset()
-        self.out_proj.reset()
+    def _split_heads(self, x: torch.Tensor) -> torch.Tensor:
+        return x.unflatten(-1, (self.num_heads, self.head_dim)).transpose(-3, -2)
 
-    @TDModule.step_mode.setter
-    def step_mode(self, value: str):
-        base.StepModule.step_mode.fset(self, value)
-        if hasattr(self, "q_proj"):
-            self.q_proj.step_mode = value
-            self.k_proj.step_mode = value
-            self.v_proj.step_mode = value
-            self.out_proj.step_mode = value
-
-    def _split_heads(self, x_seq: torch.Tensor) -> torch.Tensor:
-        if x_seq.dim() != 4:
-            raise ValueError(
-                "TDMultiheadAttention expects input with shape "
-                f"[T, batch, seq, embed_dim], but got {tuple(x_seq.shape)}."
-            )
-        if x_seq.shape[-1] != self.embed_dim:
-            raise ValueError(
-                "TDMultiheadAttention expects the last dimension to match "
-                f"embed_dim={self.embed_dim}, but got {x_seq.shape[-1]}."
-            )
-        t, batch_size, seq_len, _ = x_seq.shape
-        x_seq = x_seq.reshape(t, batch_size, seq_len, self.num_heads, self.head_dim)
-        return x_seq.transpose(2, 3)
-
-    def _merge_heads(self, x_seq: torch.Tensor) -> torch.Tensor:
-        t, batch_size, _, seq_len, _ = x_seq.shape
-        x_seq = x_seq.transpose(2, 3).contiguous()
-        return x_seq.reshape(t, batch_size, seq_len, self.embed_dim)
-
-    def _split_heads_single(self, x: torch.Tensor) -> torch.Tensor:
-        if x.dim() != 3:
-            raise ValueError(
-                "TDMultiheadAttention expects single-step input with shape "
-                f"[batch, seq, embed_dim], but got {tuple(x.shape)}."
-            )
-        if x.shape[-1] != self.embed_dim:
-            raise ValueError(
-                "TDMultiheadAttention expects the last dimension to match "
-                f"embed_dim={self.embed_dim}, but got {x.shape[-1]}."
-            )
-        batch_size, seq_len, _ = x.shape
-        x = x.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
-        return x.transpose(1, 2)
-
-    def _merge_heads_single(self, x: torch.Tensor) -> torch.Tensor:
-        batch_size, _, seq_len, _ = x.shape
-        x = x.transpose(1, 2).contiguous()
-        return x.reshape(batch_size, seq_len, self.embed_dim)
+    def _merge_heads(self, x: torch.Tensor) -> torch.Tensor:
+        return x.transpose(-3, -2).contiguous().flatten(-2)
 
     def _canonical_mha_attn_mask(
         self,
@@ -2687,18 +2594,34 @@ class TDMultiheadAttention(_MultiInputTDModule):
                 "TDMultiheadAttention does not support average_attn_weights=False."
             )
 
-    def _check_attention_leading_dims(
+    def _check_inputs(
         self,
-        q: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        name: str,
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        sequence: bool,
     ) -> None:
-        if q.shape[:-2] != k.shape[:-2] or q.shape[:-2] != v.shape[:-2]:
+        for x in (query, key, value):
+            if x.dim() != (4 if sequence else 3):
+                shape = (
+                    "[T, batch, seq, embed_dim]"
+                    if sequence
+                    else "[batch, seq, embed_dim]"
+                )
+                raise ValueError(
+                    f"TDMultiheadAttention expects input with shape {shape}, "
+                    f"but got {tuple(x.shape)}."
+                )
+            if x.shape[-1] != self.embed_dim:
+                raise ValueError(
+                    "TDMultiheadAttention expects the last dimension to match "
+                    f"embed_dim={self.embed_dim}, but got {x.shape[-1]}."
+                )
+        if query.shape[:-2] != key.shape[:-2] or query.shape[:-2] != value.shape[:-2]:
             raise ValueError(
-                f"{name} requires query, key and value leading dimensions to "
-                f"match exactly before SDPA, but got {tuple(q.shape[:-2])}, "
-                f"{tuple(k.shape[:-2])} and {tuple(v.shape[:-2])}."
+                "TDMultiheadAttention requires query, key and value leading dimensions "
+                f"to match, but got {tuple(query.shape[:-2])}, {tuple(key.shape[:-2])} "
+                f"and {tuple(value.shape[:-2])}."
             )
 
     def ann_forward(
@@ -2715,214 +2638,105 @@ class TDMultiheadAttention(_MultiInputTDModule):
         self._check_forward_options(
             key_padding_mask, need_weights, average_attn_weights
         )
-
-        q = self._split_heads_single(self.q_proj.ann_forward(query))
-        k = self._split_heads_single(self.k_proj.ann_forward(key))
-        v = self._split_heads_single(self.v_proj.ann_forward(value))
-        self._check_attention_leading_dims(q, k, v, "TDMultiheadAttention")
-        if is_causal:
-            # F.multi_head_attention_forward with need_weights=False and no
-            # key_padding_mask treats is_causal as authoritative and drops
-            # attn_mask, which PyTorch itself requires alongside the hint.
-            attn_mask = None
-        attn_mask = self._canonical_mha_attn_mask(attn_mask, q.shape[0])
-        attn = F.scaled_dot_product_attention(
-            q,
-            k,
-            v,
-            attn_mask=attn_mask,
-            dropout_p=0.0,
-            is_causal=is_causal,
+        self._check_inputs(query, key, value, sequence=False)
+        q = self._split_heads(self.q_proj.ann_forward(query))
+        k = self._split_heads(self.k_proj.ann_forward(key))
+        v = self._split_heads(self.v_proj.ann_forward(value))
+        mask = (
+            None
+            if is_causal
+            else self._canonical_mha_attn_mask(attn_mask, query.shape[0])
         )
-        out = self.out_proj.ann_forward(self._merge_heads_single(attn))
-        return out, None
+        attn = self.attention.ann_forward(q, k, v, mask, is_causal=is_causal)
+        return self.out_proj.ann_forward(self._merge_heads(attn)), None
 
-    def single_step_functional_forward(
+    def forward(
         self,
-        inputs: tuple[torch.Tensor, ...],
-        states: tuple[object, ...],
-        **kwargs: object,
-    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
-        query, key, value = inputs
-        self._check_state_count(inputs, states)
-        key_padding_mask = kwargs.get("key_padding_mask")
-        need_weights = kwargs.get("need_weights", False)
-        attn_mask = kwargs.get("attn_mask")
-        average_attn_weights = kwargs.get("average_attn_weights", True)
-        is_causal = kwargs.get("is_causal", False)
-        self._check_forward_options(
-            key_padding_mask, need_weights, average_attn_weights
-        )
-
-        q = self._split_heads_single(self.q_proj.single_step_forward(query))
-        k = self._split_heads_single(self.k_proj.single_step_forward(key))
-        v = self._split_heads_single(self.v_proj.single_step_forward(value))
-        self._check_attention_leading_dims(q, k, v, "TDMultiheadAttention")
-        if is_causal:
-            # F.multi_head_attention_forward with need_weights=False and no
-            # key_padding_mask treats is_causal as authoritative and drops
-            # attn_mask, which PyTorch itself requires alongside the hint.
-            attn_mask = None
-        attn_mask = self._canonical_mha_attn_mask(attn_mask, q.shape[0])
-        accumulated, y_cum = self._accumulate_inputs((q, k, v), states)
-        q_cum, k_cum, v_cum = accumulated
-        attn_cum = F.scaled_dot_product_attention(
-            q_cum,
-            k_cum,
-            v_cum,
-            attn_mask=attn_mask,
-            dropout_p=0.0,
-            is_causal=is_causal,
-        )
-        attn, y_cum = self._diff_output(attn_cum, y_cum)
-        out = self.out_proj.single_step_forward(self._merge_heads_single(attn))
-        return (out,), (*accumulated, y_cum)
-
-    def multi_step_functional_forward(
-        self,
-        inputs: tuple[torch.Tensor, ...],
-        states: tuple[object, ...],
-        **kwargs: object,
-    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        key_padding_mask: Optional[torch.Tensor] = None,
+        need_weights: bool = False,
+        attn_mask: Optional[torch.Tensor] = None,
+        average_attn_weights: bool = True,
+        is_causal: bool = False,
+    ) -> Tuple[torch.Tensor, None]:
         r"""
-        **API Language:**
-        :ref:`中文 <TDMultiheadAttention.forward-cn>` |
-        :ref:`English <TDMultiheadAttention.forward-en>`
+        **API Language** - :ref:`中文 <td-mha-forward-cn>` | :ref:`English <td-mha-forward-en>`
 
         ----
 
-        .. _TDMultiheadAttention.forward-cn:
+        .. _td-mha-forward-cn:
 
         * **中文**
 
-        对完整 query/key/value 时间序列执行 TD multi-head attention。输入形状
-        为 ``[T, batch, seq, embed_dim]``，且 ``T > 0``。当
-        ``need_weights=False`` 时返回 ``(attn_output_seq, None)``。输出是浮点
-        差分值，且 ``attn_output_seq.cumsum(dim=0)`` 与对累积输入逐时间步执行
-        支持子集内的 ANN MultiheadAttention 输出一致。当 ``T = 1`` 时，
-        ``attn_output_seq[0]`` 等于支持子集内 ANN MultiheadAttention 对第一步
-        输入的输出。输出 dtype 与 PyTorch Linear / SDPA 一致，且该算子对
-        autograd 透明。
+        逐步累积投影结果并返回差分输出。四个投影和注意力层分别更新各自的状态。
 
-        :param query_seq: query 时间序列，形状为
-            ``[T, batch, target_len, embed_dim]``。
-        :type query_seq: torch.Tensor
-        :param key_seq: key 时间序列，形状为
-            ``[T, batch, source_len, embed_dim]``。
-        :type key_seq: torch.Tensor
-        :param value_seq: value 时间序列，形状为
-            ``[T, batch, source_len, embed_dim]``。
-        :type value_seq: torch.Tensor
-        :param key_padding_mask: 当前不支持，必须为 ``None``。
-        :type key_padding_mask: torch.Tensor or None
-        :param need_weights: 当前必须为 ``False``。
+        :param query: 浮点查询，单步为 ``[B, Q, E]``，多步为 ``[T, B, Q, E]``。
+        :type query: torch.Tensor
+        :param key: 与查询同类型、同设备的键，用源长度 ``S`` 替换 ``Q``。
+        :type key: torch.Tensor
+        :param value: 形状、类型、设备与键一致的值。
+        :type value: torch.Tensor
+        :param key_padding_mask: 仅支持默认值 ``None``。
+        :type key_padding_mask: Optional[torch.Tensor]
+        :param need_weights: 仅支持默认值 ``False``。
         :type need_weights: bool
-        :param attn_mask: attention mask，语义与
-            :class:`torch.nn.MultiheadAttention` 一致；bool mask 中 ``True``
-            表示禁止 attention。
-        :type attn_mask: torch.Tensor or None
-        :param average_attn_weights: 为兼容
-            :class:`torch.nn.MultiheadAttention` 调用签名保留；由于当前不返回
-            attention weights，必须为 ``True``。
+        :param attn_mask: 可选的 ``[Q, S]`` 或 ``[B * num_heads, Q, S]`` 掩码。
+            布尔值 ``True`` 表示屏蔽，浮点值加到得分上。默认 ``None``。
+        :type attn_mask: Optional[torch.Tensor]
+        :param average_attn_weights: 仅支持默认值 ``True``。
         :type average_attn_weights: bool
-        :param is_causal: 是否应用 causal attention mask。同时传入
-            ``attn_mask`` 时应用 causal mask 并忽略 ``attn_mask``，因此
-            ``attn_mask`` 应为 causal mask。若传入非 causal 的布尔 mask，
-            :class:`torch.nn.MultiheadAttention` 的推理快速路径会应用该 mask，
-            结果与此处不同。
+        :param is_causal: 为 ``True`` 时使用因果掩码并忽略显式掩码，默认 ``False``。
         :type is_causal: bool
-        :return: ``(attn_output_seq, None)``，其中 ``attn_output_seq`` 形状为
-            ``[T, batch, target_len, embed_dim]``。
-        :rtype: Tuple[torch.Tensor, None]
-        :raises ValueError: 若传入不支持的 mask/options 或非法输入形状。
+        :return: 与查询同形的差分输出和 ``None``。类型和设备由 PyTorch 投影决定。
+        :rtype: tuple[torch.Tensor, None]
+        :raises ValueError: 输入维度或支持的选项不符合要求。
 
         ----
 
-        .. _TDMultiheadAttention.forward-en:
+        .. _td-mha-forward-en:
 
         * **English**
 
-        Apply TD multi-head attention to complete query/key/value time
-        sequences. Inputs have shape ``[T, batch, seq, embed_dim]`` with
-        ``T > 0``. When ``need_weights=False``, this method returns
-        ``(attn_output_seq, None)``. The output contains floating-point
-        differential values, and ``attn_output_seq.cumsum(dim=0)`` matches ANN
-        MultiheadAttention in the supported subset applied to cumulative inputs
-        at each time step. When ``T = 1``, ``attn_output_seq[0]`` equals the
-        output of ANN MultiheadAttention in the supported subset applied to the
-        first input step. The output dtype follows PyTorch Linear / SDPA, and
-        the operator is transparent to autograd.
+        Accumulate projected inputs and return output differences. Each of the
+        four projections and the attention layer updates its own state.
 
-        :param query_seq: Query sequence with shape
-            ``[T, batch, target_len, embed_dim]`` and ``T > 0``.
-        :type query_seq: torch.Tensor
-        :param key_seq: Key sequence with shape
-            ``[T, batch, source_len, embed_dim]``.
-        :type key_seq: torch.Tensor
-        :param value_seq: Value sequence with shape
-            ``[T, batch, source_len, embed_dim]``.
-        :type value_seq: torch.Tensor
-        :param key_padding_mask: Unsupported in this narrow implementation.
-        :type key_padding_mask: torch.Tensor or None
-        :param need_weights: Must be ``False``. Attention weights are not
-            implemented.
+        :param query: Floating-point queries of shape ``[B, Q, E]`` for one step
+            or ``[T, B, Q, E]`` for a sequence.
+        :type query: torch.Tensor
+        :param key: Keys on the query device and dtype, replacing ``Q`` with source length ``S``.
+        :type key: torch.Tensor
+        :param value: Values with the same shape, dtype and device as the keys.
+        :type value: torch.Tensor
+        :param key_padding_mask: Only the default ``None`` is supported.
+        :type key_padding_mask: Optional[torch.Tensor]
+        :param need_weights: Only the default ``False`` is supported.
         :type need_weights: bool
-        :param attn_mask: Optional attention mask with the same semantics as
-            :class:`torch.nn.MultiheadAttention`; ``True`` values in a bool mask
-            disallow attention.
-        :type attn_mask: torch.Tensor or None
-        :param average_attn_weights: Kept for
-            :class:`torch.nn.MultiheadAttention` signature compatibility. It
-            must be ``True`` because attention weights are not returned.
+        :param attn_mask: Optional ``[Q, S]`` or ``[B * num_heads, Q, S]`` mask.
+            Boolean ``True`` blocks a position. Floating values are added to scores.
+            Defaults to ``None``.
+        :type attn_mask: Optional[torch.Tensor]
+        :param average_attn_weights: Only the default ``True`` is supported.
         :type average_attn_weights: bool
-        :param is_causal: Whether to apply causal masking. When ``attn_mask``
-            is also given, the causal mask is applied and ``attn_mask`` is
-            ignored, so ``attn_mask`` should be the causal mask. With a
-            non-causal boolean mask, the inference fast path of
-            :class:`torch.nn.MultiheadAttention` applies that mask instead, so
-            its result differs from this operator.
+        :param is_causal: With ``True``, apply causal masking and ignore the explicit
+            mask. Defaults to ``False``.
         :type is_causal: bool
-        :return: ``(attn_output_seq, None)`` where ``attn_output_seq`` has shape
-            ``[T, batch, target_len, embed_dim]``.
-        :rtype: Tuple[torch.Tensor, None]
-        :raises ValueError: If unsupported masks/options or invalid shapes are
-            passed.
+        :return: Differential output of the query shape and ``None``. Device and
+            dtype follow the PyTorch projections.
+        :rtype: tuple[torch.Tensor, None]
+        :raises ValueError: For invalid input dimensions or unsupported options.
         """
-        query_seq, key_seq, value_seq = inputs
-        self._check_state_count(inputs, states)
-        key_padding_mask = kwargs.get("key_padding_mask")
-        need_weights = kwargs.get("need_weights", False)
-        attn_mask = kwargs.get("attn_mask")
-        average_attn_weights = kwargs.get("average_attn_weights", True)
-        is_causal = kwargs.get("is_causal", False)
-        self._check_forward_options(
-            key_padding_mask, need_weights, average_attn_weights
+        return super().forward(
+            query,
+            key,
+            value,
+            key_padding_mask,
+            need_weights,
+            attn_mask,
+            average_attn_weights,
+            is_causal,
         )
-        if is_causal:
-            # F.multi_head_attention_forward with need_weights=False and no
-            # key_padding_mask treats is_causal as authoritative and drops
-            # attn_mask, which PyTorch itself requires alongside the hint.
-            attn_mask = None
-
-        q_seq = self._split_heads(self.q_proj.multi_step_forward(query_seq))
-        k_seq = self._split_heads(self.k_proj.multi_step_forward(key_seq))
-        v_seq = self._split_heads(self.v_proj.multi_step_forward(value_seq))
-        self._check_attention_leading_dims(q_seq, k_seq, v_seq, "TDMultiheadAttention")
-        attn_mask = self._canonical_mha_attn_mask(attn_mask, q_seq.shape[1])
-        (attn_seq,), states = self._td_sequence_forward(
-            (q_seq, k_seq, v_seq),
-            states,
-            lambda q_cum, k_cum, v_cum: F.scaled_dot_product_attention(
-                q_cum,
-                k_cum,
-                v_cum,
-                attn_mask=attn_mask,
-                dropout_p=0.0,
-                is_causal=is_causal,
-            ),
-        )
-        out_seq = self.out_proj.multi_step_forward(self._merge_heads(attn_seq))
-        return (out_seq,), states
 
     def single_step_forward(
         self,
@@ -2935,17 +2749,15 @@ class TDMultiheadAttention(_MultiInputTDModule):
         average_attn_weights: bool = True,
         is_causal: bool = False,
     ) -> Tuple[torch.Tensor, None]:
-        output = super().single_step_forward(
-            query,
-            key,
-            value,
+        return self._managed_attention(
+            self.single_step_functional_forward,
+            (query, key, value),
             key_padding_mask=key_padding_mask,
             need_weights=need_weights,
             attn_mask=attn_mask,
             average_attn_weights=average_attn_weights,
             is_causal=is_causal,
         )
-        return output, None
 
     def multi_step_forward(
         self,
@@ -2958,17 +2770,167 @@ class TDMultiheadAttention(_MultiInputTDModule):
         average_attn_weights: bool = True,
         is_causal: bool = False,
     ) -> Tuple[torch.Tensor, None]:
-        output = super().multi_step_forward(
-            query_seq,
-            key_seq,
-            value_seq,
+        return self._managed_attention(
+            self.multi_step_functional_forward,
+            (query_seq, key_seq, value_seq),
             key_padding_mask=key_padding_mask,
             need_weights=need_weights,
             attn_mask=attn_mask,
             average_attn_weights=average_attn_weights,
             is_causal=is_causal,
         )
-        return output, None
+
+    def _managed_attention(self, transition, inputs, **kwargs):
+        owners = (self.attention, self.q_proj, self.k_proj, self.v_proj, self.out_proj)
+        outputs, updated = transition(
+            inputs, tuple(base._snapshot_memories(owners)), **kwargs
+        )
+        base._load_memories(owners, updated)
+        return outputs
+
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, None], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <TDMultiheadAttention.single_step_functional_forward-cn>` | :ref:`English <TDMultiheadAttention.single_step_functional_forward-en>`
+
+        ----
+
+        .. _TDMultiheadAttention.single_step_functional_forward-cn:
+
+        * **中文**
+
+        执行单步 TD 多头注意力。子层模式和实时累计量保持不变。
+
+        :param inputs: 只包含 ``(query, key, value)`` 三个张量，形状见 :meth:`forward`。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 注意力层的四项状态，随后为 Q、K、V、输出投影各两项。
+        :type states: tuple[object, ...]
+        :param kwargs: 以关键字传入 :meth:`forward` 的掩码和权重选项。
+            当 ``is_causal=True`` 时忽略 ``attn_mask``。
+        :type kwargs: object
+        :return: ``((out, None), next_states)``，包含 12 个末态。
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: 状态数量、输入形状或选项不合法。
+        :raises TypeError: 累计状态类型无效。
+
+        ----
+
+        .. _TDMultiheadAttention.single_step_functional_forward-en:
+
+        * **English**
+
+        Compute one step without modifying child modes or live accumulators.
+
+        :param inputs: Exactly ``(query, key, value)``. See :meth:`forward` for shapes.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Four attention slots followed by two per Q, K, V and output projection.
+        :type states: tuple[object, ...]
+        :param kwargs: Pass mask and weight options from :meth:`forward` by keyword.
+            With ``is_causal=True``, the operator ignores ``attn_mask``.
+        :type kwargs: object
+        :return: ``((out, None), next_states)`` with all 12 final slots.
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: Invalid state count, shapes or options.
+        :raises TypeError: If an accumulator has an invalid type.
+        """
+        return self._attention(inputs, states, "s", **kwargs)
+
+    def multi_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, None], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <TDMultiheadAttention.multi_step_functional_forward-cn>` | :ref:`English <TDMultiheadAttention.multi_step_functional_forward-en>`
+
+        ----
+
+        .. _TDMultiheadAttention.multi_step_functional_forward-cn:
+
+        * **中文**
+
+        执行多步 TD 多头注意力。子层模式和实时累计量保持不变。
+
+        :param inputs: 只包含 ``(query, key, value)`` 三个张量，形状见 :meth:`forward`。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 注意力层的四项状态，随后为 Q、K、V、输出投影各两项。
+        :type states: tuple[object, ...]
+        :param kwargs: 以关键字传入 :meth:`forward` 的掩码和权重选项。
+            当 ``is_causal=True`` 时忽略 ``attn_mask``。
+        :type kwargs: object
+        :return: ``((out, None), next_states)``，包含 12 个末态。
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: 状态数量、输入形状或选项不合法。
+        :raises TypeError: 累计状态类型无效。
+
+        ----
+
+        .. _TDMultiheadAttention.multi_step_functional_forward-en:
+
+        * **English**
+
+        Compute a sequence without modifying child modes or live accumulators.
+
+        :param inputs: Exactly ``(query, key, value)``. See :meth:`forward` for shapes.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Four attention slots followed by two per Q, K, V and output projection.
+        :type states: tuple[object, ...]
+        :param kwargs: Pass mask and weight options from :meth:`forward` by keyword.
+            With ``is_causal=True``, the operator ignores ``attn_mask``.
+        :type kwargs: object
+        :return: ``((out, None), next_states)`` with all 12 final slots.
+        :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
+        :raises ValueError: Invalid state count, shapes or options.
+        :raises TypeError: If an accumulator has an invalid type.
+        """
+        return self._attention(inputs, states, "m", **kwargs)
+
+    def _attention(
+        self,
+        inputs,
+        states,
+        mode,
+        *,
+        key_padding_mask=None,
+        need_weights=False,
+        attn_mask=None,
+        average_attn_weights=True,
+        is_causal=False,
+    ):
+        _check_td_states(states, 12)
+        query, key, value = inputs
+        self._check_forward_options(
+            key_padding_mask, need_weights, average_attn_weights
+        )
+        self._check_inputs(query, key, value, mode == "m")
+        attend = (
+            self.attention.multi_step_functional_forward
+            if mode == "m"
+            else self.attention.single_step_functional_forward
+        )
+        q, qs = _attention_step(self.q_proj, query, states[4:6], mode)
+        k, ks = _attention_step(self.k_proj, key, states[6:8], mode)
+        v, vs = _attention_step(self.v_proj, value, states[8:10], mode)
+        mask = (
+            None
+            if is_causal
+            else self._canonical_mha_attn_mask(attn_mask, query.shape[-3])
+        )
+        (attn,), core = attend(
+            (self._split_heads(q), self._split_heads(k), self._split_heads(v)),
+            states[:4],
+            attn_mask=mask,
+            is_causal=is_causal,
+        )
+        out, out_states = _attention_step(
+            self.out_proj, self._merge_heads(attn), states[10:], mode
+        )
+        return (out, None), (*core, *qs, *ks, *vs, *out_states)
 
     def extra_repr(self) -> str:
         return (

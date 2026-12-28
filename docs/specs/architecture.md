@@ -45,6 +45,11 @@ Edges between `activation_based` modules are in `activation-based`.
 
 ## Decisions
 
+- **Nested temporal modules.** `activation_based.base` defines local state
+  ownership and explicit subtree transitions. Each composite defines its own
+  computation and time schedule. Network traversal and replay use the contracts
+  in `activation-based`.
+
 - **One private operator package.** Fused kernels live in `ops`. Only `functional`,
   `neuron`, `precision` and `timing_based` import it.
 - **Optional dependencies are extras.** Triton, NIR, Megatron, SGLang, Transformer

@@ -11,16 +11,16 @@ English version: :doc:`../en/migrate_from_legacy`
 2.0.0 到 2.1.0：神经元接口
 -------------------------------------------
 
-生产级神经元现在独立实现单步和多步动力学。单步覆盖不再改变序列执行，
-``store_v_seq=True`` 时也一样。若希望每个时间步复用单步覆盖，请使用 Simple 系列。
-它的定制接口是 ``single_step_forward`` 以及充电、放电和重置方法，而不是显式状态转移。
+``BaseNode`` 的单步和多步计算相互独立。即使设置 ``store_v_seq=True``，
+重写单步方法也不会改变多步计算。若要让普通调用和显式调用共用一套序列计算，
+请实现 ``_multi_step(inputs, states, store_v_seq, **kwargs)``。
+把原来只写在 ``multi_step_functional_forward`` 中的序列计算移到这里，
+或分别重写两个多步入口。按登记顺序返回全部末态，保留输入状态和模块状态不变。
+普通调用由基类写回结果。直接继承 ``BaseNode`` 而未实现序列计算时，多步调用会报错。
 
-生产级子类可实现 ``_multi_step(inputs, states, store_v_seq, **kwargs)``，供 managed
-和 explicit 两种序列调用共用；也可直接实现两个序列入口。若之前只覆盖了
-``multi_step_functional_forward``，请将序列计算移入该共享转移。按注册顺序返回全部
-末态，不修改输入状态或模块 memory；基类负责提交 managed 状态。直接继承
-``BaseNode`` 而没有序列实现时，多步调用会报错。记录开关只控制电压轨迹，不改变
-动力学。完整契约见 :doc:`neuron`。
+若希望普通序列调用逐步执行 ``single_step_forward``，请使用 Simple 系列。
+重写该方法或修改充电、放电、重置方程时，请在 ``single_step_functional_forward``
+中实现相同的动力学。显式序列调用会逐步执行这个方法。详见 :doc:`neuron`。
 
 functional API 新增 ``liaf_multi_step``、``raf_multi_step``、``klif_multi_step``、
 ``cuba_lif_multi_step``、``clif_multi_step``、``ternary_if_multi_step`` 和
@@ -33,9 +33,16 @@ functional API 新增 ``liaf_multi_step``、``raf_multi_step``、``klif_multi_st
   重建 native 扩展并重新生成编译或导出图。
 * 删除 ``invalidate_reset_cache`` 的导入和调用。``reset_net`` 遍历当前模型；
   调用方持有的 reset 快照须在结构变化后重新收集。
-* 重新初始化旧 DropConnect 显式状态：有 bias 时使用 ``(None, None)``，否则使用
-  ``(None,)``。固定连接状态现为布尔掩码，定制采样请覆盖 ``_sample_masks``；
-  参数 ``state_dict`` 的键不变。
+* 嵌套模块需要完整的子树状态。先用 ``functional.reset_net(module)`` 重置，
+  再用 ``tuple(base.extract_memories(module))`` 替换旧的本地状态元组。
+  用 ``functional.detach_net(module)`` 截断整棵子树的梯度。
+  状态顺序见 :doc:`../../APIs/spikingjelly.activation_based.base`。
+* DropConnect 的权重掩码和可选的偏置掩码初始值为 ``None``，其后是激活层的状态。
+  例如，有偏置且 ``activation=neuron.IFNode()`` 时，初态为 ``(None, None, 0.0)``。
+  定制跨步复用的布尔掩码请重写 ``_sample_masks``。``state_dict`` 的参数键不变。
+* ``DropConnectLinear.reset()`` 只清空掩码，保留激活层状态。TD 多头注意力和
+  SpikeZIP 注意力的 ``reset()`` 也保留子层状态。处理独立序列前请改用
+  ``functional.reset_net(op)``。
 * 改变输入形状前重置神经元，或提供匹配的显式状态。已物化状态形状不匹配时会报错，
   不再静默重置。
 * 非脉冲 decoder 的 ``last_mem`` 和 ``last-me`` 改为 ``last-mem``；
@@ -65,7 +72,7 @@ functional API 新增 ``liaf_multi_step``、``raf_multi_step``、``klif_multi_st
     * - Auto CUDA 及旧代码生成／推理图工具
       - 自定义动力学使用 ``FlexSN``，不再维护用户生成的旧 kernel
     * - ``FlexSNKernel``、``FlexSN.kernel``
-      - 使用 ``FlexSN.functional_forward``，按新签名传入状态及静态输入
+      - 调用 ``FlexSN.functional_forward`` 时显式传入状态，省略 ``static_inputs`` 则使用已登记的张量
     * - ``SpikeLinear``、``SpikeConv*``、``spike_linear``、``spike_conv*``
       - 普通 Linear/Conv 加 memopt；专门算法使用保留的融合或 packed/sparse 投影
     * - CuPy 依赖和 ``cupy11``／``cupy12`` extras

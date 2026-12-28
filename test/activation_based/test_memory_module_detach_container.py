@@ -87,6 +87,14 @@ def test_functional_commit_rejects_invalid_memory(invalid):
     assert module.first is original and module.second is None
 
 
+@pytest.mark.parametrize("invalid", [torch.ones(1), [1], [[torch.ones(1)]]])
+def test_local_functional_forward_rejects_invalid_queue(invalid):
+    delay = layer.Delay(1)
+    with pytest.raises(TypeError, match="TensorQueue"):
+        delay.functional_forward((torch.zeros(1),), (invalid,))
+    assert not delay.queue
+
+
 def test_tensor_queue_checks_all_writes_before_mutating():
     x = torch.ones(1, requires_grad=True)
     with pytest.raises(TypeError, match="TensorQueue"):

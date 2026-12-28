@@ -15,78 +15,6 @@ __all__ = [
 ]
 
 
-def _check_open(learner) -> None:
-    if not learner.in_spike_monitor.hooks or not learner.out_spike_monitor.hooks:
-        raise RuntimeError("Learner is closed; create a new learner to resume.")
-
-
-def _check_records(learner) -> None:
-    synapse = learner.synapse
-    expected_pre = None if learner.trace_pre is None else learner.trace_pre.shape
-    expected_post = None if learner.trace_post is None else learner.trace_post.shape
-    for state in (learner.trace_pre, learner.trace_post):
-        if state is not None and state.device != synapse.weight.device:
-            raise ValueError("Traces and weight must be on the same device.")
-    ndim = 2 if isinstance(synapse, nn.Linear) else synapse.weight.ndim
-    for pre, post in zip(
-        learner.in_spike_monitor.records, learner.out_spike_monitor.records
-    ):
-        if learner.step_mode == "m":
-            if pre.ndim != ndim + 1 or post.ndim != ndim + 1:
-                raise ValueError(
-                    "Multi-step spike dimensions do not match the synapse."
-                )
-            if pre.shape[0] != post.shape[0]:
-                raise ValueError("Input and output time lengths differ.")
-            pre_shape, post_shape = pre.shape[1:], post.shape[1:]
-        else:
-            if pre.ndim != ndim or post.ndim != ndim:
-                raise ValueError("Spike dimensions do not match the synapse.")
-            pre_shape, post_shape = pre.shape, post.shape
-        channel = 0 if ndim == 1 else 1
-        if (
-            pre_shape[channel] != synapse.weight.shape[1]
-            or post_shape[channel] != synapse.weight.shape[0]
-            or (ndim > 1 and pre_shape[0] != post_shape[0])
-        ):
-            raise ValueError("Spike shapes do not match weight or batch dimensions.")
-        if learner.step_mode == "m" and not pre.shape[0]:
-            continue
-        if isinstance(synapse, (nn.Conv1d, nn.Conv2d)):
-            pre_shape = (
-                *pre_shape[:2],
-                *(
-                    size
-                    + sum(synapse._reversed_padding_repeated_twice[index : index + 2])
-                    for size, index in zip(
-                        pre_shape[2:],
-                        range(
-                            len(synapse._reversed_padding_repeated_twice) - 2, -1, -2
-                        ),
-                    )
-                ),
-            )
-            expected = tuple(
-                (size - kernel) // stride + 1
-                for size, kernel, stride in zip(
-                    pre_shape[2:], synapse.kernel_size, synapse.stride
-                )
-            )
-            if post_shape[2:] != expected:
-                raise ValueError("Output spatial shape does not match the synapse.")
-        for expected, shape in (
-            (expected_pre, pre_shape),
-            (expected_post, post_shape),
-        ):
-            if expected is not None and expected != shape:
-                raise ValueError(
-                    "Trace shape differs; reset before changing batch size."
-                )
-        expected_pre, expected_post = pre_shape, post_shape
-        if pre.device != synapse.weight.device or post.device != synapse.weight.device:
-            raise ValueError("Spikes and weight must be on the same device.")
-
-
 def _materialize_trace(trace, reference: torch.Tensor) -> torch.Tensor:
     if isinstance(trace, torch.Tensor):
         return trace
@@ -101,14 +29,178 @@ def _padded_conv_input(conv: Union[nn.Conv1d, nn.Conv2d], x: torch.Tensor):
     return F.pad(x, padding, mode=mode)
 
 
-def _accumulate_weight_gradient(synapse, delta_w):
-    if synapse.weight.grad is None:
-        synapse.weight.grad = -delta_w
-    else:
-        synapse.weight.grad = synapse.weight.grad - delta_w
+class _PlasticityLearner(base.MemoryModule):
+    def __init__(
+        self,
+        step_mode: str,
+        synapse: nn.Module,
+        sn: nn.Module,
+        tau_pre: float,
+        tau_post: float,
+        f_pre: Callable,
+        f_post: Callable,
+    ) -> None:
+        super().__init__()
+        self.step_mode = step_mode
+        self.tau_pre = tau_pre
+        self.tau_post = tau_post
+        base._check_stateless(f_pre, "f_pre")
+        base._check_stateless(f_post, "f_post")
+        self.f_pre = f_pre
+        self.f_post = f_post
+        self.synapse = synapse
+        self.in_spike_monitor = monitor.InputMonitor(
+            synapse, function_on_input=torch.Tensor.detach
+        )
+        self.out_spike_monitor = monitor.OutputMonitor(
+            sn, function_on_output=torch.Tensor.detach
+        )
+
+        self.register_memory("trace_pre", None)
+        self.register_memory("trace_post", None)
+
+    def _check_open(self) -> None:
+        if not self.in_spike_monitor.hooks or not self.out_spike_monitor.hooks:
+            raise RuntimeError("Learner is closed; create a new learner to resume.")
+
+    def reset(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.reset-cn>` | :ref:`English <plasticity-learner.reset-en>`
+
+        ----
+
+        .. _plasticity-learner.reset-cn:
+
+        * **中文**
+
+        清空学习状态和记录，保留权重、梯度和监控器的启停或关闭状态。
+
+        ----
+
+        .. _plasticity-learner.reset-en:
+
+        * **English**
+
+        Clear learning states and records. Keep weights, gradients and
+        monitor status unchanged.
+        """
+        super().reset()
+        self.in_spike_monitor.clear_recorded_data()
+        self.out_spike_monitor.clear_recorded_data()
+
+    def disable(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.disable-cn>` | :ref:`English <plasticity-learner.disable-en>`
+
+        ----
+
+        .. _plasticity-learner.disable-cn:
+
+        * **中文**
+
+        暂停记录，保留已有状态、记录和钩子。
+
+        ----
+
+        .. _plasticity-learner.disable-en:
+
+        * **English**
+
+        Pause recording without clearing states, records or hooks.
+        """
+        self.in_spike_monitor.disable()
+        self.out_spike_monitor.disable()
+
+    def enable(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.enable-cn>` | :ref:`English <plasticity-learner.enable-en>`
+
+        ----
+
+        .. _plasticity-learner.enable-cn:
+
+        * **中文**
+
+        恢复记录，保留已有状态和记录。
+
+        :raises RuntimeError: 学习器已关闭。
+
+        ----
+
+        .. _plasticity-learner.enable-en:
+
+        * **English**
+
+        Resume recording without clearing states or records.
+
+        :raises RuntimeError: The learner is closed.
+        """
+
+        self._check_open()
+        self.in_spike_monitor.enable()
+        self.out_spike_monitor.enable()
+
+    def close(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <plasticity-learner.close-cn>` | :ref:`English <plasticity-learner.close-en>`
+
+        ----
+
+        .. _plasticity-learner.close-cn:
+
+        * **中文**
+
+        永久移除钩子，清空状态和记录，保留权重和梯度。可重复调用。
+        关闭后调用 ``enable()`` 或 ``step`` 会抛出 ``RuntimeError``。
+
+        ----
+
+        .. _plasticity-learner.close-en:
+
+        * **English**
+
+        Remove hooks permanently and clear states and records. Weights and
+        gradients stay unchanged. Repeated calls are safe. After closing,
+        ``enable()`` and ``step`` raise ``RuntimeError``.
+        """
+        self.in_spike_monitor.close()
+        self.out_spike_monitor.close()
+        self.reset()
+
+    @torch.no_grad()
+    def _step_records(self, on_grad, scale, *reward):
+        self._check_open()
+        pres = self.in_spike_monitor.records
+        posts = self.out_spike_monitor.records
+        if len(pres) != len(posts):
+            raise RuntimeError("Input and output monitor record counts differ.")
+        if not pres:
+            return None
+        if reward and len(pres) != 1:
+            raise RuntimeError(
+                "Reward learners require exactly one activity pair per step."
+            )
+
+        # A later invalid pair must leave all traces and pending records intact.
+        states = tuple(self.memories())
+        delta_w = None
+        for pre, post in zip(pres, posts):
+            (dw,), states = self.functional_forward(
+                (pre, post, *reward), states, scale=scale
+            )
+            delta_w = dw if delta_w is None else delta_w + dw
+
+        if on_grad:
+            weight = self.synapse.weight
+            weight.grad = -delta_w if weight.grad is None else weight.grad - delta_w
+        base._commit_states(self._memories, states)
+        self.in_spike_monitor.clear_recorded_data()
+        self.out_spike_monitor.clear_recorded_data()
+        if not on_grad:
+            return delta_w
 
 
-class STDPLearner(base.MemoryModule):
+class STDPLearner(_PlasticityLearner):
     def __init__(
         self,
         step_mode: str,
@@ -200,110 +292,65 @@ class STDPLearner(base.MemoryModule):
                 raise NotImplementedError(
                     "STDP with groups != 1 has not been implemented."
                 )
-        super().__init__()
-        self.step_mode = step_mode
-        self.tau_pre = tau_pre
-        self.tau_post = tau_post
-        self.f_pre = f_pre
-        self.f_post = f_post
-        self.synapse = synapse
-        self.in_spike_monitor = monitor.InputMonitor(
-            synapse, function_on_input=torch.Tensor.detach
-        )
-        self.out_spike_monitor = monitor.OutputMonitor(
-            sn, function_on_output=torch.Tensor.detach
-        )
+        super().__init__(step_mode, synapse, sn, tau_pre, tau_post, f_pre, f_post)
 
-        self.register_memory("trace_pre", None)
-        self.register_memory("trace_post", None)
-
-    def reset(self) -> None:
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        *,
+        scale: float = 1.0,
+    ) -> tuple[tuple[torch.Tensor], tuple[object, ...]]:
         r"""
-        **API Language** - :ref:`中文 <STDPLearner.reset-cn>` | :ref:`English <STDPLearner.reset-en>`
+        **API Language** - :ref:`中文 <STDPLearner.single_step_functional_forward-cn>` | :ref:`English <STDPLearner.single_step_functional_forward-en>`
 
         ----
 
-        .. _STDPLearner.reset-cn:
+        .. _STDPLearner.single_step_functional_forward-cn:
 
         * **中文**
 
-        清空所有学习状态和活动记录，不修改权重、梯度、记录启停状态或已关闭状态。
+        计算一步 STDP 增量。卷积突触的 ``trace_pre`` 必须与填充后的输入同形。
+        保留监控器的记录，不写入权重梯度。
 
+        :param inputs: ``(pre, post)``，活动形状与突触输入输出一致。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: ``(trace_pre, trace_post)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
+        :type states: tuple[object, ...]
+        :param scale: 仅缩放增量，默认为 1。
+        :type scale: float
+        :return: ``((delta_w,), next_states)``，增量与权重同形。
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: 活动或状态形状不匹配。
 
         ----
 
-        .. _STDPLearner.reset-en:
+        .. _STDPLearner.single_step_functional_forward-en:
 
         * **English**
 
-        Clears all learning states and activity records without changing weights,
-        gradients, recording enablement or closed status.
+        Compute one STDP update. For convolutions, ``trace_pre`` must match
+        the shape of the padded input.
+        Leave monitor records and weight gradients unchanged.
+
+        :param inputs: ``(pre, post)`` with activities matching the synapse.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: ``(trace_pre, trace_post)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
+        :type states: tuple[object, ...]
+        :param scale: Scale only the update, default 1.
+        :type scale: float
+        :return: ``((delta_w,), next_states)`` with a weight-shaped update.
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: Incompatible activity or state shapes.
         """
-        super().reset()
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
-
-    def disable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <STDPLearner.disable-cn>` | :ref:`English <STDPLearner.disable-en>`
-
-        ----
-
-        .. _STDPLearner.disable-cn:
-
-        * **中文**
-
-        停止后续记录，不清空已有状态或记录，不移除钩子。
-
-
-        ----
-
-        .. _STDPLearner.disable-en:
-
-        * **English**
-
-        Stops subsequent recording without clearing states/records or removing hooks.
-        """
-        self.in_spike_monitor.disable()
-        self.out_spike_monitor.disable()
-
-    def enable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <STDPLearner.enable-cn>` | :ref:`English <STDPLearner.enable-en>`
-
-        ----
-
-        .. _STDPLearner.enable-cn:
-
-        * **中文**
-
-        启用后续记录，不清空已有状态或记录；已关闭的学习器不能重新启用。
-
-        :raises RuntimeError: 学习器已关闭。
-
-        ----
-
-        .. _STDPLearner.enable-en:
-
-        * **English**
-
-        Enables subsequent recording without clearing states/records; a closed learner
-        cannot be re-enabled.
-
-        :raises RuntimeError: The learner is closed.
-        """
-
-        _check_open(self)
-        self.in_spike_monitor.enable()
-        self.out_spike_monitor.enable()
-
-    def _single_step(self, pre: torch.Tensor, post: torch.Tensor) -> torch.Tensor:
+        pre, post = inputs
+        trace_pre, trace_post = states[:2]
         if isinstance(self.synapse, nn.Linear):
             rule = functional_learning.stdp_linear_step
             kwargs = {}
-        elif isinstance(self.synapse, (nn.Conv1d, nn.Conv2d)):
-            if self.synapse.groups != 1 or any(d != 1 for d in self.synapse.dilation):
-                raise NotImplementedError("STDP requires groups=1 and dilation=1.")
+        else:
             pre = _padded_conv_input(self.synapse, pre)
             rule = (
                 functional_learning.stdp_conv1d_step
@@ -311,14 +358,12 @@ class STDPLearner(base.MemoryModule):
                 else functional_learning.stdp_conv2d_step
             )
             kwargs = {"stride": self.synapse.stride}
-        else:
-            raise NotImplementedError(self.synapse)
-        delta, (self.trace_pre, self.trace_post) = rule(
+        delta, updated = rule(
             pre,
             post,
             (
-                _materialize_trace(self.trace_pre, pre),
-                _materialize_trace(self.trace_post, post),
+                _materialize_trace(trace_pre, pre),
+                _materialize_trace(trace_post, post),
             ),
             self.synapse.weight.detach(),
             tau_pre=self.tau_pre,
@@ -327,9 +372,102 @@ class STDPLearner(base.MemoryModule):
             f_post=self.f_post,
             **kwargs,
         )
-        return delta
+        return (delta if scale == 1.0 else delta * scale,), (*updated, *states[2:])
 
-    @torch.no_grad()
+    def multi_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        *,
+        scale: float = 1.0,
+    ) -> tuple[tuple[torch.Tensor], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <STDPLearner.multi_step_functional_forward-cn>` | :ref:`English <STDPLearner.multi_step_functional_forward-en>`
+
+        ----
+
+        .. _STDPLearner.multi_step_functional_forward-cn:
+
+        * **中文**
+
+        按时间顺序累加更新量。空序列保留初态并返回零增量。
+        保留监控器的记录，不写入权重梯度。
+
+        :param inputs: ``(pre_seq, post_seq)``，两者第 0 维均为时间维，长度必须相等。
+            每步的形状分别与突触的输入和输出一致。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: ``(trace_pre, trace_post)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
+        :type states: tuple[object, ...]
+        :param scale: 仅缩放增量，默认为 1。
+        :type scale: float
+        :return: ``((delta_w,), next_states)``，增量与权重同形。
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: 活动或状态形状不匹配。
+
+        ----
+
+        .. _STDPLearner.multi_step_functional_forward-en:
+
+        * **English**
+
+        Sum updates over time. Empty sequences preserve traces and return zero.
+        Leave monitor records and weight gradients unchanged.
+
+        :param inputs: ``(pre_seq, post_seq)`` with equal time lengths on axis 0. Each
+            step matches the synapse input and output shapes, respectively.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: ``(trace_pre, trace_post)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
+        :type states: tuple[object, ...]
+        :param scale: Scale only the update, default 1.
+        :type scale: float
+        :return: ``((delta_w,), next_states)`` with a weight-shaped update.
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: Incompatible activity or state shapes.
+        """
+        pre, post = inputs
+        weight = self.synapse.weight
+        if pre.ndim != weight.ndim + 1 or post.ndim != weight.ndim + 1:
+            raise ValueError("Multi-step spike dimensions do not match the synapse.")
+        if pre.shape[0] != post.shape[0]:
+            raise ValueError("Input and output time lengths differ.")
+        if pre.shape[1] != post.shape[1] or (
+            pre.shape[2] != weight.shape[1] or post.shape[2] != weight.shape[0]
+        ):
+            raise ValueError("Spike shapes do not match weight or batch dimensions.")
+        if pre.shape[0] == 0:
+            # No single-step rule will run its usual trace and layout checks.
+            if pre.device != weight.device or post.device != weight.device:
+                raise ValueError("Spikes and weight must be on the same device.")
+            pre_shape = pre.shape[1:]
+            if isinstance(self.synapse, (nn.Conv1d, nn.Conv2d)):
+                padded = _padded_conv_input(self.synapse, pre.flatten(0, 1))
+                pre_shape = (pre.shape[1], *padded.shape[1:])
+                spatial = tuple(
+                    (size - kernel) // stride + 1
+                    for size, kernel, stride in zip(
+                        pre_shape[2:], self.synapse.kernel_size, self.synapse.stride
+                    )
+                )
+                if post.shape[3:] != spatial:
+                    raise ValueError("Output spatial shape does not match the synapse.")
+            for trace, shape in zip(
+                states[:2], (pre_shape, post.shape[1:]), strict=True
+            ):
+                if isinstance(trace, torch.Tensor):
+                    if trace.device != weight.device:
+                        raise ValueError(
+                            "Traces and weight must be on the same device."
+                        )
+                    if trace.shape != shape:
+                        raise ValueError("Invalid trace shape for spike sequence.")
+        total = torch.zeros_like(weight)
+        for x, y in zip(pre, post):
+            (delta,), states = self.single_step_functional_forward((x, y), states)
+            total += delta
+        return (total if scale == 1.0 else total * scale,), states
+
     def step(self, on_grad: bool = True, scale: float = 1.0) -> Optional[torch.Tensor]:
         r"""
         **API Language** - :ref:`中文 <STDPLearner.step-cn>` | :ref:`English <STDPLearner.step-en>`
@@ -340,16 +478,19 @@ class STDPLearner(base.MemoryModule):
 
         * **中文**
 
-        在 no_grad 下计算并消费活动记录，保留学习状态；没有记录则返回 None，不推进状态。on_grad=True 将负的缩放更新量加到
-        weight.grad，返回 None；否则返回缩放更新量。两种形式均不直接修改权重。更新量 shape/dtype/device
-        与权重一致，无计算图。记录数量/形状错误在推进前失败；调制函数异常后需修正并 reset()。按
-        batch、卷积空间和时间求和，不取平均；多步按固定权重累计，不等价于逐步改权重。
+        按记录顺序计算 STDP 增量，对批次、卷积空间位置和时间求和。
+        所有时间步都使用同一组权重。
 
-        :param on_grad: 默认 True，叠加到 weight.grad；False 只返回更新量。
+        在 ``torch.no_grad()`` 下计算。成功后更新学习器的迹并清空记录。
+        若没有记录，返回 ``None``，状态保持不变。记录数量或形状错误时保留记录和原状态。
+        此调用不直接修改权重。更新量与权重的形状、数据类型和设备一致。
+
+        :param on_grad: 默认为 ``True``，从 ``weight.grad`` 中减去缩放后的更新量。
+            设为 ``False`` 时只返回更新量。
         :type on_grad: bool
         :param scale: 更新量乘数，默认 1；不改变 trace 的推进。
         :type scale: float
-        :return: on_grad=False 且有记录时返回更新量，否则 None。
+        :return: ``on_grad=False`` 且有记录时返回缩放后的更新量，否则返回 ``None``。
         :rtype: Optional[torch.Tensor]
         :raises RuntimeError: 已关闭或记录数量不一致。
         :raises ValueError: 活动、状态形状或 step_mode 不合法。
@@ -360,16 +501,17 @@ class STDPLearner(base.MemoryModule):
 
         * **English**
 
-        Computes under no_grad and consumes activity records, retaining learning states.
-        With no records, returns None without advancing state. on_grad=True adds the
-        negative scaled update to weight.grad and returns None; otherwise returns the
-        scaled update. Neither form changes weights directly. Updates match the weight
-        shape/dtype/device and have no graph. Count/shape errors fail before
-        advancement; correct modulation failures and reset(). Sums over batch,
-        convolution space and time without averaging; multi-step fixed-weight
-        accumulation is not equivalent to updating weights each step.
+        Sum STDP updates over the batch, spatial positions and time steps
+        in recording order. All steps use the same weights.
 
-        :param on_grad: True by default: add to weight.grad; False: only return the update.
+        Compute under ``torch.no_grad()``. On success, update the learner's traces
+        and clear the records. With no records, return ``None`` without advancing
+        state. Record count or shape errors leave the records and states intact.
+        The update matches the weight's shape, dtype and device. The weights
+        themselves stay unchanged.
+
+        :param on_grad: By default, subtract the scaled update from ``weight.grad``.
+            With ``False``, return the update without changing the gradient.
         :type on_grad: bool
         :param scale: Update multiplier, 1 by default; does not change trace advancement.
         :type scale: float
@@ -379,68 +521,10 @@ class STDPLearner(base.MemoryModule):
         :raises ValueError: Invalid activity/state shape or step_mode.
         """
 
-        _check_open(self)
-        length = len(self.in_spike_monitor.records)
-        if length != len(self.out_spike_monitor.records):
-            raise RuntimeError("Input and output monitor record counts differ.")
-        if length == 0:
-            return None
-        if self.step_mode not in ("s", "m"):
-            raise ValueError(self.step_mode)
-        if length > 1 or self.step_mode == "m":
-            _check_records(self)
-        delta_w = None
-        for pre, post in zip(
-            self.in_spike_monitor.records, self.out_spike_monitor.records
-        ):
-            if self.step_mode == "m":
-                dw = torch.zeros_like(self.synapse.weight)
-                for pre_t, post_t in zip(pre, post):
-                    dw += self._single_step(pre_t, post_t)
-            else:
-                dw = self._single_step(pre, post)
-            if scale != 1.0:
-                dw *= scale
-
-            delta_w = dw if delta_w is None else delta_w + dw
-
-        if on_grad:
-            _accumulate_weight_gradient(self.synapse, delta_w)
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
-        if not on_grad:
-            return delta_w
-
-    def close(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <STDPLearner.close-cn>` | :ref:`English <STDPLearner.close-en>`
-
-        ----
-
-        .. _STDPLearner.close-cn:
-
-        * **中文**
-
-        永久移除钩子，清空活动记录和所有学习状态，不修改权重或梯度。重复调用安全；关闭后 enable() 和 step() 抛出
-        RuntimeError，继续学习需重新创建学习器。
+        return self._step_records(on_grad, scale)
 
 
-        ----
-
-        .. _STDPLearner.close-en:
-
-        * **English**
-
-        Permanently removes hooks and clears records and all learning states without
-        changing weights or gradients. Idempotent; enable() and step() raise
-        RuntimeError afterwards. Create a new learner to resume.
-        """
-        self.in_spike_monitor.close()
-        self.out_spike_monitor.close()
-        self.reset()
-
-
-class MSTDPLearner(base.MemoryModule):
+class MSTDPLearner(_PlasticityLearner, base.SingleStepModule):
     def __init__(
         self,
         step_mode: str,
@@ -521,105 +605,98 @@ class MSTDPLearner(base.MemoryModule):
             raise NotImplementedError(
                 "Unsupported plasticity synapse: " + str(type(synapse))
             )
-        super().__init__()
-        self.step_mode = step_mode
-        self.tau_pre = tau_pre
-        self.tau_post = tau_post
-        self.f_pre = f_pre
-        self.f_post = f_post
-        self.synapse = synapse
-        self.in_spike_monitor = monitor.InputMonitor(
-            synapse, function_on_input=torch.Tensor.detach
-        )
-        self.out_spike_monitor = monitor.OutputMonitor(
-            sn, function_on_output=torch.Tensor.detach
-        )
-
-        self.register_memory("trace_pre", None)
-        self.register_memory("trace_post", None)
+        super().__init__(step_mode, synapse, sn, tau_pre, tau_post, f_pre, f_post)
         self.register_memory("eligibility", None)
 
-    def reset(self) -> None:
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]],
+        states: tuple[object, ...],
+        *,
+        scale: float = 1.0,
+    ) -> tuple[tuple[torch.Tensor], tuple[object, ...]]:
         r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.reset-cn>` | :ref:`English <MSTDPLearner.reset-en>`
+        **API Language** - :ref:`中文 <MSTDPLearner.single_step_functional_forward-cn>` | :ref:`English <MSTDPLearner.single_step_functional_forward-en>`
 
         ----
 
-        .. _MSTDPLearner.reset-cn:
+        .. _MSTDPLearner.single_step_functional_forward-cn:
 
         * **中文**
 
-        清空所有学习状态和活动记录，不修改权重、梯度、记录启停状态或已关闭状态。
+        奖励可以是标量，也可以是形状为 ``[N]`` 的逐样本奖励。
+        将每个样本的奖励乘以上一步的 ``eligibility``，再对批次求和。
+        保留监控器的记录，不写入权重梯度。
 
+        :param inputs: ``(pre, post, reward)``，活动形状与突触输入输出一致。
+        :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
+        :param states: ``(trace_pre, trace_post, eligibility)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
+        :type states: tuple[object, ...]
+        :param scale: 仅缩放增量，默认为 1。
+        :type scale: float
+        :return: ``((delta_w,), next_states)``，增量与权重同形。
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: 活动、状态或奖励形状不匹配。
 
         ----
 
-        .. _MSTDPLearner.reset-en:
+        .. _MSTDPLearner.single_step_functional_forward-en:
 
         * **English**
 
-        Clears all learning states and activity records without changing weights,
-        gradients, recording enablement or closed status.
+        Multiply the previous eligibility by a scalar or per-sample rewards
+        of shape ``[N]``, then sum over the batch.
+        Leave monitor records and weight gradients unchanged.
+
+        :param inputs: ``(pre, post, reward)`` with activities matching the synapse.
+        :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
+        :param states: ``(trace_pre, trace_post, eligibility)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
+        :type states: tuple[object, ...]
+        :param scale: Scale only the update, default 1.
+        :type scale: float
+        :return: ``((delta_w,), next_states)`` with a weight-shaped update.
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: Incompatible activity, state or reward shapes.
         """
-        super().reset()
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
+        pre, post, reward = inputs
+        trace_pre, trace_post, previous = states[:3]
+        eligibility, (trace_pre, trace_post) = functional_learning.mstdp_linear_step(
+            pre,
+            post,
+            (
+                _materialize_trace(trace_pre, pre),
+                _materialize_trace(trace_post, post),
+            ),
+            self.synapse.weight.detach(),
+            tau_pre=self.tau_pre,
+            tau_post=self.tau_post,
+            f_pre=self.f_pre,
+            f_post=self.f_post,
+        )
+        reward = torch.as_tensor(
+            reward, device=self.synapse.weight.device, dtype=self.synapse.weight.dtype
+        ).detach()
+        batch_size = pre.shape[0]
+        if reward.ndim != 0 and reward.shape != (batch_size,):
+            raise ValueError("MSTDP reward must be scalar or shaped [N].")
+        if previous is not None and previous.shape != eligibility.shape:
+            raise ValueError(
+                "Eligibility shape differs; reset before changing batch size."
+            )
+        if previous is None:
+            previous = torch.zeros_like(eligibility)
+        if previous.device != self.synapse.weight.device:
+            raise ValueError("Eligibility and weight must be on the same device.")
+        delta_w = (reward.reshape(-1, 1, 1) * previous).sum(0)
+        return (delta_w if scale == 1.0 else delta_w * scale,), (
+            trace_pre,
+            trace_post,
+            eligibility,
+            *states[3:],
+        )
 
-    def disable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.disable-cn>` | :ref:`English <MSTDPLearner.disable-en>`
-
-        ----
-
-        .. _MSTDPLearner.disable-cn:
-
-        * **中文**
-
-        停止后续记录，不清空已有状态或记录，不移除钩子。
-
-
-        ----
-
-        .. _MSTDPLearner.disable-en:
-
-        * **English**
-
-        Stops subsequent recording without clearing states/records or removing hooks.
-        """
-        self.in_spike_monitor.disable()
-        self.out_spike_monitor.disable()
-
-    def enable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.enable-cn>` | :ref:`English <MSTDPLearner.enable-en>`
-
-        ----
-
-        .. _MSTDPLearner.enable-cn:
-
-        * **中文**
-
-        启用后续记录，不清空已有状态或记录；已关闭的学习器不能重新启用。
-
-        :raises RuntimeError: 学习器已关闭。
-
-        ----
-
-        .. _MSTDPLearner.enable-en:
-
-        * **English**
-
-        Enables subsequent recording without clearing states/records; a closed learner
-        cannot be re-enabled.
-
-        :raises RuntimeError: The learner is closed.
-        """
-
-        _check_open(self)
-        self.in_spike_monitor.enable()
-        self.out_spike_monitor.enable()
-
-    @torch.no_grad()
     def step(
         self,
         reward: Union[float, torch.Tensor],
@@ -635,20 +712,24 @@ class MSTDPLearner(base.MemoryModule):
 
         * **中文**
 
-        在 no_grad 下计算并消费活动记录，保留学习状态；没有记录则返回 None，不推进状态。on_grad=True 将负的缩放更新量加到
-        weight.grad，返回 None；否则返回缩放更新量。两种形式均不直接修改权重。更新量 shape/dtype/device
-        与权重一致，无计算图。记录数量/形状错误在推进前失败；调制函数异常后需修正并 reset()。每次恰好一对活动。reward[t] 作用于
-        eligibility[t-1]；第一步更新为零。最终活动后的奖励需后续前向推进。按 batch 求和，更换 batch 大小前 reset()。
+        每次处理一对活动记录。将本步奖励乘以上一步的 ``eligibility``，再对批次求和。
+        更换批次大小前请调用 ``reset()``。
+        第一步的更新量为零。若奖励在最后一次前向之后才到达，需再运行一步前向。
+
+        在 ``torch.no_grad()`` 下计算。成功后更新学习器的迹并清空记录。
+        若没有记录，返回 ``None``，状态保持不变。记录数量或形状错误时保留记录和原状态。
+        此调用不直接修改权重。更新量与权重的形状、数据类型和设备一致。
 
         :param reward: 标量或 [N] 奖励；标量广播到每个样本。
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: 默认 True，叠加到 weight.grad；False 只返回更新量。
+        :param on_grad: 默认为 ``True``，从 ``weight.grad`` 中减去缩放后的更新量。
+            设为 ``False`` 时只返回更新量。
         :type on_grad: bool
         :param scale: 更新量乘数，默认 1；不改变 trace 的推进。
         :type scale: float
-        :return: on_grad=False 且有记录时返回更新量，否则 None。
+        :return: ``on_grad=False`` 且有记录时返回缩放后的更新量，否则返回 ``None``。
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: 已关闭、记录数量不一致，或 reward 学习器积压多对记录。
+        :raises RuntimeError: 学习器已关闭、记录数量不一致，或同一次调用有多对活动记录。
         :raises ValueError: 活动、状态或奖励形状不合法。
 
         ----
@@ -657,114 +738,36 @@ class MSTDPLearner(base.MemoryModule):
 
         * **English**
 
-        Computes under no_grad and consumes activity records, retaining learning states.
-        With no records, returns None without advancing state. on_grad=True adds the
-        negative scaled update to weight.grad and returns None; otherwise returns the
-        scaled update. Neither form changes weights directly. Updates match the weight
-        shape/dtype/device and have no graph. Count/shape errors fail before
-        advancement; correct modulation failures and reset(). Exactly one pair per call.
-        reward[t] acts on eligibility[t-1]; the first update is zero. Reward after final
-        activity needs a subsequent forward step. Sums over batch; reset() before
-        changing batch size.
+        Process one pair of records. Multiply the previous eligibility by the
+        current reward and sum over the batch. Call ``reset()`` before changing
+        the batch size.
+        The first update is zero. A reward arriving after the final activity
+        requires one more forward step.
+
+        Compute under ``torch.no_grad()``. On success, update the learner's traces
+        and clear the records. With no records, return ``None`` without advancing
+        state. Record count or shape errors leave the records and states intact.
+        The update matches the weight's shape, dtype and device. The weights
+        themselves stay unchanged.
 
         :param reward: Scalar or [N] reward; scalars apply to every sample.
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: True by default: add to weight.grad; False: only return the update.
+        :param on_grad: By default, subtract the scaled update from ``weight.grad``.
+            With ``False``, return the update without changing the gradient.
         :type on_grad: bool
         :param scale: Update multiplier, 1 by default; does not change trace advancement.
         :type scale: float
         :return: Update if on_grad=False and records exist; otherwise None.
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: Closed, mismatched counts, or multiple pending reward activity pairs.
+        :raises RuntimeError: The learner is closed, record counts differ, or more than
+            one activity pair is pending.
         :raises ValueError: Invalid activity, state or reward shape.
         """
 
-        _check_open(self)
-        count = len(self.in_spike_monitor.records)
-        if count != len(self.out_spike_monitor.records):
-            raise RuntimeError("Input and output monitor record counts differ.")
-        if count == 0:
-            return None
-        if count != 1:
-            raise RuntimeError(
-                "Reward learners require exactly one activity pair per step."
-            )
-        if self.step_mode != "s":
-            raise ValueError("Reward learners only support single-step mode.")
-        pre = self.in_spike_monitor.records[0]
-        post = self.out_spike_monitor.records[0]
-        eligibility, (trace_pre, trace_post) = functional_learning.mstdp_linear_step(
-            pre,
-            post,
-            (
-                _materialize_trace(self.trace_pre, pre),
-                _materialize_trace(self.trace_post, post),
-            ),
-            self.synapse.weight.detach(),
-            tau_pre=self.tau_pre,
-            tau_post=self.tau_post,
-            f_pre=self.f_pre,
-            f_post=self.f_post,
-        )
-        reward = torch.as_tensor(
-            reward, device=self.synapse.weight.device, dtype=self.synapse.weight.dtype
-        ).detach()
-        batch_size = pre.shape[0]
-        if reward.ndim != 0 and reward.shape != (batch_size,):
-            raise ValueError("MSTDP reward must be scalar or shaped [N].")
-        if self.eligibility is not None and self.eligibility.shape != eligibility.shape:
-            raise ValueError(
-                "Eligibility shape differs; reset before changing batch size."
-            )
-        previous = (
-            torch.zeros_like(eligibility)
-            if self.eligibility is None
-            else self.eligibility
-        )
-        if previous.device != self.synapse.weight.device:
-            raise ValueError("Eligibility and weight must be on the same device.")
-        delta_w = (reward.reshape(-1, 1, 1) * previous).sum(0)
-        self.trace_pre, self.trace_post = trace_pre, trace_post
-        self.eligibility = eligibility
-        if scale != 1.0:
-            delta_w *= scale
-        if on_grad:
-            _accumulate_weight_gradient(self.synapse, delta_w)
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
-        if not on_grad:
-            return delta_w
-
-    def close(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPLearner.close-cn>` | :ref:`English <MSTDPLearner.close-en>`
-
-        ----
-
-        .. _MSTDPLearner.close-cn:
-
-        * **中文**
-
-        永久移除钩子，清空活动记录和所有学习状态，不修改权重或梯度。重复调用安全；关闭后 enable() 和 step() 抛出
-        RuntimeError，继续学习需重新创建学习器。
+        return self._step_records(on_grad, scale, reward)
 
 
-        ----
-
-        .. _MSTDPLearner.close-en:
-
-        * **English**
-
-        Permanently removes hooks and clears records and all learning states without
-        changing weights or gradients. Idempotent; enable() and step() raise
-        RuntimeError afterwards. Create a new learner to resume.
-        """
-        self.in_spike_monitor.close()
-        self.out_spike_monitor.close()
-        self.reset()
-
-
-class MSTDPETLearner(base.MemoryModule):
+class MSTDPETLearner(_PlasticityLearner, base.SingleStepModule):
     def __init__(
         self,
         step_mode: str,
@@ -851,107 +854,102 @@ class MSTDPETLearner(base.MemoryModule):
                 "Unsupported plasticity synapse: " + str(type(synapse))
             )
         functional_learning._check_time_constants(tau_trace=tau_trace, exponential=True)
-        super().__init__()
-        self.step_mode = step_mode
-        self.tau_pre = tau_pre
-        self.tau_post = tau_post
+        super().__init__(step_mode, synapse, sn, tau_pre, tau_post, f_pre, f_post)
         self.tau_trace = tau_trace
-        self.f_pre = f_pre
-        self.f_post = f_post
-        self.synapse = synapse
-        self.in_spike_monitor = monitor.InputMonitor(
-            synapse, function_on_input=torch.Tensor.detach
-        )
-        self.out_spike_monitor = monitor.OutputMonitor(
-            sn, function_on_output=torch.Tensor.detach
-        )
-
-        self.register_memory("trace_pre", None)
-        self.register_memory("trace_post", None)
         self.register_memory("trace_e", None)
         self.register_memory("eligibility", None)
 
-    def reset(self) -> None:
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]],
+        states: tuple[object, ...],
+        *,
+        scale: float = 1.0,
+    ) -> tuple[tuple[torch.Tensor], tuple[object, ...]]:
         r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.reset-cn>` | :ref:`English <MSTDPETLearner.reset-en>`
+        **API Language** - :ref:`中文 <MSTDPETLearner.single_step_functional_forward-cn>` | :ref:`English <MSTDPETLearner.single_step_functional_forward-en>`
 
         ----
 
-        .. _MSTDPETLearner.reset-cn:
+        .. _MSTDPETLearner.single_step_functional_forward-cn:
 
         * **中文**
 
-        清空所有学习状态和活动记录，不修改权重、梯度、记录启停状态或已关闭状态。
+        用上一步的 ``eligibility`` 更新 ``trace_e``，再乘以标量奖励得到权重增量。
+        保留监控器的记录，不写入权重梯度。
 
+        :param inputs: ``(pre, post, reward)``，活动形状与突触输入输出一致。
+        :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
+        :param states: ``(trace_pre, trace_post, trace_e, eligibility)``，初始值均为 ``None``。
+            其后的突触状态原样返回。
+        :type states: tuple[object, ...]
+        :param scale: 仅缩放增量，默认为 1。
+        :type scale: float
+        :return: ``((delta_w,), next_states)``，增量与权重同形。
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: 活动、状态或奖励形状不匹配。
 
         ----
 
-        .. _MSTDPETLearner.reset-en:
+        .. _MSTDPETLearner.single_step_functional_forward-en:
 
         * **English**
 
-        Clears all learning states and activity records without changing weights,
-        gradients, recording enablement or closed status.
+        Update the eligibility trace from prior eligibility and apply a scalar reward.
+        Leave monitor records and weight gradients unchanged.
+
+        :param inputs: ``(pre, post, reward)`` with activities matching the synapse.
+        :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
+        :param states: ``(trace_pre, trace_post, trace_e, eligibility)``,
+            initially all ``None``. Any following synapse states pass through unchanged.
+        :type states: tuple[object, ...]
+        :param scale: Scale only the update, default 1.
+        :type scale: float
+        :return: ``((delta_w,), next_states)`` with a weight-shaped update.
+        :rtype: tuple[tuple[torch.Tensor], tuple[object, ...]]
+        :raises ValueError: Incompatible activity, state or reward shapes.
         """
-        super().reset()
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
+        pre, post, reward = inputs
+        trace_pre, trace_post, trace_e, previous = states[:4]
+        eligibility, (trace_pre, trace_post) = functional_learning.mstdpet_linear_step(
+            pre,
+            post,
+            (
+                _materialize_trace(trace_pre, pre),
+                _materialize_trace(trace_post, post),
+            ),
+            self.synapse.weight.detach(),
+            tau_pre=self.tau_pre,
+            tau_post=self.tau_post,
+            f_pre=self.f_pre,
+            f_post=self.f_post,
+        )
+        reward = torch.as_tensor(
+            reward, device=self.synapse.weight.device, dtype=self.synapse.weight.dtype
+        ).detach()
+        if reward.ndim != 0:
+            raise ValueError("MSTDPET reward must be scalar.")
+        for state in (previous, trace_e):
+            if state is not None and state.shape != self.synapse.weight.shape:
+                raise ValueError("Eligibility state shape differs from weight.")
+        if previous is None:
+            previous = torch.zeros_like(eligibility)
+        if trace_e is None:
+            trace_e = torch.zeros_like(eligibility)
+        delta_w, trace_e = functional_learning.mstdpet_reward_step(
+            reward,
+            previous,
+            trace_e,
+            tau_trace=self.tau_trace,
+        )
+        return (delta_w if scale == 1.0 else delta_w * scale,), (
+            trace_pre,
+            trace_post,
+            trace_e,
+            eligibility,
+            *states[4:],
+        )
 
-    def disable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.disable-cn>` | :ref:`English <MSTDPETLearner.disable-en>`
-
-        ----
-
-        .. _MSTDPETLearner.disable-cn:
-
-        * **中文**
-
-        停止后续记录，不清空已有状态或记录，不移除钩子。
-
-
-        ----
-
-        .. _MSTDPETLearner.disable-en:
-
-        * **English**
-
-        Stops subsequent recording without clearing states/records or removing hooks.
-        """
-        self.in_spike_monitor.disable()
-        self.out_spike_monitor.disable()
-
-    def enable(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.enable-cn>` | :ref:`English <MSTDPETLearner.enable-en>`
-
-        ----
-
-        .. _MSTDPETLearner.enable-cn:
-
-        * **中文**
-
-        启用后续记录，不清空已有状态或记录；已关闭的学习器不能重新启用。
-
-        :raises RuntimeError: 学习器已关闭。
-
-        ----
-
-        .. _MSTDPETLearner.enable-en:
-
-        * **English**
-
-        Enables subsequent recording without clearing states/records; a closed learner
-        cannot be re-enabled.
-
-        :raises RuntimeError: The learner is closed.
-        """
-
-        _check_open(self)
-        self.in_spike_monitor.enable()
-        self.out_spike_monitor.enable()
-
-    @torch.no_grad()
     def step(
         self,
         reward: Union[float, torch.Tensor],
@@ -967,22 +965,24 @@ class MSTDPETLearner(base.MemoryModule):
 
         * **中文**
 
-        在 no_grad 下计算并消费活动记录，保留学习状态；没有记录则返回 None，不推进状态。on_grad=True 将负的缩放更新量加到
-        weight.grad，返回 None；否则返回缩放更新量。两种形式均不直接修改权重。更新量 shape/dtype/device
-        与权重一致，无计算图。记录数量/形状错误在推进前失败；调制函数异常后需修正并 reset()。每次恰好一对活动。reward[t] 作用于
-        eligibility[t-1]；第一步更新为零。最终活动后的奖励需后续前向推进。先计算
-        trace_e[t]=exp(-1/tau_trace)*trace_e[t-1]+eligibility[t-1]/tau_trace，再乘
-        reward[t]，最后计算当前 eligibility。
+        每次处理一对活动记录。先将 ``trace_e`` 乘以 ``exp(-1 / tau_trace)``，
+        再加上 ``eligibility[t-1] / tau_trace``。更新量等于本步奖励乘以更新后的 ``trace_e``。
+        第一步的更新量为零。若奖励在最后一次前向之后才到达，需再运行一步前向。
+
+        在 ``torch.no_grad()`` 下计算。成功后更新学习器的迹并清空记录。
+        若没有记录，返回 ``None``，状态保持不变。记录数量或形状错误时保留记录和原状态。
+        此调用不直接修改权重。更新量与权重的形状、数据类型和设备一致。
 
         :param reward: 标量奖励。
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: 默认 True，叠加到 weight.grad；False 只返回更新量。
+        :param on_grad: 默认为 ``True``，从 ``weight.grad`` 中减去缩放后的更新量。
+            设为 ``False`` 时只返回更新量。
         :type on_grad: bool
         :param scale: 更新量乘数，默认 1；不改变 trace 的推进。
         :type scale: float
-        :return: on_grad=False 且有记录时返回更新量，否则 None。
+        :return: ``on_grad=False`` 且有记录时返回缩放后的更新量，否则返回 ``None``。
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: 已关闭、记录数量不一致，或 reward 学习器积压多对记录。
+        :raises RuntimeError: 学习器已关闭、记录数量不一致，或同一次调用有多对活动记录。
         :raises ValueError: 活动、状态或奖励形状不合法。
 
         ----
@@ -991,114 +991,30 @@ class MSTDPETLearner(base.MemoryModule):
 
         * **English**
 
-        Computes under no_grad and consumes activity records, retaining learning states.
-        With no records, returns None without advancing state. on_grad=True adds the
-        negative scaled update to weight.grad and returns None; otherwise returns the
-        scaled update. Neither form changes weights directly. Updates match the weight
-        shape/dtype/device and have no graph. Count/shape errors fail before
-        advancement; correct modulation failures and reset(). Exactly one pair per call.
-        reward[t] acts on eligibility[t-1]; the first update is zero. Reward after final
-        activity needs a subsequent forward step. First computes
-        trace_e[t]=exp(-1/tau_trace)*trace_e[t-1]+eligibility[t-1]/tau_trace, multiplies
-        by reward[t], then computes current eligibility.
+        Process one pair of records. Multiply ``trace_e`` by ``exp(-1 / tau_trace)``
+        and add ``eligibility[t-1] / tau_trace``. Multiply the updated trace by
+        the current reward to obtain the weight update.
+        The first update is zero. A reward arriving after the final activity
+        requires one more forward step.
+
+        Compute under ``torch.no_grad()``. On success, update the learner's traces
+        and clear the records. With no records, return ``None`` without advancing
+        state. Record count or shape errors leave the records and states intact.
+        The update matches the weight's shape, dtype and device. The weights
+        themselves stay unchanged.
 
         :param reward: Scalar reward.
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: True by default: add to weight.grad; False: only return the update.
+        :param on_grad: By default, subtract the scaled update from ``weight.grad``.
+            With ``False``, return the update without changing the gradient.
         :type on_grad: bool
         :param scale: Update multiplier, 1 by default; does not change trace advancement.
         :type scale: float
         :return: Update if on_grad=False and records exist; otherwise None.
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: Closed, mismatched counts, or multiple pending reward activity pairs.
+        :raises RuntimeError: The learner is closed, record counts differ, or more than
+            one activity pair is pending.
         :raises ValueError: Invalid activity, state or reward shape.
         """
 
-        _check_open(self)
-        count = len(self.in_spike_monitor.records)
-        if count != len(self.out_spike_monitor.records):
-            raise RuntimeError("Input and output monitor record counts differ.")
-        if count == 0:
-            return None
-        if count != 1:
-            raise RuntimeError(
-                "Reward learners require exactly one activity pair per step."
-            )
-        if self.step_mode != "s":
-            raise ValueError("Reward learners only support single-step mode.")
-        pre = self.in_spike_monitor.records[0]
-        post = self.out_spike_monitor.records[0]
-        eligibility, (trace_pre, trace_post) = functional_learning.mstdpet_linear_step(
-            pre,
-            post,
-            (
-                _materialize_trace(self.trace_pre, pre),
-                _materialize_trace(self.trace_post, post),
-            ),
-            self.synapse.weight.detach(),
-            tau_pre=self.tau_pre,
-            tau_post=self.tau_post,
-            f_pre=self.f_pre,
-            f_post=self.f_post,
-        )
-        reward = torch.as_tensor(
-            reward, device=self.synapse.weight.device, dtype=self.synapse.weight.dtype
-        ).detach()
-        if reward.ndim != 0:
-            raise ValueError("MSTDPET reward must be scalar.")
-        for state in (self.eligibility, self.trace_e):
-            if state is not None and state.shape != self.synapse.weight.shape:
-                raise ValueError("Eligibility state shape differs from weight.")
-        previous = (
-            torch.zeros_like(eligibility)
-            if self.eligibility is None
-            else self.eligibility
-        )
-        trace_e = (
-            torch.zeros_like(eligibility) if self.trace_e is None else self.trace_e
-        )
-        delta_w, trace_e = functional_learning.mstdpet_reward_step(
-            reward,
-            previous,
-            trace_e,
-            tau_trace=self.tau_trace,
-        )
-        self.trace_e = trace_e
-        self.trace_pre, self.trace_post = trace_pre, trace_post
-        self.eligibility = eligibility
-        if scale != 1.0:
-            delta_w *= scale
-        if on_grad:
-            _accumulate_weight_gradient(self.synapse, delta_w)
-        self.in_spike_monitor.clear_recorded_data()
-        self.out_spike_monitor.clear_recorded_data()
-        if not on_grad:
-            return delta_w
-
-    def close(self) -> None:
-        r"""
-        **API Language** - :ref:`中文 <MSTDPETLearner.close-cn>` | :ref:`English <MSTDPETLearner.close-en>`
-
-        ----
-
-        .. _MSTDPETLearner.close-cn:
-
-        * **中文**
-
-        永久移除钩子，清空活动记录和所有学习状态，不修改权重或梯度。重复调用安全；关闭后 enable() 和 step() 抛出
-        RuntimeError，继续学习需重新创建学习器。
-
-
-        ----
-
-        .. _MSTDPETLearner.close-en:
-
-        * **English**
-
-        Permanently removes hooks and clears records and all learning states without
-        changing weights or gradients. Idempotent; enable() and step() raise
-        RuntimeError afterwards. Create a new learner to resume.
-        """
-        self.in_spike_monitor.close()
-        self.out_spike_monitor.close()
-        self.reset()
+        return self._step_records(on_grad, scale, reward)

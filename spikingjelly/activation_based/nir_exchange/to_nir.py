@@ -599,18 +599,12 @@ def export_to_nir(
     mapper = _ModuleMapper(dt)
     module_map = mapper.map_dict
     tracer = _ExportTracer(tuple(module_map), fuse_bn)
-    # Voltage traces are outside registered memories and either FX pass can change them.
-    traces = [(m, m.v_seq) for m in net.modules() if isinstance(m, neuron.BaseNode)]
-    try:
-        if fuse_bn and (
-            not tracer.is_library_root(net)
-            or (type(net) is layer.StepModeContainer and net.step_mode == "s")
-        ):
-            net = fuse_conv_bn_eval_modules(net)
-        gm = mapper.trace_with_shapes(net, example_input, tracer)
-    finally:
-        for module, trace in traces:
-            module.v_seq = trace
+    if fuse_bn and (
+        not tracer.is_library_root(net)
+        or (type(net) is layer.StepModeContainer and net.step_mode == "s")
+    ):
+        net = fuse_conv_bn_eval_modules(net)
+    gm = mapper.trace_with_shapes(net, example_input, tracer)
 
     if type(net) in module_map:
         graph = module_map[type(net)](net)

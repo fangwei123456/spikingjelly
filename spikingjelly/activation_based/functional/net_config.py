@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Iterator
+
 import torch.nn as nn
 
 from ...logger import logger
@@ -123,11 +125,8 @@ def reset_net(net: nn.Module) -> None:
 
     * **中文**
 
-    重置 ``net`` 中所有可重置模块的状态。
-
-    该函数会遍历 ``net.modules()`` 中的所有子模块；若某个子模块实现了
-    可调用的 ``reset``，则调用该方法，包括符合条件的 ``net`` 自身。
-    共享模块按 ``modules()`` 的规则去重。对于不是
+    遍历 ``net`` 本身及其所有子模块，对提供了 ``reset()`` 的模块各调用一次。
+    即使同一个模块出现在多条路径上，也只重置一次。对于不是
     :class:`~spikingjelly.activation_based.base.MemoryModule` 但实现了
     ``reset()`` 的模块，此函数仍会调用 ``reset()``，同时记录告警。
 
@@ -147,11 +146,9 @@ def reset_net(net: nn.Module) -> None:
 
     * **English**
 
-    Reset the states of all resettable modules in ``net``.
-
-    This function iterates over ``net.modules()`` and calls ``reset()`` on each
-    module with a callable ``reset``, including ``net`` itself when eligible.
-    Shared modules are deduplicated by ``modules()``. If a module is not an instance of
+    Visit ``net`` and all its descendants. Call ``reset()`` once on each
+    module that implements it, even if several paths lead to the same module.
+    If a module is not an instance of
     :class:`~spikingjelly.activation_based.base.MemoryModule` but still defines
     ``reset()``, the function will still call it and emit a warning.
 
@@ -171,6 +168,15 @@ def reset_net(net: nn.Module) -> None:
     reset_collected_modules(collect_reset_modules(net))
 
 
+def _step_mode_modules(net: nn.Module) -> Iterator[nn.Module]:
+    modules = [net]
+    while modules:
+        m = modules.pop()
+        yield m
+        if getattr(type(m), "_set_step_mode_visits_children", True):
+            modules.extend(reversed(tuple(m.children())))
+
+
 def set_step_mode(net: nn.Module, step_mode: str):
     r"""
     **API Language** - :ref:`中文 <set_step_mode-cn>` | :ref:`English <set_step_mode-en>`
@@ -181,36 +187,25 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **中文**
 
-    将 ``net`` 中所有具有 ``step_mode`` 属性的模块的步进模式设置为
-    ``step_mode`` 。
+    从 ``net`` 开始，设置所有具有 ``step_mode`` 属性的模块，包括普通
+    ``nn.Sequential`` 中的层。遇到自行调度子模块的容器时，函数切换容器本身，
+    跳过它的子模块，继续处理其他分支。
+
+    只想切换当前模块时，可直接给 ``module.step_mode`` 赋值。
+    ``StepModule`` 的默认实现不会访问子模块。
+
+    :param net: 要切换模式的网络或子模块。
+    :type net: torch.nn.Module
+    :param step_mode: ``"s"`` 表示单步，``"m"`` 表示多步。
+    :type step_mode: str
+    :raises ValueError: 模块不支持所请求的模式，例如将 ``MultiStepContainer``
+        切换为 ``"s"``。此前已修改的模块保留新模式。
 
     .. note::
 
-        :class:`StepModeContainer <spikingjelly.activation_based.layer.container.StepModeContainer>`,
-        :class:`MultiStepContainer <spikingjelly.activation_based.layer.container.MultiStepContainer>`,
-        :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
-        :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
-        :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
-        :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
-        :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
-        的子模块（不包含包装器本身）的 ``step_mode`` 不会被改变。
-
-    若某个模块具有 ``step_mode`` 属性但不是
-    :class:`~spikingjelly.activation_based.base.StepModule`，则该函数仍会尝试赋值，
-    同时记录告警。此时不会执行 ``StepModule`` 的步进模式校验，但模块自身的 setter
-    仍可能校验该值。若希望该模块遵循步进模式约定，请让其继承
-    :class:`~spikingjelly.activation_based.base.StepModule` （或
-    :class:`~spikingjelly.activation_based.base.MemoryModule`），并在调用本函数前初始化
-    有效的 ``step_mode``。
-
-    :param net: 一个神经网络
-    :type net: torch.nn.Module
-
-    :param step_mode: 's' (单步模式) 或 'm' (多步模式)
-    :type step_mode: str
-
-
-    :raises ValueError: 若某个模块的 ``step_mode`` setter 不接受给定的 ``step_mode``，则该异常会原样向上传播
+        若模块有 ``step_mode`` 属性但未继承
+        :class:`~spikingjelly.activation_based.base.StepModule`，函数会记录警告，
+        仍会尝试赋值。该模块自行决定是否接受这个值。
 
     ----
 
@@ -218,65 +213,29 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **English**
 
-    Set ``step_mode`` to ``step_mode`` for all modules in ``net`` that expose a
-    ``step_mode`` attribute.
+    Starting at ``net``, set each module's ``step_mode`` if present, including
+    layers inside a plain ``nn.Sequential``. When a container schedules its
+    own children, the function switches the container, skips its children
+    and continues with other branches.
 
-    .. admonition:: Note
-        :class: note
+    To switch one module, assign ``module.step_mode`` directly. The default
+    ``StepModule`` setter never visits children.
 
-        The submodule (not including the container itself) of
-        :class:`StepModeContainer <spikingjelly.activation_based.layer.container.StepModeContainer>`,
-        :class:`MultiStepContainer <spikingjelly.activation_based.layer.container.MultiStepContainer>`,
-        :class:`SeqToANNContainer <spikingjelly.activation_based.layer.container.SeqToANNContainer>`,
-        :class:`TLastMultiStepContainer <spikingjelly.activation_based.layer.container.TLastMultiStepContainer>`,
-        :class:`TLastSeqToANNContainer <spikingjelly.activation_based.layer.container.TLastSeqToANNContainer>`,
-        :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.container.ElementWiseRecurrentContainer>`,
-        :class:`LinearRecurrentContainer <spikingjelly.activation_based.layer.container.LinearRecurrentContainer>`
-        will not be changed.
-
-    If a module has a ``step_mode`` attribute but is not an instance of
-    :class:`~spikingjelly.activation_based.base.StepModule`, the function still
-    attempts to assign the new value and emits a warning. In that case, the
-    ``StepModule`` validation is not applied, although the module's own setter
-    may still validate the value. Inherit from
-    :class:`~spikingjelly.activation_based.base.StepModule` (or
-    :class:`~spikingjelly.activation_based.base.MemoryModule`) and initialize a
-    valid ``step_mode`` before calling this function if the module should follow
-    the step-mode contract.
-
-    :param net: a network
-    :type net: nn.Module
-
-    :param step_mode: 's' (single-step) or 'm' (multi-step)
+    :param net: Network or submodule to configure.
+    :type net: torch.nn.Module
+    :param step_mode: ``"s"`` for one step or ``"m"`` for a sequence.
     :type step_mode: str
+    :raises ValueError: A module rejects the requested mode, for example
+        ``"s"`` on a ``MultiStepContainer``. Earlier changes remain in effect.
 
+    .. note::
 
-    :raises ValueError: Propagated if a module rejects the provided ``step_mode`` in its setter
+        If a module exposes ``step_mode`` without inheriting from
+        :class:`~spikingjelly.activation_based.base.StepModule`, this function
+        logs a warning and still attempts the assignment. The module may
+        validate the value itself.
     """
-    from ..layer import (
-        ElementWiseRecurrentContainer,
-        LinearRecurrentContainer,
-        MultiStepContainer,
-        SeqToANNContainer,
-        StepModeContainer,
-        TLastMultiStepContainer,
-        TLastSeqToANNContainer,
-    )
-
-    keep_step_mode_instance = (
-        StepModeContainer,
-        MultiStepContainer,
-        SeqToANNContainer,
-        TLastMultiStepContainer,
-        TLastSeqToANNContainer,
-        ElementWiseRecurrentContainer,
-        LinearRecurrentContainer,
-    )
-    # step_mode of sub-modules in keep_step_mode_instance will not be changed
-
-    modules = [net]
-    while modules:
-        m = modules.pop()
+    for m in _step_mode_modules(net):
         if hasattr(m, "step_mode"):
             if not isinstance(m, base.StepModule):
                 logger.warning(
@@ -290,8 +249,6 @@ def set_step_mode(net: nn.Module, step_mode: str):
                     step_mode,
                 )
             m.step_mode = step_mode
-        if not isinstance(m, keep_step_mode_instance):
-            modules.extend(reversed(tuple(m.children())))
 
 
 def detach_net(net: nn.Module):
@@ -304,9 +261,9 @@ def detach_net(net: nn.Module):
 
     * **中文**
 
-    将 ``net`` 中各有状态模块与之前时间步的计算图断开。
+    将 ``net`` 及其子模块中的状态与之前时间步的计算图断开。
 
-    该函数会遍历 ``net.modules()`` 中的所有子模块；若某个子模块实现了
+    该函数遍历 ``net.modules()``，其中包括 ``net`` 本身。若某个模块实现了
     ``detach()`` 方法，则调用该方法。对于不是
     :class:`~spikingjelly.activation_based.base.MemoryModule` 但实现了
     ``detach()`` 的模块，此函数仍会调用 ``detach()``，同时记录告警。
@@ -323,11 +280,10 @@ def detach_net(net: nn.Module):
 
     * **English**
 
-    Detach stateful modules in ``net`` from the computation graphs of previous
-    time steps.
+    Detach temporal states in ``net`` and its children from previous time steps.
 
-    This function iterates over ``net.modules()`` and calls ``detach()`` on each
-    submodule that implements it. If a submodule is not an instance of
+    This function visits ``net`` itself and its descendants via ``net.modules()``
+    and calls ``detach()`` on each module that implements it. If a submodule is not an instance of
     :class:`~spikingjelly.activation_based.base.MemoryModule` but still defines
     ``detach()``, the function will still call it and emit a warning.
 

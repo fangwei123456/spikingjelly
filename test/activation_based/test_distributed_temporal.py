@@ -2,7 +2,7 @@ import pytest
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from spikingjelly.activation_based import neuron
+from spikingjelly.activation_based import base, layer, neuron
 from spikingjelly.activation_based.distributed.llm.temporal import (
     pack_time_batch,
     run_functional_sequence,
@@ -46,3 +46,17 @@ def test_run_functional_sequence_restarts_without_mutating_module_state():
     recomputed.sum().backward()
     torch.testing.assert_close(eager_input.grad, checkpoint_input.grad)
     torch.testing.assert_close(module.v, torch.tensor(9.0))
+
+
+def test_functional_window_resets_descendants_without_replacing_live_state():
+    node = neuron.IFNode()
+    node.set_reset_value("v", 0.5)
+    module = layer.ElementWiseRecurrentContainer(
+        torch.nn.Sequential(node), torch.add, step_mode="m"
+    )
+    x = torch.full((2, 1), 0.625)
+    module(x)
+    live = tuple(base.extract_memories(module))
+    (out,) = run_functional_sequence(module, (x,))
+    torch.testing.assert_close(out, torch.ones_like(x))
+    assert all(a is b for a, b in zip(live, base.memories(module)))

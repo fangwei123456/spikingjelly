@@ -20,6 +20,16 @@ class NonSpikingLIFNode(neuron.SimpleLIFNode):
         self.neuronal_charge(x)
         return self.v
 
+    def single_step_functional_forward(
+        self,
+        inputs: tuple[torch.Tensor, ...],
+        states: tuple[object, ...],
+        **kwargs: object,
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        (v,) = states
+        v = self._charge(inputs[0], v)
+        return (v,), (v,)
+
 
 # Neural Network
 class ActorCritic(nn.Module):

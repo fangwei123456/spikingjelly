@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from spikingjelly.activation_based import (
+    base,
     functional,
     lava_exchange,
     layer,
@@ -1002,6 +1003,30 @@ def test_cuba_sequence_caches_are_not_functional_states():
     for actual, expected in zip(module._memories.values(), updated_states):
         if isinstance(actual, torch.Tensor):
             torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_cuba_replay_restores_both_traces(fail):
+    node = lava_exchange.CubaLIFNode(
+        0.25, 0.5, step_mode="m", store_v_seq=True, store_i_seq=True
+    )
+    initial = tuple(base.extract_memories(node))
+    node(torch.ones(3, 2, 4))
+    voltage, current = node.v_seq, node.i_seq
+    replay = base.to_functional_forward(node)
+    inputs = (torch.zeros(2, 2, 4),)
+
+    def fail_after_forward(*args):
+        raise RuntimeError("hook failed")
+
+    if fail:
+        node.register_forward_hook(fail_after_forward)
+        with pytest.raises(RuntimeError, match="hook failed"):
+            replay(inputs, initial)
+    else:
+        replay(inputs, initial)
+    assert node.v_seq is voltage
+    assert node.i_seq is current
 
 
 def test_cuba_store_v_seq_accumulates_across_single_steps_until_reset():

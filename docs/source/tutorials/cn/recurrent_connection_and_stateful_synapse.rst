@@ -12,10 +12,17 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 .. image:: ../../_static/tutorials/15_recurrent_connection_and_stateful_synapse/SRNN_example.*
     :width: 100%
 
-你可以给神经元增加一个回路，使它在 :math:`t` 时刻的输出 :math:`s[t]`，\
-会与下一个时刻的外界输入 :math:`x[t+1]` 相加，共同作为输入。这可以由 :class:`spikingjelly.activation_based.layer.ElementWiseRecurrentContainer` \
-实现。 :class:`ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.ElementWiseRecurrentContainer>` 是一个包装器，\
-给输入和输出形状相同的 ``sub_module`` 增加自连接。连接的形式可以使用用户自定义的逐元素函数操作 :math:`z=f(y, x)` 来实现。记 :math:`x[t]` 为 :math:`t` 时刻整个模块的输入，:math:`i[t]` 和 :math:`y[t]` 是 ``sub_module`` 的输入和输出（注意 :math:`y[t]` 同时也是整个模块的输出），则
+:class:`~spikingjelly.activation_based.layer.ElementWiseRecurrentContainer`
+先计算 ``element_wise_function(previous, current)``，再将结果传给子模块。
+每步输入和输出的形状必须相同。
+
+有状态的反馈请使用支持显式前向的模块。构造容器时会检查模块接口，
+但自定义动力学还需用 ``net.functional_forward`` 验证。例如，只重写
+``SimpleIFNode.neuronal_charge`` 会在显式调用时抛出 ``NotImplementedError``。
+请同时实现 ``single_step_functional_forward``，见 :doc:`neuron`。
+
+记本步外部输入为 :math:`x[t]`，子模块的输入和输出分别为 :math:`i[t]` 和
+:math:`y[t]`，则
 
 .. math::
 
@@ -29,7 +36,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 
     i[t] = x[t] + y[t-1].
 
-输入序列为 :math:`x[t]=[1.5, 0, ..., 0]`：
+第一个时间步输入 1.5，后续时间步的外部输入均为 0。
 
 .. code-block:: python
 
@@ -39,10 +46,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
     T = 8
     N = 1
 
-    def element_wise_add(y, x):
-        return x + y
-
-    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), element_wise_add)
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add)
     print(net)
     x = torch.zeros([T, N])
     x[0] = 1.5
@@ -51,7 +55,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 
     functional.reset_net(net)
 
-模块结构中的函数地址随运行变化，其后的脉冲输出为：
+脉冲输出如下。
 
 .. code-block:: bash
 
@@ -64,9 +68,20 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
     6 x[t]=tensor([0.]), s[t]=tensor([1.])
     7 x[t]=tensor([0.]), s[t]=tensor([1.])
 
-可以发现，由于存在自连接，即便 :math:`t \ge 1` 时 :math:`x[t]=0`，由于输出的脉冲能传回到输入，神经元也能持续释放脉冲。
+第一步的脉冲会反馈到下一步。即使后续外部输入均为零，神经元仍能持续发放脉冲。
 
-可以使用 :class:`spikingjelly.activation_based.layer.LinearRecurrentContainer` 实现更复杂的全连接形式的自连接。
+容器在 ``y`` 中保存反馈，神经元在 ``sub_module.v`` 中保存膜电位。
+``net.reset()`` 仅清除反馈。用 ``functional.reset_net(net)`` 重置两者，
+用 ``functional.detach_net(net)`` 同时截断两条梯度路径。
+
+若普通前向在序列中途失败，请在复用前重置网络。
+``functional_forward`` 保留模块状态，前提是普通回调不读写时间状态。
+重放示例见 :doc:`../../APIs/spikingjelly.activation_based.base`。
+
+:class:`~spikingjelly.activation_based.layer.LinearRecurrentContainer`
+将当前输入与上一步输出拼接后进行线性投影。
+当 ``bias=False`` 且权重固定为 :math:`[I\;R]` 时，
+子模块输入的每一行是 :math:`x[t]+y[t-1]R^\top`。
 
 有状态的突触
 -----------------------
