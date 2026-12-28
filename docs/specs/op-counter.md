@@ -28,7 +28,8 @@ depends-on: [neuron]
   Reset the model before profiling an independent sequence. The inference models
   do not estimate the cost of training traces. Training pairs bypass the
   projection hook. Lemaire rejects them before the forward in strict mode
-  and reports the missing projection energy otherwise.
+  and reports the missing projection energy otherwise. SpikeSim rejects
+  a training-mode model in strict mode and warns in non-strict mode.
 - The logical memory counter charges an online pair for projection reads during
   training and the projection itself during evaluation. The neuron state counter
   tracks each layer's initial voltage even when other state tensors are live.

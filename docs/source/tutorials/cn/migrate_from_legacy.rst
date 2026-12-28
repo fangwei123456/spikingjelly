@@ -8,7 +8,7 @@ English version: :doc:`../en/migrate_from_legacy`
 升级前请查阅所用版本对应的章节。次版本可能需要迁移；保留 2.0 接口时可固定
 ``spikingjelly>=2.0,<2.1``。
 
-从 2.1 迁移在线学习模型
+迁移 2.1.0 版在线学习模型
 -------------------------------------------
 
 * 用 ``nn.Sequential`` 替换 ``layer.OTTTSequential``，将

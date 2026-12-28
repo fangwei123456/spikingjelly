@@ -339,6 +339,7 @@ class DPETLIF(_ProjectedLIF):
         权重梯度使用输入迹 ``trace``。有偏置时，标量 ``bias_trace`` 用本地批次的
         平均衰减更新，因此梯度可能随分批方式变化。输入梯度只经过当前步。
         偏置迹在输入设备上更新，FP64 输入使用 FP64，其余使用 FP32。
+        偏置迹在构造时登记。给投影添加或移除偏置后须重新构造配对层。
         迹始终断图，训练时直接使用有效权重，跳过投影前向钩子。
         评估只更新电压。独立序列间调用
         :func:`~spikingjelly.activation_based.functional.reset_net` 清零电压并清空迹和历史。
@@ -359,7 +360,7 @@ class DPETLIF(_ProjectedLIF):
         :type store_v_seq: bool
         :raises TypeError: 投影或替代函数类型不受支持或持有时间状态。
         :raises ValueError: 步进模式、填充、时间常数、
-            阈值、状态数量、形状或替代函数配置无效。
+            阈值、状态数量、形状或替代函数配置无效，或构造后增删了投影偏置。
 
         ----
 
@@ -378,7 +379,8 @@ class DPETLIF(_ProjectedLIF):
         present, uses a scalar ``bias_trace`` updated with the local batch mean decay,
         so batch partitioning can affect gradients. Input gradients are instantaneous.
         Bias traces update on the input device in FP64 for FP64 inputs,
-        otherwise in FP32.
+        otherwise in FP32. Adding or removing a projection bias requires a new
+        pair because the bias trace is registered at construction.
         Traces are detached. Training uses effective weights directly, bypassing
         projection forward hooks. Evaluation advances only voltage. Call
         :func:`~spikingjelly.activation_based.functional.reset_net` between independent
@@ -401,8 +403,9 @@ class DPETLIF(_ProjectedLIF):
             Enabling this copies the history every step.
         :type store_v_seq: bool
         :raises TypeError: Unsupported or stateful projection or surrogate.
-        :raises ValueError: Invalid surrogate settings, step mode,
-            padding, time constant, threshold, state count or shape.
+        :raises ValueError: Invalid surrogate settings, step mode, padding, time
+            constant, threshold, state count or shape, or a bias added or removed
+            after construction.
         """
         super().__init__(
             projection,
@@ -434,7 +437,11 @@ class DPETLIF(_ProjectedLIF):
     def _check_history(self, x, states):
         super()._check_history(x, states)
         trace, phi = states[1:3]
-        biased = self.projection.bias is not None
+        biased = "bias_trace" in self._memories
+        if biased != (self.projection.bias is not None):
+            raise ValueError(
+                "Rebuild DPETLIF after adding or removing a projection bias"
+            )
         bias_trace = states[3] if biased else None
         if trace is None:
             if phi is not None or bias_trace is not None:

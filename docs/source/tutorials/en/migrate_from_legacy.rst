@@ -8,7 +8,7 @@ Author: `fangwei123456 <https://github.com/fangwei123456>`_
 Check the section for your installed version before upgrading. Minor versions may
 require migration; pin ``spikingjelly>=2.0,<2.1`` to retain the 2.0 interfaces.
 
-Migrating online models from 2.1
+Migrating 2.1.0 online learning models
 -------------------------------------------
 
 * Replace ``layer.OTTTSequential`` with ``nn.Sequential`` and combine

@@ -510,6 +510,15 @@ def test_dpet_rejects_inconsistent_explicit_history(training):
     assert tuple(net.memories()) == (0.0, None, None, None)
 
 
+@pytest.mark.parametrize("bias", [True, False])
+def test_dpet_rejects_changes_to_projection_bias_layout(bias):
+    projection = nn.Linear(3, 2, bias=bias)
+    cell = layer.DPETLIF(projection)
+    projection.bias = None if bias else nn.Parameter(torch.zeros(2))
+    with pytest.raises(ValueError, match="bias"):
+        cell(torch.ones(2, 3))
+
+
 def test_dpet_resumes_explicit_traces_on_the_current_device():
     source = "cuda" if torch.cuda.is_available() else "cpu"
     net = layer.DPETLIF(nn.Linear(3, 2, dtype=torch.float64, device=source))
