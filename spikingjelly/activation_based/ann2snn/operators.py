@@ -2398,7 +2398,7 @@ def _attention_step(
 
 
 class TDMultiheadAttention(base.MemoryModule):
-    set_step_mode_visits_children = False
+    _set_step_mode_visits_children = False
 
     def __init__(
         self,

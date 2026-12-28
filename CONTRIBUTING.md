@@ -81,11 +81,9 @@ You may want to directly sync your virtual environment through `uv sync --extra 
 New code should be readable, **well-documented**, and maintainable. Public APIs should include clear docstrings. Please follow the docstring style of other modules in SpikingJelly.
 
 Use `nn.Module` for ordinary composition. `StepModule` and `MemoryModule` can
-nest. The default `step_mode` setter changes only the current module.
-To configure a network, call `functional.set_step_mode(net, mode)`. It sets
-the current module's mode before visiting its children. Set
-`set_step_mode_visits_children = False` on a container to skip its children,
-for example when a recurrent container feeds them one step at a time.
+nest. Assign `module.step_mode` locally or call `functional.set_step_mode`
+for a network. Containers that schedule their children declare
+`_set_step_mode_visits_children = False` on the class.
 
 Each concrete `MemoryModule` must implement explicit transitions for its
 supported modes. Keep the flat state order fixed after construction. In a

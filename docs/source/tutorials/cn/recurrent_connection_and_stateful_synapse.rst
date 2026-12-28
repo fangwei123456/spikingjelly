@@ -16,10 +16,9 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 先计算 ``element_wise_function(previous, current)``，再将结果传给子模块。
 每步输入和输出的形状必须相同。
 
-有状态的子模块和反馈函数需要提供显式前向接口。构造容器时会检查这些接口，
-对于普通的 ``nn.Sequential`` 则逐层检查。构造成功后，还应实际调用一次
-``net.functional_forward``。例如，若继承 ``SimpleIFNode`` 并只重写
-``neuronal_charge``，构造容器时不会报错，但显式调用会抛出 ``NotImplementedError``。
+有状态的反馈请使用支持显式前向的模块。构造容器时会检查模块接口，
+但自定义动力学还需用 ``net.functional_forward`` 验证。例如，只重写
+``SimpleIFNode.neuronal_charge`` 会在显式调用时抛出 ``NotImplementedError``。
 请同时实现 ``single_step_functional_forward``，见 :doc:`neuron`。
 
 记本步外部输入为 :math:`x[t]`，子模块的输入和输出分别为 :math:`i[t]` 和
@@ -76,7 +75,7 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 用 ``functional.detach_net(net)`` 同时截断两条梯度路径。
 
 若普通前向在序列中途失败，请在复用前重置网络。
-原生 ``functional_forward`` 不修改已登记的状态。
+``functional_forward`` 保留模块状态，前提是普通回调不读写时间状态。
 重放示例见 :doc:`../../APIs/spikingjelly.activation_based.base`。
 
 :class:`~spikingjelly.activation_based.layer.LinearRecurrentContainer`

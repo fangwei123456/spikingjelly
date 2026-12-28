@@ -20,23 +20,9 @@ class StepModule:
     ``StepModule`` 默认使用单步模式。子类可以指定自己的默认模式，
     例如 :class:`MultiStepModule` 只支持多步模式。
 
-    按照 ``StepModule`` 的默认实现，直接写 ``module.step_mode = "m"``
-    只会修改 ``module`` 自身的模式。即使 ``set_step_mode_visits_children``
-    为 ``True``，子模块的模式也保持不变。
-
-    要同时切换多层的模式，请调用
-    :func:`functional.set_step_mode <spikingjelly.activation_based.functional.net_config.set_step_mode>`。
-    这个函数先设置当前模块的模式，再根据 ``set_step_mode_visits_children``
-    决定是否继续访问子模块。
-
-    * 默认值为 ``True``，函数会继续访问子模块。
-    * 设为 ``False`` 时，函数会跳过子模块，继续处理网络的其他分支。
-
-    例如，循环容器将这个属性设为 ``False``。调用
-    ``functional.set_step_mode(container, "m")`` 后，容器接收整段序列，
-    每次只把一个时间步传给内部神经元，因此神经元仍使用单步模式。
-
-    容器在构造时检查单步模式，也遵循相同的遍历规则。
+    直接写 ``module.step_mode = "m"`` 时，``StepModule`` 默认只切换当前模块。
+    要同时切换子模块，请调用 ``functional.set_step_mode(module, "m")``。
+    循环容器会逐步调用内部神经元，因此函数只切换容器，神经元仍按单步运行。
 
     ----
 
@@ -49,28 +35,13 @@ class StepModule:
     Subclasses can set their own default. For example, :class:`MultiStepModule`
     supports only multi-step mode.
 
-    With the default ``StepModule`` setter, ``module.step_mode = "m"`` changes
-    only ``module``. Its children keep their modes even when
-    ``set_step_mode_visits_children`` is ``True``.
-
-    To switch several layers at once, call
-    :func:`functional.set_step_mode <spikingjelly.activation_based.functional.net_config.set_step_mode>`.
-    The function sets the current module's mode, then checks
-    ``set_step_mode_visits_children`` to decide whether to visit the children.
-
-    * ``True`` (default) means visit the children.
-    * ``False`` means skip the children and continue with other branches.
-
-    For example, a recurrent container sets this flag to ``False``. After
-    ``functional.set_step_mode(container, "m")``, the container accepts a whole
-    sequence and feeds its neuron one step at a time. The neuron stays in
-    single-step mode.
-
-    Containers follow the same traversal rules when checking for single-step
-    layers at construction.
+    By default, ``module.step_mode = "m"`` changes only that module.
+    Call ``functional.set_step_mode(module, "m")`` to include its children.
+    A recurrent container feeds its neuron one step at a time, so the
+    function switches the container and leaves the neuron in single-step mode.
     """
 
-    set_step_mode_visits_children = True
+    _set_step_mode_visits_children = True
     _step_mode = "s"
 
     def supported_step_mode(self) -> Tuple[str]:
@@ -767,15 +738,12 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        先调用 :meth:`materialize_states`，再按当前 ``step_mode`` 调用单步或
-        多步显式前向。按 :func:`extract_memories` 的扁平顺序传入并返回整棵子树
-        的状态，每个队列占一项。此调用不更新登记的状态。
-        自定义单步或多步方法时，队列状态可以是 ``TensorQueue``、列表或元组。
-        普通前向默认直接传入模块内部的 ``TensorQueue``。更新队列时请返回新序列，
-        例如 ``[*history, x]``。不要原地修改输入队列或张量。
+        :meth:`materialize_states` 准备状态后，按 ``step_mode`` 执行单步或多步计算。
+        状态按 :func:`extract_memories` 的顺序传入和返回，每个队列占一项。
+        不更新模块状态，也不触发本模块的前向钩子。需要运行钩子时用 :func:`to_functional_forward`。
 
-
-        该接口不调用本模块的前向钩子。需要重放普通前向时使用 :func:`to_functional_forward`。
+        队列可能是列表、元组或普通前向传入的内部 ``TensorQueue``。
+        请返回新序列（如 ``[*history, x]``），不要原地修改队列或张量。
 
         :param inputs: 输入张量元组
         :type inputs: tuple[torch.Tensor, ...]
@@ -794,18 +762,14 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Call :meth:`materialize_states`, then dispatch to single-step or
-        multi-step functional forward according to the current ``step_mode``.
-        Pass and return the full subtree in the flat order of
-        :func:`extract_memories`, one slot per queue. Registered states stay unchanged.
+        After :meth:`materialize_states`, run one step or a sequence according
+        to ``step_mode``. Pass and return states in :func:`extract_memories` order,
+        one slot per queue. This leaves registered states unchanged and skips
+        this module's forward hooks. Use :func:`to_functional_forward` for hooks.
 
-        A custom step method may receive a ``TensorQueue``, list or tuple.
-        By default, an ordinary forward passes the module's own ``TensorQueue``.
-        Return a new sequence such as ``[*history, x]`` when updating the queue.
-        Leave the supplied queue and tensors untouched.
-
-        This method bypasses the module's own forward
-        hooks. Use :func:`to_functional_forward` to replay ordinary module calls.
+        A queue may be a list, tuple or the module's own ``TensorQueue`` during
+        ordinary forward. Return a new sequence such as ``[*history, x]``.
+        Leave input queues and tensors untouched.
 
         :param inputs: Tuple of input tensors
         :type inputs: tuple[torch.Tensor, ...]
@@ -1781,30 +1745,17 @@ def to_functional_forward(
 
     * **代码示例 | Example**
 
-    .. code:: python
+    .. code-block:: python
 
         import torch
-        import torch.nn as nn
-        from spikingjelly.activation_based import base
+        from spikingjelly.activation_based import base, neuron
 
-        class StatefulModule(base.MemoryModule):
-            def __init__(self):
-                super().__init__()
-                self.register_memory("counter", torch.tensor(0.0))
-                self.linear = nn.Linear(10, 5)
-
-            def single_step_functional_forward(self, inputs, states, **kwargs):
-                (counter,) = states
-                return (self.linear(inputs[0]),), (counter + 1.0,)
-
-        module = StatefulModule()
-        f_forward = base.to_functional_forward(module)
-        x = torch.randn(3, 10)
-        initial_state = torch.tensor(0.0)
-        outputs, new_states = f_forward((x,), (initial_state,))
-
-        assert torch.equal(outputs[0], module.linear(x))
-        assert torch.equal(new_states[0], initial_state + 1.0)
+        node = neuron.IFNode()
+        replay = base.to_functional_forward(node)
+        initial = tuple(base.extract_memories(node))
+        (spike,), (voltage,) = replay((torch.tensor([0.625]),), initial)
+        assert spike.item() == 0 and voltage.item() == 0.625
+        assert node.v == 0.0
     """
     owners = tuple(_memory_owners(module))
     forward = module if fn is None else fn

@@ -40,10 +40,11 @@ def test_direct_assignment_and_set_step_mode_on_nested_modules():
         pass
 
     class Schedule(nn.Sequential, base.StepModule):
-        set_step_mode_visits_children = False
+        _set_step_mode_visits_children = False
 
     child = neuron.IFNode()
     schedule = Schedule(nn.Sequential(child))
+    schedule._set_step_mode_visits_children = True  # Instance overrides are ignored.
     net = Block(schedule, neuron.IFNode())
     net.step_mode = "m"
     assert net.step_mode == "m"

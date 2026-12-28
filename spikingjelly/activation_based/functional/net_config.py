@@ -173,7 +173,7 @@ def _step_mode_modules(net: nn.Module) -> Iterator[nn.Module]:
     while modules:
         m = modules.pop()
         yield m
-        if getattr(m, "set_step_mode_visits_children", True):
+        if getattr(type(m), "_set_step_mode_visits_children", True):
             modules.extend(reversed(tuple(m.children())))
 
 
@@ -187,16 +187,12 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **中文**
 
-    从 ``net`` 开始遍历网络，遇到有 ``step_mode`` 属性的模块就设置它的模式。
-    默认情况下，函数会继续访问子模块，即使当前模块没有 ``step_mode`` 属性
-    （例如普通的 ``nn.Sequential``）。
+    从 ``net`` 开始，设置所有具有 ``step_mode`` 属性的模块，包括普通
+    ``nn.Sequential`` 中的层。遇到自行调度子模块的容器时，函数切换容器本身，
+    跳过它的子模块，继续处理其他分支。
 
-    若某一层设置了 ``set_step_mode_visits_children = False``，函数仍会设置
-    这一层的模式，但会跳过它的子模块，继续处理其他分支。例如，切换到多步
-    模式时，循环容器接收整段序列，内部神经元仍按单步运行。
-
-    直接给 ``module.step_mode`` 赋值时，``StepModule`` 的默认实现只修改
-    当前模块的模式，不读取 ``set_step_mode_visits_children``。
+    只想切换当前模块时，可直接给 ``module.step_mode`` 赋值。
+    ``StepModule`` 的默认实现不会访问子模块。
 
     :param net: 要切换模式的网络或子模块。
     :type net: torch.nn.Module
@@ -217,17 +213,13 @@ def set_step_mode(net: nn.Module, step_mode: str):
 
     * **English**
 
-    Starting at ``net``, set each module's ``step_mode`` if present.
-    By default the function also visits the children of each module,
-    including those of a plain ``nn.Sequential``.
+    Starting at ``net``, set each module's ``step_mode`` if present, including
+    layers inside a plain ``nn.Sequential``. When a container schedules its
+    own children, the function switches the container, skips its children
+    and continues with other branches.
 
-    When a module sets ``set_step_mode_visits_children = False``, the function
-    still sets that module's mode, skips its children and continues with other
-    branches. For example, switching a recurrent container to multi-step
-    mode lets it accept a sequence while its neuron still runs one step at a time.
-
-    Assigning ``module.step_mode`` directly with the default ``StepModule``
-    setter changes only that module and ignores ``set_step_mode_visits_children``.
+    To switch one module, assign ``module.step_mode`` directly. The default
+    ``StepModule`` setter never visits children.
 
     :param net: Network or submodule to configure.
     :type net: torch.nn.Module

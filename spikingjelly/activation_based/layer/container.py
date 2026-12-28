@@ -33,7 +33,7 @@ def _check_step_mode(*children: nn.Module) -> None:
 
 
 class MultiStepContainer(nn.Sequential, base.MultiStepModule):
-    set_step_mode_visits_children = False
+    _set_step_mode_visits_children = False
 
     def __init__(self, *args):
         r"""
@@ -72,7 +72,7 @@ class MultiStepContainer(nn.Sequential, base.MultiStepModule):
 
 
 class SeqToANNContainer(nn.Sequential, base.MultiStepModule):
-    set_step_mode_visits_children = False
+    _set_step_mode_visits_children = False
 
     def __init__(self, *args):
         """
@@ -111,7 +111,7 @@ class SeqToANNContainer(nn.Sequential, base.MultiStepModule):
 
 
 class TLastSeqToANNContainer(nn.Sequential, base.MultiStepModule):
-    set_step_mode_visits_children = False
+    _set_step_mode_visits_children = False
 
     def __init__(self, *args):
         """
@@ -132,7 +132,7 @@ class TLastSeqToANNContainer(nn.Sequential, base.MultiStepModule):
 
 
 class TLastMultiStepContainer(nn.Sequential, base.MultiStepModule):
-    set_step_mode_visits_children = False
+    _set_step_mode_visits_children = False
 
     def __init__(self, *args):
         """
@@ -153,7 +153,7 @@ class TLastMultiStepContainer(nn.Sequential, base.MultiStepModule):
 
 
 class StepModeContainer(nn.Sequential, base.StepModule):
-    set_step_mode_visits_children = False
+    _set_step_mode_visits_children = False
 
     def __init__(self, stateful: bool, step_mode: str = "s", *args):
         r"""
@@ -169,7 +169,6 @@ class StepModeContainer(nn.Sequential, base.StepModule):
         单步模式下，容器按顺序调用各层。多步模式下，容器根据 ``stateful``
         决定如何处理输入的时间维，内部各层仍使用单步模式。
 
-        容器设置了 ``set_step_mode_visits_children = False``。因此，调用
         ``functional.set_step_mode(container, "m")`` 只切换容器本身的模式。
 
         :param stateful: 若某层需要保留上一步的状态，请传入 ``True``，
@@ -194,7 +193,6 @@ class StepModeContainer(nn.Sequential, base.StepModule):
         In multi-step mode, ``stateful`` determines how the container handles
         the time dimension. The layers keep their single-step mode.
 
-        The container sets ``set_step_mode_visits_children = False``, so calling
         ``functional.set_step_mode(container, "m")`` switches only the container.
 
         :param stateful: Pass ``True`` if a layer needs state from the previous
@@ -293,7 +291,7 @@ def _explicit_step(module, inputs, states, parts):
 
 
 class _RecurrentContainer(base.MemoryModule):
-    set_step_mode_visits_children = False
+    _set_step_mode_visits_children = False
 
     def __init__(self, out_features: Optional[int], step_mode: str) -> None:
         super().__init__()
@@ -433,9 +431,6 @@ class _RecurrentContainer(base.MemoryModule):
             outputs.append(out)
         return (torch.stack(outputs),), states
 
-    def extra_repr(self) -> str:
-        return f"step_mode={self.step_mode}"
-
 
 class ElementWiseRecurrentContainer(_RecurrentContainer):
     def __init__(
@@ -463,16 +458,16 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
         输入和输出同形。显式状态依次为反馈 ``y``、子模块状态、组合函数状态。
         ``reset()`` 只清除反馈，``functional.reset_net(container)`` 重置整棵子树。
 
-        容器逐步调用 ``sub_module``，因此设置了 ``set_step_mode_visits_children = False``。
-        调用 ``functional.set_step_mode(container, "m")`` 时，``sub_module`` 仍为单步模式。
+        容器在多步模式下仍逐步调用 ``sub_module``。
 
         :param sub_module: 每步接收一个张量并返回一个张量的单步模块。
         :type sub_module: torch.nn.Module
-        :param element_wise_function: 按 ``(previous, current)`` 顺序接收两个张量的函数。
+        :param element_wise_function: 按 ``(previous, current)`` 接收两个张量。
+            普通函数不得读写时间状态。有状态的反馈应使用支持显式状态转移的模块。
         :type element_wise_function: Callable
         :param step_mode: ``"s"``（默认）处理单步，``"m"`` 沿首维逐步处理非空序列。
         :type step_mode: str
-        :raises TypeError: 有状态的子模块或组合函数不支持显式状态转移。
+        :raises TypeError: 有状态的子模块缺少显式前向接口。
         :raises ValueError: 步进模式无效，子层未配置为单步模式，或同一状态有多个登记路径。
 
         ----
@@ -494,19 +489,18 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
         function. Use ``reset()`` to clear feedback only or
         ``functional.reset_net(container)`` to reset the entire subtree.
 
-        The container calls ``sub_module`` once per step and sets
-        ``set_step_mode_visits_children = False``. Calling
-        ``functional.set_step_mode(container, "m")`` keeps ``sub_module`` in
-        single-step mode.
+        In multi-step mode the container still calls ``sub_module`` once per step.
 
         :param sub_module: Single-step module that takes and returns one tensor.
         :type sub_module: torch.nn.Module
-        :param element_wise_function: Function taking tensors in ``(previous, current)`` order.
+        :param element_wise_function: Callable taking ``(previous, current)``.
+            Plain functions must be stateless. For stateful feedback, use a module
+            with an explicit transition.
         :type element_wise_function: Callable
         :param step_mode: ``"s"`` (default) for one step or ``"m"`` for a nonempty
             sequence with time on the first axis.
         :type step_mode: str
-        :raises TypeError: A stateful module or function lacks an explicit transition.
+        :raises TypeError: A stateful module lacks an explicit forward interface.
         :raises ValueError: The mode is invalid, a child is not in single-step mode,
             or a state owner has multiple registration paths.
 
@@ -590,8 +584,7 @@ class LinearRecurrentContainer(_RecurrentContainer):
         显式状态依次为反馈 ``y`` 和子模块的全部状态。``reset()`` 只清除反馈。
         开始独立序列或改变批量大小前，调用 ``functional.reset_net(container)``。
 
-        容器逐步调用 ``sub_module``，因此设置了 ``set_step_mode_visits_children = False``。
-        调用 ``functional.set_step_mode(container, "m")`` 时，``sub_module`` 仍为单步模式。
+        容器在多步模式下仍逐步调用 ``sub_module``。
 
         :param sub_module: 将 ``[..., in_features]`` 映射到 ``[..., out_features]``
             的单步模块。两者的前导维度必须相同。
@@ -630,10 +623,7 @@ class LinearRecurrentContainer(_RecurrentContainer):
         ``functional.reset_net(container)`` before starting an independent
         sequence or changing the batch size.
 
-        The container calls ``sub_module`` once per step and sets
-        ``set_step_mode_visits_children = False``. Calling
-        ``functional.set_step_mode(container, "m")`` keeps ``sub_module`` in
-        single-step mode.
+        In multi-step mode the container still calls ``sub_module`` once per step.
 
         :param sub_module: Single-step module mapping ``[..., in_features]`` to
             ``[..., out_features]`` with the same leading dimensions.

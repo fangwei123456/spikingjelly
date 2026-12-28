@@ -118,67 +118,14 @@ Use ``functional.set_step_mode(op, mode)`` followed by ``op(...)`` for TD layers
 and composite attention. Use ``ann_forward`` to compare a TD module with its
 source PyTorch module at a single non-temporal input.
 
-调用 ``functional.set_step_mode(op, "m")`` 时，``TDMultiheadAttention``
-切换到多步模式，内部投影层和注意力层的 ``step_mode`` 属性保持原值。
-执行 ``op(...)`` 时，外层根据自己的模式选择子层的单步或多步计算。
-只有单独调用子层时，子层自己的模式才生效。
+多输入 TD 算子按参数顺序保存累计输入，最后保存 ``y_cum``。乘法算子使用
+``(a_cum, b_cum, y_cum)``，注意力使用 ``(q_cum, k_cum, v_cum, y_cum)``。
+恢复旧状态时需展开原来的输入元组。若尚未初始化，请重置后重新提取。
 
-内部计算不触发子层的前向钩子。请对整个 ``op`` 使用监控和梯度检查点。
-``functional.reset_net``、``functional.detach_net`` 和 ``base.extract_memories``
-仍会访问所有子层。
-
-Calling ``functional.set_step_mode(op, "m")`` switches ``TDMultiheadAttention``
-to multi-step mode without changing the ``step_mode`` attributes of its
-projections or attention layer. During ``op(...)``, the parent selects the
-single-step or multi-step computation for each child. A child's own mode
-applies when you call that child separately.
-
-Internal calls bypass child forward hooks. Attach monitors and gradient
-checkpoints to the whole ``op``. ``functional.reset_net``, ``functional.detach_net``
-and ``base.extract_memories`` still visit all children.
-
-``TDMultiheadAttention`` 直接继承 ``MemoryModule``。旧代码若按 ``TDModule``
-筛选算子，需单独包含 ``TDMultiheadAttention``。用 ``op.attention.x_cum``
-读取投影后各个头的累计输入。``op.functional_forward((q, k, v), states)``
-接收 12 个状态，返回
-``((out, None), next_states)``。``op.reset()`` 不清空子层，请用
-``functional.reset_net(op)`` 重置整个算子。
-
-``TDMultiheadAttention`` inherits directly from ``MemoryModule``. If you
-filter operators by ``TDModule``, include ``TDMultiheadAttention`` explicitly.
-Read the accumulated inputs of the projected heads from ``op.attention.x_cum``.
-``op.functional_forward((q, k, v), states)`` takes 12 states and returns
-``((out, None), next_states)``. Use ``functional.reset_net(op)`` to reset
-the entire operator. A local ``op.reset()`` leaves the children unchanged.
-
-在 ``TDMultiheadAttention.functional_forward`` 中，输入元组只放查询、键和值。
-请用 ``op.functional_forward((q, k, v), states, attn_mask=mask)`` 传入掩码。
-本次调用若使用 ``is_causal=True``，多头注意力会忽略 ``attn_mask``。
-直接调用 ``TDScaledDotProductAttention`` 时，同时指定因果掩码和显式掩码会报错。
-
-For ``TDMultiheadAttention.functional_forward``, put only the query, key
-and value in the input tuple. Pass the mask by keyword, as in
-``op.functional_forward((q, k, v), states, attn_mask=mask)``.
-With ``is_causal=True``, multi-head attention ignores ``attn_mask``.
-Calling ``TDScaledDotProductAttention`` directly with both masks raises
-``ValueError``.
-
-多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
-本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
-``(q_cum, k_cum, v_cum, y_cum)``。多头注意力的本地状态为空，
-``op.attention`` 保存投影并分头后的 Q/K/V，``op.attention.x_cum`` 可读取它们。
-``base.extract_memories`` 还会在其后依次提取 Q、K、V 和输出投影各自的
-``(x_cum, y_cum)``。恢复旧的显式状态时，展开原来的输入元组。若尚未初始化，
-请从重置后的模块重新提取状态。
-
-Multi-input TD operators store one cumulative tensor per input in argument
-order, followed by ``y_cum``. Products use ``(a_cum, b_cum, y_cum)``. Attention
-uses ``(q_cum, k_cum, v_cum, y_cum)``. In multi-head attention, ``op.attention`` stores
-projected Q/K/V split into heads. Read them via ``op.attention.x_cum``.
-For this operator, ``base.extract_memories`` also appends
-the ``(x_cum, y_cum)`` pair for each projection in Q, K, V and output order.
-To restore an old explicit state, unpack the input tuple.
-For uninitialized states, extract fresh values from the reset module.
+Multi-input TD operators store one accumulator per argument, then ``y_cum``.
+Products use ``(a_cum, b_cum, y_cum)`` and attention uses
+``(q_cum, k_cum, v_cum, y_cum)``. Unpack the input tuple in old snapshots.
+For uninitialized states, reset the module and extract fresh states.
 
 .. code-block:: python
 
@@ -228,6 +175,34 @@ Construction registers ``y_cum`` last.
 
    This read-only property is ``None`` before initialization or after reset.
    Once initialized, it returns a tuple of cumulative tensors in input order.
+
+**TDMultiheadAttention**
+
+* 多头注意力直接继承 ``MemoryModule``。按 ``TDModule`` 筛选算子时需单独包含它。
+  ``functional.set_step_mode`` 只切换外层。外层按自己的模式调用各子层，
+  不触发子层前向钩子。请对整个算子使用监控和梯度检查点。
+* ``op`` 没有本地状态。``base.extract_memories(op)`` 先取 ``attention`` 的四项，
+  再按 Q、K、V、输出的顺序取各投影层的 ``(x_cum, y_cum)``，共 12 项。
+  用 ``op.attention.x_cum`` 读取分头后的累计输入。用 ``functional.reset_net(op)``
+  重置所有子层，``op.reset()`` 不重置子层。
+* ``op.functional_forward((q, k, v), states, attn_mask=mask)`` 返回
+  ``((out, None), next_states)``。掩码按关键字传入。若 ``is_causal=True``，
+  多头注意力忽略显式掩码。直接调用 ``TDScaledDotProductAttention`` 时，
+  同时指定这两种掩码会抛出 ``ValueError``。
+
+* MHA inherits directly from ``MemoryModule``. Include it explicitly in
+  ``TDModule`` type checks. ``functional.set_step_mode`` switches only the parent.
+  MHA runs its children in its own mode and bypasses their forward hooks.
+  Attach monitors and checkpoints to the whole operator.
+* MHA has no local state. ``base.extract_memories(op)`` returns the four
+  ``attention`` states followed by ``(x_cum, y_cum)`` for each projection in
+  Q, K, V and output order, 12 entries in total. Read the accumulated head
+  inputs via ``op.attention.x_cum``. Use ``functional.reset_net(op)`` to reset
+  all children. ``op.reset()`` leaves them unchanged.
+* ``op.functional_forward((q, k, v), states, attn_mask=mask)`` returns
+  ``((out, None), next_states)``. Pass masks by keyword. With ``is_causal=True``,
+  MHA ignores an explicit mask. Passing both directly to
+  ``TDScaledDotProductAttention`` raises ``ValueError``.
 
 SpikeZIP 注意力 | SpikeZIP attention
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

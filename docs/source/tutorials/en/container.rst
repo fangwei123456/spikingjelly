@@ -288,14 +288,9 @@ so the container calls the neuron once per step in time order.
         # y.shape = [N, C, H, W]
         functional.reset_net(net)
 
-The previous example assigned ``net.step_mode`` directly. What happens to
-the neuron inside the container when you call ``functional.set_step_mode``
-on the whole network?
-
-``StepModeContainer`` sets ``set_step_mode_visits_children = False``. The function
-switches the container, skips the neuron inside it and continues to the
-other layers. The container can then take a whole sequence and feed its
-neuron one step at a time.
+``functional.set_step_mode`` switches the ``StepModeContainer`` and the layers
+outside it. The neuron inside stays in single-step mode because the container
+calls it once per step.
 
 .. code-block:: python
 

@@ -4,21 +4,13 @@ spikingjelly.activation_based.base module
 局部状态和整网状态 | Local and network state
 ------------------------------------------------
 
-一个 ``MemoryModule`` 可以包含其他 ``MemoryModule``。例如，下面的循环容器
-保存上一步的输出 ``y``，里面的 IF 神经元保存膜电位 ``v``。
+下例的循环容器保存上一步的输出 ``y``，内部神经元保存膜电位 ``v``。
+``net(x)`` 更新这两个状态。``net.functional_forward((x,), states)``
+使用传入的状态并返回新状态，模块中的值保持不变。
 
-* 调用 ``net(x)`` 时，容器和神经元各自更新自己的状态。
-* 调用 ``net.functional_forward((x,), states)`` 时，两个状态都由调用方传入。
-  函数返回输出和新状态，容器与神经元中保存的值不变。
-
-A ``MemoryModule`` can contain other memory modules. In the example below,
-the recurrent container stores the previous output ``y`` and the IF neuron
-stores its voltage ``v``.
-
-* With ``net(x)``, the container and neuron each update their own state.
-* With ``net.functional_forward((x,), states)``, the caller supplies both
-  states. The call returns outputs and new states without changing the values
-  stored in the container or neuron.
+The recurrent container stores its previous output ``y`` and the neuron stores
+its voltage ``v``. ``net(x)`` updates both. ``net.functional_forward((x,), states)``
+uses the supplied states and returns their new values without changing the module.
 
 .. code-block:: python
 
@@ -101,24 +93,13 @@ persist. Convert the network again after structural changes.
 步进模式 | Step modes
 -----------------------
 
-在下面的例子中，``net`` 使用 ``StepModule`` 默认的 ``step_mode`` 属性。
-直接写 ``net.step_mode = "m"`` 只会切换 ``net`` 本身的模式，
-不会读取 ``set_step_mode_visits_children``，也不会访问子模块。
+直接设置 ``net.step_mode`` 默认只切换 ``net`` 本身。
+``functional.set_step_mode(net, "m")`` 还会切换子模块。
+下例中，循环容器 ``loop`` 逐步调用 ``cell``，因此函数会跳过 ``cell``。
 
-调用 ``functional.set_step_mode(net, "m")`` 时，函数先设置当前模块的模式
-（如果有 ``step_mode`` 属性），再决定是否访问子模块。
-默认情况下，``set_step_mode_visits_children`` 为 ``True``，函数会继续访问子模块。
-若某一层将它设为 ``False``，函数会跳过这一层的子模块，继续访问其他分支。
-
-In the example below, ``net`` inherits the default ``step_mode`` setter from
-``StepModule``. Assigning ``net.step_mode = "m"`` changes only ``net``.
-The setter never reads ``set_step_mode_visits_children`` or visits children.
-
-Calling ``functional.set_step_mode(net, "m")`` sets each module's ``step_mode``
-if present, then checks whether to visit its children.
-By default, ``set_step_mode_visits_children`` is ``True`` and the function
-visits the children. If a layer sets it to ``False``, the function skips
-that layer's children and continues with other branches.
+By default, assigning ``net.step_mode`` switches only ``net``.
+``functional.set_step_mode(net, "m")`` also switches its children.
+It skips ``cell`` because the recurrent container ``loop`` calls it one step at a time.
 
 .. code-block:: python
 
@@ -133,31 +114,19 @@ that layer's children and continues with other branches.
    loop = layer.ElementWiseRecurrentContainer(cell, torch.add)
    net = Block(neuron.IFNode(), loop)
 
-   assert net.set_step_mode_visits_children is True
    net.step_mode = "m"
    assert (net.step_mode, net[0].step_mode, loop.step_mode) == ("m", "s", "s")
 
    functional.set_step_mode(net, "m")
    assert (net.step_mode, net[0].step_mode, loop.step_mode) == ("m", "m", "m")
-   assert loop.set_step_mode_visits_children is False
    assert cell.step_mode == "s"
 
-``loop`` 一次接收整段序列，再逐步调用 ``cell``。因此，``loop`` 使用多步模式，
-``cell`` 仍使用单步模式。调用 ``functional.reset_net(net)`` 时，
-``loop`` 的反馈和 ``cell`` 的膜电位都会重置。
+子类可以重写 ``step_mode`` 的赋值逻辑。例如，给 ``lava_exchange.BlockContainer``
+设置模式也会切换其中继承了 ``StepModule`` 的突触和神经元。
 
-``loop`` takes the whole sequence and calls ``cell`` once per step.
-That is why ``loop`` runs in multi-step mode while ``cell`` stays in
-single-step mode. Calling ``functional.reset_net(net)`` still resets
-both the feedback in ``loop`` and the voltage in ``cell``.
-
-子类可以重写 ``step_mode`` 的赋值逻辑。例如，直接设置
-``lava_exchange.BlockContainer`` 的模式时，它也会给实现了 ``StepModule``
-的突触和神经元设置相同的模式。
-
-Subclasses can override the ``step_mode`` setter. For example, assigning
-the mode of a ``lava_exchange.BlockContainer`` also sets the mode of its
-synapse and neuron if they implement ``StepModule``.
+Subclasses can override the setter. Assigning ``step_mode`` on a
+``lava_exchange.BlockContainer`` also switches its synapse and neuron
+if they implement ``StepModule``.
 
 张量队列 | Tensor queues
 ---------------------------

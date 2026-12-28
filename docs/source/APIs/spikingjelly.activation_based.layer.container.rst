@@ -1,44 +1,32 @@
 Containers
 ++++++++++
 
-要让单步模块处理一段序列，可以用 ``MultiStepContainer`` 逐步调用它。
-若要在单步和多步之间切换，请改用 ``StepModeContainer`` 包装原来的单步模块。
-调用 ``functional.set_step_mode(container, "m")`` 时，容器切换到多步模式，
-内部模块仍按单步处理输入。
+用 ``MultiStepContainer`` 逐步处理序列。需要切换单步和多步时，用
+``StepModeContainer``。两者都要求内部模块处于单步模式。
 
-构造容器前，用 ``functional.set_step_mode(block, "s")`` 将要包装的模块
-设为单步模式。容器也会检查普通 ``nn.Sequential`` 中的模块。
-如果某一层设置了 ``set_step_mode_visits_children = False``，容器只检查这一层的模式，
-不再检查它的子模块。需要以不同模式运行的分支应使用各自的模块实例。
+包装前调用 ``functional.set_step_mode(block, "s")``。构造时会检查普通
+``nn.Sequential`` 中的各层，遇到自行调度子模块的容器时只检查容器本身。
+需要不同模式的分支应使用不同实例。
 
-循环容器和 ``DropConnectLinear`` 的显式前向只接受一个输入张量，
-不接受额外关键字参数。有状态的子模块必须实现显式状态转移并返回一个输出。
-如果子模块是由单输入、单输出层组成的普通 ``nn.Sequential``，容器会逐层调用它们，
-无需为 ``nn.Sequential`` 另写 ``functional_forward``。
-自定义反馈函数不得原地修改输入。
+循环容器和 ``DropConnectLinear`` 只接受一个输入张量，不接受额外关键字参数。
+有状态的子模块须支持单输出的显式状态转移。普通 ``nn.Sequential``
+会逐层执行。普通反馈函数不得读写时间状态或原地修改输入。
 
 欲获取更多详细信息，请参阅 :doc:`../tutorials/cn/container` 。
 
 ----
 
-Use ``MultiStepContainer`` to run a single-step module once per time step.
-If you need both modes, wrap the original single-step layers in
-``StepModeContainer`` instead of ``MultiStepContainer``.
-Calling ``functional.set_step_mode(container, "m")`` switches the container
-to multi-step mode while its children continue to process one step at a time.
+Use ``MultiStepContainer`` for sequences or ``StepModeContainer`` to support
+both modes. Both wrap single-step layers.
 
-Before wrapping a block, call ``functional.set_step_mode(block, "s")``.
-The container also checks modules inside a plain ``nn.Sequential``. When a
-layer sets ``set_step_mode_visits_children = False``, the check includes that layer
-and skips its children. Use separate instances for branches that need
-different modes.
+Call ``functional.set_step_mode(block, "s")`` before wrapping a block.
+Construction checks layers inside plain ``nn.Sequential`` blocks but skips
+children scheduled by their parent. Use separate instances for different modes.
 
-Native calls to recurrent containers and ``DropConnectLinear`` take one input
-tensor and reject extra keyword arguments. Stateful children must implement
-an explicit transition with one output. For a plain ``nn.Sequential`` of
-single-input, single-output layers, the container calls each layer in turn.
-The sequence needs no custom ``functional_forward``. Custom feedback functions
-must leave their inputs unchanged.
+Recurrent containers and ``DropConnectLinear`` accept one input tensor
+and no extra keywords. Stateful children need a single-output explicit
+transition. Plain ``nn.Sequential`` blocks run layer by layer.
+Plain feedback functions must be stateless and leave inputs unchanged.
 
 For more information, refer to :doc:`../tutorials/en/container` .
 

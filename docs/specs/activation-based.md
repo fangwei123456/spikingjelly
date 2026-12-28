@@ -72,8 +72,8 @@ optimization through model builders.
   packing explicitly. They cannot substitute live states or call the network
   replay adapter. Determine dynamic slice boundaries at assembly, outside the
   time loop. Reject unsupported stateful children, including custom blocks
-  without a matching explicit transition. Custom callbacks must leave their
-  inputs untouched. Protect tensors passed to built-in in-place activations
+  without a matching explicit transition. Plain callbacks must be stateless
+  and leave inputs untouched. Protect tensors passed to built-in in-place activations
   during native execution, as a delay can return a caller-owned queue element.
 - **Managed calls.** The default single and multi-step methods read and commit
   local states only. The default `multi_step_functional_forward` slices each
@@ -103,11 +103,12 @@ optimization through model builders.
 - **Temporary memories.** With fixed registrations, `base._temporary_memories`
   binds explicit states by reference (no in-place tensor writes allowed)
   or clones current tensors without autograd history. Repeated references share
-  one copy; distinct views need not share storage. Nested scopes restore original
-  bindings, queue identities and built-in neuron traces even on setup or
-  execution failure. External aliases and other attributes are not isolated. Evaluation fusion and NIR shape
-  inference use detached copies and remove their FX tensor constants. NIRTorch
-  retraces the resulting FX graph module, so its constants stay off the original model.
+  one copy. Distinct views need not share storage. On exit, even after a
+  failure, nested scopes restore the original bindings, queue identities and
+  built-in traces, including `CubaLIFNode.i_seq`. Other attributes and external
+  aliases are not isolated. Evaluation fusion and NIR shape inference use
+  detached copies and remove their FX tensor constants. NIRTorch retraces
+  the resulting graph module to keep constants off the original model.
 - **Reset ownership.** `reset_net` recollects callable `reset` modules from the current
   `net.modules()` on every call, including the root and deduplicating shared modules.
   It keeps no implicit cache. `collect_reset_modules` returns a caller-owned tuple
@@ -142,15 +143,12 @@ optimization through model builders.
   A module without an explicit mode inherits `"s"` from `StepModule` or
   `"m"` from `MultiStepModule`. Multi-step-only modules reject `"s"` and cannot
   occupy single-step slots, even inside ordinary blocks.
-  The default `StepModule.step_mode` setter changes only the current module.
-  It never consults `set_step_mode_visits_children`. An override can have
-  additional effects. For example, `lava_exchange.BlockContainer` also sets
-  the mode of its synapse and neuron if they implement `StepModule`.
-  `functional.set_step_mode(net, mode)` sets each visited module's `step_mode`
-  where present. It visits the children unless the module sets
-  `set_step_mode_visits_children = False`. Other branches are unaffected.
-  Single-step validation follows the same traversal. `functional.reset_net`,
-  `functional.detach_net` and `base.extract_memories` ignore the flag.
+  The default `step_mode` setter changes only its module. Lava's
+  `BlockContainer` also switches its step-aware synapse and neuron.
+  `functional.set_step_mode` and single-step validation visit the current
+  module, then descend unless its class declares
+  `_set_step_mode_visits_children = False`. Instance attributes have no effect.
+  `reset_net`, `detach_net` and `extract_memories` ignore this setting.
   Use separate instances when two paths require different modes.
   Evaluation Conv–BatchNorm fusion traces through built-in
   `StepModeContainer` children in single-step mode, where they act as ordinary
@@ -178,8 +176,9 @@ optimization through model builders.
   (FPTT, OTTT, SLTT). Plasticity transitions take activity, optional reward
   and explicit traces. They preserve any synapse states following the local
   traces because the recorded activities already include the synapse output.
-  Only `step` consumes monitor records and optionally
-  writes the negative update to the weight gradient. OTTT layers stay in `layer`.
+  The three learners share monitor setup, reset and cleanup. Only `step`
+  consumes records and optionally subtracts the update from the weight
+  gradient. OTTT layers stay in `layer`.
 - **`monitor`** records values through hooks, and `profiler` measures memory and CUDA
   time.
 - **`rnn`, `encoding`, `quantize`** hold spiking RNNs, input encoders and quantization

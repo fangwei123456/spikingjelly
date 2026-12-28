@@ -26,7 +26,7 @@ spikingjelly.activation_based.base
 - ``MemoryModule.functional_forward`` now takes the entire nested state tuple. Replace local-only tuples with ``tuple(base.extract_memories(module))`` after resetting the network.
 - State enumeration and replay reject multiple paths to one stateful instance. Use distinct modules and share their parameters instead.
 - ``MultiStepModule`` defaults to ``"m"`` and rejects ``"s"``. If both modes are needed, wrap the original single-step layers in ``StepModeContainer``.
-- Set ``set_step_mode_visits_children = False`` to let ``functional.set_step_mode`` switch a container's mode while preserving its children's modes.
+- ``functional.set_step_mode`` skips the children of containers that schedule them internally.
 - ``to_functional_forward`` follows PyTorch module calls, including hooks and overrides. Use a custom ``forward`` to unpack multiple arguments between sequential layers.
 - ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
 - Registration fixes whether a memory is a queue. Register ``base.TensorQueue()`` for an empty history and reserve ``None`` for lazy tensor initialization.
@@ -44,10 +44,9 @@ spikingjelly.activation_based.ann2snn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - TD accumulators reject scalar placeholders. Pass tensors or ``None``, and keep SpikeZIP step counters as integers.
-- SpikeZIP attention ``reset()`` clears only local slots. Use ``functional.reset_net(op)`` between independent sequences.
+- Use ``functional.reset_net(op)`` between independent sequences. Local ``reset()`` leaves child states intact in SpikeZIP attention and ``TDMultiheadAttention``.
 - SpikeZIP attention resumes cumulative products and static inputs across chunks. Reinitialize converted ViT runtime states for the token counter and pass nonempty sequences.
 - Native ``TDMultiheadAttention.functional_forward`` returns ``((out, None), next_states)``.
-- ``TDMultiheadAttention.reset()`` now leaves all five children unchanged. Replace ``op.reset()`` with ``functional.reset_net(op)`` between independent sequences.
 - ``TDMultiheadAttention`` now inherits from ``MemoryModule`` directly. Replace ``op.x_cum`` with ``op.attention.x_cum`` and include MHA explicitly in ``TDModule`` type checks.
 - The first four ``TDMultiheadAttention`` slots (``q_cum``, ``k_cum``, ``v_cum``, ``y_cum``) gained the ``attention.`` prefix without changing flat order.
 - TD MHA bypasses child forward hooks. Attach hooks and checkpointing to the whole MHA.

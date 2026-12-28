@@ -17,12 +17,11 @@ shows a spiking recurrent neural network from [#Effective]_.
 calls ``element_wise_function(previous, current)`` before running the body.
 The input and output shapes must match at every step.
 
-The constructor checks that stateful layers and feedback functions provide
-an explicit forward interface. For a plain ``nn.Sequential``, it checks
-each layer. Test ``net.functional_forward`` as well. For example, if a
-``SimpleIFNode`` subclass overrides only ``neuronal_charge``, construction
-succeeds but the explicit call raises ``NotImplementedError``. Implement
-``single_step_functional_forward`` too, as shown in :doc:`neuron`.
+For stateful feedback, use a module with an explicit transition.
+Construction checks module interfaces. Test custom dynamics with
+``net.functional_forward`` too. Overriding only ``SimpleIFNode.neuronal_charge``
+raises ``NotImplementedError`` on that call. Implement
+``single_step_functional_forward`` as well, as shown in :doc:`neuron`.
 
 Let :math:`x[t]` denote the external input and :math:`i[t]` and :math:`y[t]`
 the input and output of the wrapped module at step :math:`t`.
@@ -80,7 +79,8 @@ states, call ``functional.reset_net(net)``. To truncate both gradient paths,
 call ``functional.detach_net(net)``.
 
 If a regular call fails midway through a sequence, reset the network before
-reuse. The native ``functional_forward`` leaves registered states unchanged.
+reuse. For ``functional_forward`` to preserve module state, plain callbacks
+must be stateless.
 See :doc:`../../APIs/spikingjelly.activation_based.base` for a replay example.
 
 :class:`~spikingjelly.activation_based.layer.LinearRecurrentContainer` learns

@@ -288,12 +288,8 @@ tuple中每个tensor的形状均为 ``shape = [T, N, *]``，且 ``T`` 和 ``N`` 
         # y.shape = [N, C, H, W]
         functional.reset_net(net)
 
-上例直接修改了 ``net.step_mode``。如果用 ``functional.set_step_mode``
-切换整个网络的模式，容器中的神经元会怎样？
-
-``StepModeContainer`` 设置了 ``set_step_mode_visits_children = False``。函数会切换容器本身，
-跳过内部的神经元，继续设置容器外的其他层。这样，容器可以接收整段序列，
-每次只把一个时间步传给内部的神经元。
+``functional.set_step_mode`` 会切换 ``StepModeContainer`` 和容器外的层。
+容器逐步调用内部神经元，因此神经元仍按单步运行。
 
 .. code-block:: python
 
