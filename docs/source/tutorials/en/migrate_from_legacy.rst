@@ -46,9 +46,10 @@ Other required migrations from 2.0.0:
   mask. Activation states follow the masks. For example, ``activation=neuron.IFNode()``
   with bias starts at ``(None, None, 0.0)``. Customize invariant boolean masks
   through ``_sample_masks``. The parameter keys in ``state_dict`` are unchanged.
-* Between independent sequences, replace ``op.reset()`` with
-  ``functional.reset_net(op)`` for TD MHA and SpikeZIP attention. The local
-  reset leaves all child states intact.
+* ``DropConnectLinear.reset()`` clears only the masks and preserves the
+  activation state. Local resets on TD MHA and SpikeZIP attention also
+  preserve child states. Use ``functional.reset_net(op)`` between independent
+  sequences.
 * Reset neurons before changing input shape, or supply matching explicit states.
   Materialized state shape mismatches now raise instead of silently resetting.
 * Replace non-spiking decoder spellings ``last_mem`` and ``last-me`` with

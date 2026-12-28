@@ -40,8 +40,9 @@ functional API 新增 ``liaf_multi_step``、``raf_multi_step``、``klif_multi_st
 * DropConnect 的权重掩码和可选的偏置掩码初始值为 ``None``，其后是激活层的状态。
   例如，有偏置且 ``activation=neuron.IFNode()`` 时，初态为 ``(None, None, 0.0)``。
   定制跨步复用的布尔掩码请重写 ``_sample_masks``。``state_dict`` 的参数键不变。
-* TD 多头注意力和 SpikeZIP 注意力的 ``op.reset()`` 会保留子层状态。
-  处理独立序列前请改用 ``functional.reset_net(op)``。
+* ``DropConnectLinear.reset()`` 只清空掩码，保留激活层状态。TD 多头注意力和
+  SpikeZIP 注意力的 ``reset()`` 也保留子层状态。处理独立序列前请改用
+  ``functional.reset_net(op)``。
 * 改变输入形状前重置神经元，或提供匹配的显式状态。已物化状态形状不匹配时会报错，
   不再静默重置。
 * 非脉冲 decoder 的 ``last_mem`` 和 ``last-me`` 改为 ``last-mem``；
