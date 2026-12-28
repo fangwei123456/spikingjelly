@@ -156,22 +156,59 @@ class StepModeContainer(nn.Sequential, base.StepModule):
     propagate_step_mode = False
 
     def __init__(self, stateful: bool, step_mode: str = "s", *args):
-        """
-        Call single-step forward, multi-step forward or seq-to-ANN forward according to
-        ``stateful`` and ``step_mode``.
+        r"""
+        **API Language** - :ref:`中文 <StepModeContainer-init-cn>` | :ref:`English <StepModeContainer-init-en>`
 
-        :param stateful: 是否是有状态的容器
-        :type stateful: bool
-        :param step_mode: 步进模式，``\"s\"`` 或 ``\"m\"``
-        :type step_mode: str
-        :param args: 与 ``torch.nn.Sequential`` 相同的构造参数
+        ----
 
-        :param stateful: Whether the container is stateful
+        .. _StepModeContainer-init-cn:
+
+        * **中文**
+
+        让一组单步模块既能处理一个时间步，也能处理整段序列。
+        单步模式下，容器按顺序调用各层。多步模式下，容器根据 ``stateful``
+        决定如何处理输入的时间维，内部各层仍使用单步模式。
+
+        容器设置了 ``propagate_step_mode = False``。因此，调用
+        ``functional.set_step_mode(container, "m")`` 只切换容器本身的模式。
+
+        :param stateful: 若某层需要保留上一步的状态，请传入 ``True``，
+            容器会按时间顺序逐步调用各层。若各步可独立计算，传入 ``False``
+            可将时间维和批次维合并，一次计算所有时间步。
         :type stateful: bool
-        :param step_mode: Step mode, ``\"s\"`` or ``\"m\"``
+        :param step_mode: ``"s"``（默认）接收单步输入 ``[N, ...]``，
+            ``"m"`` 接收序列 ``[T, N, ...]``。
         :type step_mode: str
-        :param args: Same constructor arguments as ``torch.nn.Sequential``
+        :param args: 按 :class:`torch.nn.Sequential` 的构造方式传入单步模块。
         :type args: tuple
+        :raises ValueError: 步进模式无效，或要包装的模块未使用单步模式。
+
+        ----
+
+        .. _StepModeContainer-init-en:
+
+        * **English**
+
+        Run a sequence of single-step layers on one step or a whole input
+        sequence. In single-step mode, the container calls the layers in order.
+        In multi-step mode, ``stateful`` determines how the container handles
+        the time dimension. The layers keep their single-step mode.
+
+        The container sets ``propagate_step_mode = False``, so calling
+        ``functional.set_step_mode(container, "m")`` switches only the container.
+
+        :param stateful: Pass ``True`` if a layer needs state from the previous
+            step. The container processes the steps in order. For independent
+            steps, pass ``False`` to merge the time and batch dimensions and
+            process all steps in one call.
+        :type stateful: bool
+        :param step_mode: ``"s"`` (default) for a single step ``[N, ...]``
+            or ``"m"`` for a sequence ``[T, N, ...]``.
+        :type step_mode: str
+        :param args: Single-step layers as accepted by :class:`torch.nn.Sequential`.
+        :type args: tuple
+        :raises ValueError: The mode is invalid or a wrapped layer is not in
+            single-step mode.
         """
         super().__init__(*args)
         self.stateful = stateful
@@ -426,6 +463,9 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
         输入和输出同形。显式状态依次为反馈 ``y``、子模块状态、组合函数状态。
         ``reset()`` 只清除反馈，``functional.reset_net(container)`` 重置整棵子树。
 
+        容器逐步调用 ``sub_module``，因此设置了 ``propagate_step_mode = False``。
+        调用 ``functional.set_step_mode(container, "m")`` 时，``sub_module`` 仍为单步模式。
+
         :param sub_module: 每步接收一个张量并返回一个张量的单步模块。
         :type sub_module: torch.nn.Module
         :param element_wise_function: 按 ``(previous, current)`` 顺序接收两个张量的函数。
@@ -453,6 +493,11 @@ class ElementWiseRecurrentContainer(_RecurrentContainer):
         feedback ``y``, the states of ``sub_module`` and then those of the
         function. Use ``reset()`` to clear feedback only or
         ``functional.reset_net(container)`` to reset the entire subtree.
+
+        The container calls ``sub_module`` once per step and sets
+        ``propagate_step_mode = False``. Calling
+        ``functional.set_step_mode(container, "m")`` keeps ``sub_module`` in
+        single-step mode.
 
         :param sub_module: Single-step module that takes and returns one tensor.
         :type sub_module: torch.nn.Module
@@ -545,6 +590,9 @@ class LinearRecurrentContainer(_RecurrentContainer):
         显式状态依次为反馈 ``y`` 和子模块的全部状态。``reset()`` 只清除反馈。
         开始独立序列或改变批量大小前，调用 ``functional.reset_net(container)``。
 
+        容器逐步调用 ``sub_module``，因此设置了 ``propagate_step_mode = False``。
+        调用 ``functional.set_step_mode(container, "m")`` 时，``sub_module`` 仍为单步模式。
+
         :param sub_module: 将 ``[..., in_features]`` 映射到 ``[..., out_features]``
             的单步模块。两者的前导维度必须相同。
         :type sub_module: torch.nn.Module
@@ -581,6 +629,11 @@ class LinearRecurrentContainer(_RecurrentContainer):
         of ``sub_module``. A local ``reset()`` clears only feedback. Call
         ``functional.reset_net(container)`` before starting an independent
         sequence or changing the batch size.
+
+        The container calls ``sub_module`` once per step and sets
+        ``propagate_step_mode = False``. Calling
+        ``functional.set_step_mode(container, "m")`` keeps ``sub_module`` in
+        single-step mode.
 
         :param sub_module: Single-step module mapping ``[..., in_features]`` to
             ``[..., out_features]`` with the same leading dimensions.

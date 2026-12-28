@@ -19,21 +19,33 @@ live in ``learning.online_learning``; their neurons and layers remain in
 **Explicit plasticity updates / 显式突触可塑性更新**
 
 ``learner.functional_forward(inputs, states, scale=1.0)`` returns
-``((delta_w,), next_states)`` without consuming monitor records or writing
-weight gradients. Pass ``(pre, post)`` for STDP and ``(pre, post, reward)``
-for MSTDP or MSTDPET. STDP sums updates over time in multi-step mode.
-Both reward learners are single-step and use the previous eligibility.
-If the synapse has its own memories, pass them after the learner's traces
-in ``base.extract_memories(learner)`` order. The learner returns them unchanged.
-Use ``learner.step(...)`` to consume recorded activities and commit the update.
+``((delta_w,), next_states)``. It leaves monitor records and weight
+gradients untouched. If the synapse has states of its own, pass them
+after the learner's traces in ``base.extract_memories(learner)`` order.
+The learner returns those synapse states unchanged.
+
+* STDP takes ``(pre, post)`` and sums updates over time in multi-step mode.
+* MSTDP and MSTDPET take ``(pre, post, reward)`` one step at a time.
+  MSTDP multiplies the previous eligibility by the reward. MSTDPET first
+  updates ``trace_e`` using the previous eligibility, then multiplies the
+  updated trace by the reward.
+
+Use ``learner.step(...)`` to process recorded activity and update the learner's
+traces. This call does not run the synapse again.
 
 ``learner.functional_forward(inputs, states, scale=1.0)`` 返回
-``((delta_w,), next_states)``，不消费监控记录，也不写权重梯度。
-STDP 的输入为 ``(pre, post)``，多步时对时间求和。MSTDP 和 MSTDPET
-的输入为 ``(pre, post, reward)``，仅支持单步，奖励作用于上一步的资格值。
-若突触本身有状态，按 ``base.extract_memories(learner)`` 的顺序将其放在
+``((delta_w,), next_states)``，保留监控记录，不写入权重梯度。
+如果突触本身有状态，按 ``base.extract_memories(learner)`` 的顺序将其放在
 学习器的状态之后。学习器原样返回这些突触状态。
-用 ``learner.step(...)`` 消费活动记录并提交更新。
+
+* STDP 接收 ``(pre, post)``，多步模式下将各步的更新量相加。
+* MSTDP 和 MSTDPET 每次接收一步的 ``(pre, post, reward)``。
+  MSTDP 将上一步的 ``eligibility`` 乘以奖励。
+  MSTDPET 先用上一步的 ``eligibility`` 更新 ``trace_e``，再将更新后的
+  ``trace_e`` 乘以奖励。
+
+要使用监控器记录的活动并更新学习器的迹，请调用 ``learner.step(...)``。
+该方法不会再次执行突触的前向计算。
 
 **Migration / 迁移**
 
@@ -151,9 +163,10 @@ FP64，以保留微弱的 trace 更新。两个相关项经调制后相减，仅
 Reward timing / 奖励时间对齐
 --------------------------------------------------------------------------------
 
-Each reward learner consumes exactly one forward activity pair. At call ``t``:
+When records are available, each reward learner uses one pair per call.
+The update at step ``t`` is given below.
 
-每个奖励学习器每次消费恰好一对前向活动。第 ``t`` 次调用：
+有记录时，每个奖励学习器一次只处理一对突触前、突触后活动。第 ``t`` 步的更新如下。
 
 .. math::
 
@@ -161,12 +174,13 @@ Each reward learner consumes exactly one forward activity pair. At call ``t``:
    e_t^{MSTDPET} &= \exp(-1/\tau_e)e_{t-1}+\xi_{t-1}/\tau_e \\
    \Delta W_t^{MSTDPET} &= r_t e_t
 
-The learner then computes ``xi[t]`` from current activity. Initial eligibility
+Current activity determines :math:`\xi_t` for the next step. Initial eligibility
 is zero, so the first update is zero. A reward after the last activity requires
 another forward step, including a quiet step where appropriate. Calling
 ``step()`` without activity returns ``None`` and does not advance time.
 
-随后学习器根据当前活动计算 ``xi[t]``。初始 eligibility 为零，因此第一步更新为零。
+学习器根据当前活动计算下一步要用的 ``eligibility``（公式中的 :math:`\xi_t`）。
+初始值为零，因此第一步的更新量为零。
 最终活动之后的奖励需要后续前向推进，可按任务使用静默输入。
 无活动时调用 ``step()`` 返回 ``None``，不会推进时间。
 
@@ -188,7 +202,8 @@ State and migration / 状态与迁移
 
 * ``step(on_grad=True)`` 向 ``weight.grad`` 累加负的缩放更新量，返回 ``None``；
   ``on_grad=False`` 返回缩放更新量。两者均不直接改权重，这个优化器通道不是任务梯度。
-* ``step`` 消费记录、保留学习状态；``reset`` 清状态和记录，不修改权重、梯度或启停状态。
+* ``step`` 成功后清空记录并保留更新后的迹。``reset`` 清空迹和记录，
+  保留权重、梯度和监控器的启停状态。
 * ``disable`` 停止新增记录，不清已有记录。评估时需要显式停用；``net.eval()`` 不会停用学习器。
 * ``close`` 永久移除钩子并清空状态和记录；关闭后不能重新启用或推进。
 * 创建 ``MSTDPLearner`` 时删除 ``batch_size`` 参数，batch 从实际活动确定。

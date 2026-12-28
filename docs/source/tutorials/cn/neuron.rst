@@ -313,9 +313,9 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
       - 显式传递局部状态
       - 生产级神经元实现
 
-``SimpleBaseNode`` 的普通多步前向逐步调用充电、放电和重置钩子。
+``SimpleBaseNode`` 的普通多步前向在每一步调用表中的三个方法。
 ``SimpleIFNode`` 和 ``SimpleLIFNode`` 同时提供方程一致的显式转移。
-重写钩子或普通单步前向时，请同步实现 ``single_step_functional_forward``。
+重写这三个方法中的任意一个或 ``single_step_forward`` 时，请同步实现 ``single_step_functional_forward``。
 若要重放带前向钩子的普通调用，在模块外使用
 :func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`。
 
@@ -323,7 +323,8 @@ IFNode 的状态是膜电位 ``v``。可以打印出刚才新建的 IF 神经元
 ``materialize_states(inputs, states, step_mode)``，再执行状态转移。
 该方法默认原样返回 ``states``。可以重写它来初始化或校验本层状态。
 例如，神经元可以用输入序列的第一步确定初始膜电位的形状和设备。
-静态输入没有时间维。不要修改传入的张量或模块已登记的状态。
+如果还有静态输入，请只对时间序列取第一步，静态输入直接使用原值。
+不要修改传入的张量或模块已登记的状态。
 
 假设我们构造一种平方积分发放神经元，其充电方程为：
 

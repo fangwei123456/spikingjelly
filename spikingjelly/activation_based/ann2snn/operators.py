@@ -2151,8 +2151,9 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
             v_seq = torch.randn(4, 2, 5, 6)
             y_seq = op(q_seq, k_seq, v_seq)
 
-        :param is_causal: 因果掩码的默认值，可由每次调用的同名关键字覆盖。若为 ``True``，
-            ``forward`` 中不能同时传入 ``attn_mask``。
+        :param is_causal: 默认是否使用因果掩码，初始为 ``False``。
+            调用时可以用同名关键字覆盖该设置。若本次调用使用因果掩码，
+            同时传入 ``attn_mask`` 会引发 ``ValueError``。
         :type is_causal: bool
         :param scale: attention scale。若为 ``None``，使用 PyTorch SDPA 默认值。
         :type scale: Optional[float]
@@ -2196,8 +2197,9 @@ class TDScaledDotProductAttention(_MultiInputTDModule):
             v_seq = torch.randn(4, 2, 5, 6)
             y_seq = op(q_seq, k_seq, v_seq)
 
-        :param is_causal: Default causal masking, overridable per call with the same keyword. If
-            ``True``, ``attn_mask`` must not be passed to ``forward``.
+        :param is_causal: Whether to apply causal masking by default (``False``).
+            The same keyword overrides this setting for one call. If causal
+            masking is active, passing ``attn_mask`` raises ``ValueError``.
         :type is_causal: bool
         :param scale: Attention scale. If ``None``, use the PyTorch SDPA
             default.
@@ -2436,7 +2438,8 @@ class TDMultiheadAttention(base.MemoryModule):
         ``op.functional_forward`` 接收 12 个状态，依次为注意力的 4 个累计量，
         以及查询、键、值、输出投影各自的输入和输出累计量。
         返回 ``((out, None), next_states)``。本层统一调度子层，内部计算
-        不触发子层的前向钩子。请对整层使用监控和梯度检查点。
+        不触发子层的前向钩子。直接调用 ``functional_forward`` 也不触发本层的前向钩子。
+        请对整层使用监控和梯度检查点。
 
         .. code-block:: python
 
@@ -2496,8 +2499,9 @@ class TDMultiheadAttention(base.MemoryModule):
         come first, followed by the input and output totals of the query, key,
         value and output projections, in that order. It returns
         ``((out, None), next_states)``. The parent schedules each child and
-        bypasses child forward hooks. Attach monitors and gradient checkpoints
-        to the whole module.
+        bypasses child forward hooks. Calling ``functional_forward`` directly also
+        bypasses the parent's forward hooks. Attach monitors and gradient
+        checkpoints to the whole module.
 
         .. code-block:: python
 
@@ -2801,11 +2805,12 @@ class TDMultiheadAttention(base.MemoryModule):
 
         执行单步 TD 多头注意力。子层模式和实时累计量保持不变。
 
-        :param inputs: 按顺序传入 query、key、value，形状见 :meth:`forward`。
+        :param inputs: 只包含 ``(query, key, value)`` 三个张量，形状见 :meth:`forward`。
         :type inputs: tuple[torch.Tensor, ...]
         :param states: 注意力层的四项状态，随后为 Q、K、V、输出投影各两项。
         :type states: tuple[object, ...]
-        :param kwargs: 与 :meth:`forward` 相同的掩码和权重选项。
+        :param kwargs: 以关键字传入 :meth:`forward` 的掩码和权重选项。
+            当 ``is_causal=True`` 时忽略 ``attn_mask``。
         :type kwargs: object
         :return: ``((out, None), next_states)``，包含 12 个末态。
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
@@ -2820,11 +2825,12 @@ class TDMultiheadAttention(base.MemoryModule):
 
         Compute one step without modifying child modes or live accumulators.
 
-        :param inputs: Query, key and value with the shapes given in :meth:`forward`.
+        :param inputs: Exactly ``(query, key, value)``. See :meth:`forward` for shapes.
         :type inputs: tuple[torch.Tensor, ...]
         :param states: Four attention slots followed by two per Q, K, V and output projection.
         :type states: tuple[object, ...]
-        :param kwargs: Mask and weight options from :meth:`forward`.
+        :param kwargs: Pass mask and weight options from :meth:`forward` by keyword.
+            With ``is_causal=True``, the operator ignores ``attn_mask``.
         :type kwargs: object
         :return: ``((out, None), next_states)`` with all 12 final slots.
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
@@ -2850,11 +2856,12 @@ class TDMultiheadAttention(base.MemoryModule):
 
         执行多步 TD 多头注意力。子层模式和实时累计量保持不变。
 
-        :param inputs: 按顺序传入 query、key、value，形状见 :meth:`forward`。
+        :param inputs: 只包含 ``(query, key, value)`` 三个张量，形状见 :meth:`forward`。
         :type inputs: tuple[torch.Tensor, ...]
         :param states: 注意力层的四项状态，随后为 Q、K、V、输出投影各两项。
         :type states: tuple[object, ...]
-        :param kwargs: 与 :meth:`forward` 相同的掩码和权重选项。
+        :param kwargs: 以关键字传入 :meth:`forward` 的掩码和权重选项。
+            当 ``is_causal=True`` 时忽略 ``attn_mask``。
         :type kwargs: object
         :return: ``((out, None), next_states)``，包含 12 个末态。
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]
@@ -2869,11 +2876,12 @@ class TDMultiheadAttention(base.MemoryModule):
 
         Compute a sequence without modifying child modes or live accumulators.
 
-        :param inputs: Query, key and value with the shapes given in :meth:`forward`.
+        :param inputs: Exactly ``(query, key, value)``. See :meth:`forward` for shapes.
         :type inputs: tuple[torch.Tensor, ...]
         :param states: Four attention slots followed by two per Q, K, V and output projection.
         :type states: tuple[object, ...]
-        :param kwargs: Mask and weight options from :meth:`forward`.
+        :param kwargs: Pass mask and weight options from :meth:`forward` by keyword.
+            With ``is_causal=True``, the operator ignores ``attn_mask``.
         :type kwargs: object
         :return: ``((out, None), next_states)`` with all 12 final slots.
         :rtype: tuple[tuple[torch.Tensor, None], tuple[object, ...]]

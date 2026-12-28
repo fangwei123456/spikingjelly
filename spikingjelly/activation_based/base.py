@@ -16,14 +16,24 @@ class StepModule:
 
     * **中文**
 
-    步进模式接口基类。
+    ``step_mode`` 决定模块一次处理一个时间步（``"s"``）还是一段序列（``"m"``）。
+    ``StepModule`` 默认使用单步模式。子类可以指定自己的默认模式，
+    例如 :class:`MultiStepModule` 只支持多步模式。
 
-    ``step_mode`` 取 ``"s"``（单步）或 ``"m"``（多步）。若构造函数未设置模式，
-    默认使用 ``"s"``，仅支持多步的 :class:`MultiStepModule` 默认使用 ``"m"``。
+    * ``module.step_mode = "m"`` 只修改 ``module`` 本身，子模块保持原来的模式。
+    * ``functional.set_step_mode(net, "m")`` 从 ``net`` 开始遍历网络，
+      依次设置各层的步进模式。
 
-    赋值只影响本模块。``propagate_step_mode`` 默认为 ``True``。
-    自行调度子模块的类将其设为 ``False``，使
-    :func:`~spikingjelly.activation_based.functional.set_step_mode` 在本层停止传播。
+    :func:`~spikingjelly.activation_based.functional.net_config.set_step_mode`
+    先设置当前模块的模式，再根据当前模块的 ``propagate_step_mode``
+    决定是否继续访问子模块。默认值 ``True`` 表示继续，``False`` 表示跳过子模块。
+    直接设置 ``module.step_mode`` 时，这个开关不起作用。
+
+    例如，循环容器设置了 ``propagate_step_mode = False``。切换到多步模式后，
+    容器接收整段序列，每次只把一个时间步传给内部神经元，因此神经元仍使用单步模式。
+
+    容器在构造时会检查传入的模块是否处于单步模式。遇到
+    ``propagate_step_mode = False`` 的模块时，容器会检查该模块本身，跳过它的子模块。
 
     ----
 
@@ -31,15 +41,28 @@ class StepModule:
 
     * **English**
 
-    Base interface for step-mode aware modules.
+    ``step_mode`` determines whether a module processes one step (``"s"``) or
+    a sequence (``"m"``) per call. ``StepModule`` defaults to single-step mode.
+    Subclasses can set their own default. For example, :class:`MultiStepModule`
+    supports only multi-step mode.
 
-    ``step_mode`` selects single-step (``"s"``) or multi-step (``"m"``) execution.
-    Unless the constructor sets a mode, the default is ``"s"`` for this class
-    and ``"m"`` for :class:`MultiStepModule`.
+    * ``module.step_mode = "m"`` changes only ``module``. Its children keep
+      their current modes.
+    * ``functional.set_step_mode(net, "m")`` walks the network starting at
+      ``net`` and sets the mode of each layer it visits.
 
-    Assignment changes only this module. Set ``propagate_step_mode`` (default
-    ``True``) to ``False`` in classes that schedule their own children. This stops
-    :func:`~spikingjelly.activation_based.functional.set_step_mode` at this module.
+    :func:`~spikingjelly.activation_based.functional.net_config.set_step_mode`
+    sets the current module's mode before checking its ``propagate_step_mode``
+    flag. With ``True`` (default), it visits the children. With ``False``, it
+    skips them. Direct assignment to ``module.step_mode`` ignores this flag.
+
+    For example, a recurrent container sets ``propagate_step_mode = False``.
+    After the call, the container can accept a whole sequence but still
+    feeds its neuron one step at a time. The neuron stays in single-step mode.
+
+    Containers also consult this flag when checking for single-step layers
+    at construction. They check a layer with the flag set to ``False`` and
+    skip its children.
     """
 
     propagate_step_mode = True
@@ -106,7 +129,7 @@ class StepModule:
 
         * **中文**
 
-        将本模块的步进模式设置为 ``value`` 。
+        将本模块的步进模式设置为 ``value``，子模块的模式保持不变。
 
         :param value: 步进模式
         :type value: str
@@ -119,7 +142,7 @@ class StepModule:
 
         * **English**
 
-        Set the step mode of this module to be ``value`` .
+        Set this module's mode to ``value`` without changing its children.
 
         :param value: the step mode
         :type value: str
@@ -265,7 +288,7 @@ class TensorQueue(MutableSequence[torch.Tensor]):
         由张量组成的可迭代对象。将队列传给
         :meth:`MemoryModule.register_memory` 后，张量随模块转换设备和数据类型。
         :meth:`MemoryModule.reset` 恢复注册时的深拷贝，默认恢复为空队列。
-        :meth:`detach` 返回新队列，不修改传入的张量。
+        :meth:`detach` 返回新队列，不修改原队列中的张量。
 
         :param tensors: 初始张量的可迭代对象，默认空。张量的形状、设备和
             数据类型由使用队列的模块决定。
@@ -284,7 +307,8 @@ class TensorQueue(MutableSequence[torch.Tensor]):
         After :meth:`MemoryModule.register_memory`, queued tensors follow
         the module's device and dtype conversions. :meth:`MemoryModule.reset`
         restores a deep copy of the initial queue, empty by default.
-        :meth:`detach` returns a new queue and leaves the input tensors unchanged.
+        :meth:`detach` returns a new queue without changing the tensors in the
+        original queue.
 
         :param tensors: Initial iterable of tensors, empty by default. The module
             using the queue determines shape, device and dtype requirements.
@@ -509,12 +533,15 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        管理本模块登记的时间状态，允许嵌套。``reset()`` 和 ``detach()`` 只处理
-        本层。装配后，各模式共用固定的状态名称、顺序及归属。复合模块应显式
-        实现普通前向和完整子树的状态转移，按实际计算顺序传递子模块状态。
+        用 :meth:`register_memory` 注册需要在时间步之间保留的状态，例如神经元的
+        膜电位。一个 ``MemoryModule`` 可以包含其他 ``MemoryModule``。
+        ``module.reset()`` 和 ``module.detach()`` 只处理 ``module`` 自己注册的状态。
+        要同时处理子模块，请用 ``functional.reset_net(module)`` 和
+        ``functional.detach_net(module)``。
 
-        ``MemoryModule`` 通过 ``register_memory`` 注册内部状态变量，并提供
-        ``reset``、``detach``、显式 memory 提取与恢复等通用能力。
+        自定义复合模块时，普通前向负责更新模块中的状态。显式前向从参数中读取
+        本模块和子模块的状态，返回更新后的状态。切换步进模式时，请保持状态的
+        注册位置、名称和顺序不变。
 
         ``Delay``、``MaskedPSN`` 和 ``SlidingPSN`` 的 ``queue`` 按从旧到新的顺序
         保存输入张量，默认在 ``reset()`` 时清空。队列及其重置值中的张量随模块
@@ -527,15 +554,16 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Own local temporal state. Memory modules can nest. ``reset()`` and
-        ``detach()`` act locally. Keep state names, order and owners fixed across
-        modes after construction. Composite modules implement managed forwards
-        and explicit transitions for the full subtree, passing child states in
-        the order required by the computation.
+        Use :meth:`register_memory` for values that persist across steps, such as
+        a neuron's voltage. A ``MemoryModule`` can contain other memory modules.
+        ``module.reset()`` and ``module.detach()`` act only on states registered
+        by ``module`` itself. Use ``functional.reset_net(module)`` and
+        ``functional.detach_net(module)`` to include its children.
 
-        ``MemoryModule`` registers internal state variables via
-        ``register_memory`` and provides common utilities such as ``reset``,
-        ``detach``, and explicit memory extraction / restoration.
+        In a custom composite, the ordinary forward updates the module's stored
+        states. The explicit forward takes the module's and its children's states
+        as arguments and returns the updated states. Keep the same state names,
+        order and owners across step modes.
 
         The ``queue`` of ``Delay``, ``MaskedPSN`` and ``SlidingPSN`` holds input
         tensors from oldest to newest. By default, ``reset()`` empties the queue.
@@ -737,7 +765,11 @@ class MemoryModule(nn.Module, StepModule):
         先调用 :meth:`materialize_states`，再按当前 ``step_mode`` 调用单步或
         多步显式前向。按 :func:`extract_memories` 的扁平顺序传入并返回整棵子树
         的状态，每个队列占一项。此调用不更新登记的状态。
-        自定义转移应返回新的队列列表，不得原地修改传入的列表或张量。
+        自定义单步或多步方法时，队列状态可以是 ``TensorQueue``、列表或元组。
+        普通前向默认直接传入模块内部的 ``TensorQueue``。更新队列时请返回新序列，
+        例如 ``[*history, x]``。不要原地修改输入队列或张量。
+
+
         该接口不调用本模块的前向钩子。需要重放普通前向时使用 :func:`to_functional_forward`。
 
         :param inputs: 输入张量元组
@@ -761,8 +793,13 @@ class MemoryModule(nn.Module, StepModule):
         multi-step functional forward according to the current ``step_mode``.
         Pass and return the full subtree in the flat order of
         :func:`extract_memories`, one slot per queue. Registered states stay unchanged.
-        Custom transitions must return new queue lists and leave supplied lists
-        and tensors untouched. This method bypasses the module's own forward
+
+        A custom step method may receive a ``TensorQueue``, list or tuple.
+        By default, an ordinary forward passes the module's own ``TensorQueue``.
+        Return a new sequence such as ``[*history, x]`` when updating the queue.
+        Leave the supplied queue and tensors untouched.
+
+        This method bypasses the module's own forward
         hooks. Use :func:`to_functional_forward` to replay ordinary module calls.
 
         :param inputs: Tuple of input tensors
@@ -1044,7 +1081,8 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        将所有状态恢复为重置值。队列恢复为重置值的独立深拷贝，
+        将本模块注册的状态恢复为重置值。要同时重置子模块，请使用
+        ``functional.reset_net(module)``。队列恢复为重置值的独立深拷贝，
         标量和 ``None`` 保持原类型。
 
         若当前状态与重置值均为同形状、同 dtype、同 device 的张量，则优先原地恢复；
@@ -1057,7 +1095,9 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Restore all reset values. Queues are deep-copied independently.
+        Restore the reset values registered by this module. To reset its children
+        as well, use ``functional.reset_net(module)``. Each queue receives an
+        independent deep copy of its reset value.
         Scalars and ``None`` keep their original types.
 
         If both the current state and the reset value are tensors with the same
@@ -1214,7 +1254,10 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        :return: 返回一个所有状态变量的生成器
+        例如，``container.memories()`` 只列出循环容器的反馈。
+        ``base.memories(container)`` 还会列出内部神经元的膜电位。
+
+        :return: 按注册顺序生成本模块自己的状态值。
         :rtype: Generator
 
         ----
@@ -1223,7 +1266,10 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        :return: a generator over all stateful variables
+        For example, ``container.memories()`` yields only the recurrent feedback.
+        ``base.memories(container)`` also yields the wrapped neuron's voltage.
+
+        :return: A generator over this module's own states in registration order.
         :rtype: Generator
         """
         for value in self._memories.values():
@@ -1239,7 +1285,9 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        :return: 返回一个所有状态变量名称及其值的生成器
+        要同时获取子模块的状态及其完整路径，请使用 ``base.named_memories(module)``。
+
+        :return: 按注册顺序生成本模块自己的 ``(名称, 状态值)`` 对。
         :rtype: Generator
 
         ----
@@ -1248,7 +1296,10 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        :return: a generator over all stateful variables' names and values
+        Use ``base.named_memories(module)`` to include child states and their paths.
+
+        :return: A generator of this module's own ``(name, value)`` pairs in
+            registration order.
         :rtype: Generator
         """
         for name, value in self._memories.items():
@@ -1264,7 +1315,8 @@ class MemoryModule(nn.Module, StepModule):
 
         * **中文**
 
-        分离张量和 :class:`TensorQueue` 状态，保留数值与队列顺序。
+        将本模块的张量和 :class:`TensorQueue` 中的张量与之前的计算图断开，
+        保留数值与队列顺序。
         新张量与原张量共享存储，不原地修改调用方的张量或视图。标量和
         ``None`` 保持不变。
 
@@ -1272,7 +1324,8 @@ class MemoryModule(nn.Module, StepModule):
 
         .. tip::
 
-            可以使用这个函数实现TBPTT (Truncated Back Propagation Through Time)。
+            截断整个网络的时间反向传播时，请用 ``functional.detach_net(net)``，
+            以免遗漏子模块的状态。
 
 
         ----
@@ -1281,16 +1334,18 @@ class MemoryModule(nn.Module, StepModule):
 
         * **English**
 
-        Detach tensors and :class:`TensorQueue` histories, preserving values and
-        order. The new tensors share storage with the originals. Caller-owned
-        tensors and views, scalars and ``None`` are left unchanged.
+        Detach this module's tensors and :class:`TensorQueue` histories from
+        the previous graph, preserving values and order. The new tensors share
+        storage with the originals. Caller-owned tensors and views, scalars
+        and ``None`` are left unchanged.
 
         :raises TypeError: If a stored memory has an unsupported type.
 
         .. admonition:: Tip
             :class: tip
 
-            We can use this function to implement TBPTT (Truncated Back Propagation Through Time).
+            Use ``functional.detach_net(net)`` to truncate backpropagation through
+            time for the entire network, including child states.
         """
 
         for key, value in self._memories.items():
@@ -1500,7 +1555,8 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     * **中文**
 
     将状态变量列表加载到模块中。只有注册为队列的状态才接受 :class:`TensorQueue`
-    或由张量组成的列表或元组。模块复制队列容器，保留张量引用及其计算图。
+    或由张量组成的列表或元组。加载时用新队列替换模块原有的队列，
+    保留传入的张量引用及其计算图。
 
     :param module: 目标模块
     :type module: torch.nn.Module
@@ -1518,8 +1574,9 @@ def load_memories(module: nn.Module, memory_list: list) -> None:
     * **English**
 
     Load memory values from a list. Only memories registered as queues accept a
-    :class:`TensorQueue`, list or tuple of tensors. The module copies the
-    queue container and preserves tensor references and their autograd history.
+    :class:`TensorQueue`, list or tuple of tensors. Loading replaces the old
+    queue with a new one that preserves the supplied tensor references and
+    their autograd history.
 
     :param module: the target module
     :type module: torch.nn.Module
@@ -1648,11 +1705,15 @@ def to_functional_forward(
     ``(inputs, states, **kwargs) -> (outputs, updated_states)``。
     ``inputs`` 是原调用的位置参数元组，无参数时传 ``()``。
     ``states`` 的顺序与 :func:`extract_memories` 一致。
-    单个输出也包装成元组。``nn.Sequential`` 将元组作为一个对象传给下一层。
+    单个输出也包装成元组。
 
     默认调用 ``module(*inputs, **kwargs)``，保留自定义前向和钩子。
-    调用结束或抛出异常时，恢复原状态对象（包括队列）和内置神经元轨迹。
-    随机数、训练缓冲区和钩子的其他副作用不回滚。
+    因此，在 ``nn.Sequential`` 中，上一层返回的元组会作为一个参数传给下一层。
+    如果旧代码依赖自动拆包，请在自定义 ``forward`` 中显式调用 ``next_layer(*outputs)``。
+
+    调用结束或抛出异常时，函数会恢复原状态对象（包括队列）和内置神经元记录的
+    轨迹，例如 ``v_seq`` 和 ``state_seqs``。自定义缓存、随机数生成器、
+    训练缓冲区和钩子的其他副作用不会自动恢复。
 
     .. warning::
 
@@ -1680,14 +1741,18 @@ def to_functional_forward(
     Replay a module with explicit states. The returned function has signature
     ``(inputs, states, **kwargs) -> (outputs, updated_states)``. Pass the original
     positional arguments as a tuple, or ``()`` for a call without arguments.
-    Supply states in :func:`extract_memories` order. A single
-    output is wrapped in a tuple. Inside ``nn.Sequential``, a tuple passes to
-    the next layer as one object.
+    Supply states in :func:`extract_memories` order. A single output is wrapped
+    in a tuple.
 
     By default, replay calls ``module(*inputs, **kwargs)``, including custom
-    forward methods and hooks. On return or exception, it restores the original
-    state objects (including queues) and built-in neuron traces. Random draws,
-    training buffer updates and other hook effects persist.
+    forward methods and hooks. In ``nn.Sequential``, the next layer therefore
+    receives a tuple as one argument. If you relied on automatic unpacking,
+    call ``next_layer(*outputs)`` in a custom ``forward``.
+
+    On return or exception, replay restores the original state objects
+    (including queues) and built-in traces such as ``v_seq`` and ``state_seqs``.
+    Changes to custom caches, random generators and training buffers persist,
+    as do other hook effects.
 
     .. warning::
 

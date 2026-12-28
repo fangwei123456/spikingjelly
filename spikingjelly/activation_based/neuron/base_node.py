@@ -27,11 +27,10 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **中文**
 
-        面向教学和神经元动力学自定义的纯 PyTorch 接口。``Simple`` 描述的是接口
-        目标，并不表示一种神经元数学模型。该类将 SNN 神经元的充电、放电和重置
-        职责直接表达为 :meth:`neuronal_charge`、:meth:`neuronal_fire` 和
-        :meth:`neuronal_reset`。内置 IF 和 LIF 提供相同方程的显式转移。自定义
-        普通前向或可变钩子时，还须实现相应的 ``single_step_functional_forward``。
+        普通前向每步依次调用 :meth:`neuronal_charge`、:meth:`neuronal_fire` 和
+        :meth:`neuronal_reset` 来更新膜电位。``SimpleIFNode`` 和 ``SimpleLIFNode``
+        也支持显式传入膜电位。若重写上述任一方法或 ``single_step_forward``，
+        请在 ``single_step_functional_forward`` 中实现相同的计算规则。
 
         :param v_threshold: 神经元的阈值电压
         :type v_threshold: float
@@ -51,13 +50,11 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **English**
 
-        A pure-PyTorch interface for teaching and customizing neuron dynamics.
-        ``Simple`` describes the interface goal; it is not a neuron mathematical
-        model. The class exposes the charge, fire, and reset responsibilities of an
-        SNN neuron directly as :meth:`neuronal_charge`, :meth:`neuronal_fire`, and
-        :meth:`neuronal_reset`. The built-in IF and LIF nodes provide
-        matching explicit transitions. When customizing the managed single step
-        or its mutable hooks, also implement ``single_step_functional_forward``.
+        Each ordinary step calls :meth:`neuronal_charge`, :meth:`neuronal_fire`
+        and :meth:`neuronal_reset` in order to update the voltage.
+        ``SimpleIFNode`` and ``SimpleLIFNode`` also accept an explicit voltage.
+        If you override any of these methods or ``single_step_forward``,
+        implement the same equations in ``single_step_functional_forward``.
 
         :param v_threshold: threshold of this neurons layer
         :type v_threshold: float
@@ -159,7 +156,7 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **中文**
 
-        使用单步输入更新 ``self.v``。重写此钩子时也需提供匹配的显式转移。
+        用当前输入更新 ``self.v``。重写此方法时，请同步实现 ``single_step_functional_forward``。
 
         :param x: 单步输入张量
         :type x: torch.Tensor
@@ -171,8 +168,8 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **English**
 
-        Update ``self.v`` from one input step. When overriding this hook,
-        supply a matching explicit transition.
+        Update ``self.v`` from one input step. If you override this method,
+        also implement ``single_step_functional_forward``.
 
         :param x: Single-step input tensor
         :type x: torch.Tensor
@@ -256,7 +253,9 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **中文**
 
-        使用内置 IF 或 LIF 的充电方程、替代梯度和重置规则计算一步。实时电压保持不变。
+        调用子类的 ``_charge(x, v)`` 计算充电后的膜电位，再计算脉冲和重置后的膜电位。
+        ``SimpleIFNode`` 和 ``SimpleLIFNode`` 分别实现了各自的充电方程。
+        此调用不修改 ``self.v``。
 
         :param inputs: 单步输入 ``(x,)``。
         :type inputs: tuple[torch.Tensor, ...]
@@ -266,7 +265,8 @@ class SimpleBaseNode(base.MemoryModule):
         :type kwargs: object
         :return: ``((spike,), (v_next,))``。
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises NotImplementedError: 子类自定义了普通动力学却没有对应的显式转移。
+        :raises NotImplementedError: 子类未实现 ``_charge``，或重写了普通前向的计算规则
+            却没有同步重写本方法。
 
         ----
 
@@ -274,7 +274,9 @@ class SimpleBaseNode(base.MemoryModule):
 
         * **English**
 
-        Apply the built-in charge, surrogate and reset rules without writing live voltage.
+        Call the subclass's ``_charge(x, v)``, then compute the spike and reset
+        voltage without changing ``self.v``. ``SimpleIFNode`` and ``SimpleLIFNode``
+        each supply their own charge equation.
 
         :param inputs: One input step ``(x,)``.
         :type inputs: tuple[torch.Tensor, ...]
@@ -284,7 +286,8 @@ class SimpleBaseNode(base.MemoryModule):
         :type kwargs: object
         :return: ``((spike,), (v_next,))``.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
-        :raises NotImplementedError: Custom managed dynamics lack a matching explicit transition.
+        :raises NotImplementedError: The subclass lacks ``_charge`` or customizes the
+            ordinary step without overriding this method.
         """
         cls = type(self)
         if (

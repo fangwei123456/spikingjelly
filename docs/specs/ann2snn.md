@@ -49,7 +49,8 @@ An ordinary forward commits all 12 states together after success.
 
 The parent chooses the step mode for each child call. Child modes apply only
 to standalone calls. Attach hooks and checkpoint wrappers to the whole MHA.
-A causal request overrides the explicit MHA mask for that call only.
+With `is_causal=True`, MHA ignores the explicit mask for that call.
+A direct `TDScaledDotProductAttention` call rejects this combination.
 
 On built-in multi-input operators, `x_cum` reads the inputs as a tuple and is
 `None` after reset. A change to any input's shape, dtype or device restarts

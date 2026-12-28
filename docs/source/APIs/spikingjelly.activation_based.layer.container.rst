@@ -1,32 +1,44 @@
 Containers
 ++++++++++
 
-SpikingJelly 的 **容器** 封装了常见的网络结构，并支持单步（s）和多步（m）步进模式。
-容器在构造时检查内部单步模块的模式。检查会穿过普通组合模块，
-在自行调度时间步的模块处停止。请先用 ``functional.set_step_mode(block, "s")``
-配置被包装的模块。循环容器的自定义回调不得原地修改输入。有状态的子模块需提供
-显式转移。普通单输入、单输出的 ``nn.Sequential`` 按注册顺序执行。
-仅支持多步的模块不能用于单步位置，即使中间隔着普通模块。
-需要切换模式时可使用 ``StepModeContainer``。循环容器和 ``DropConnectLinear``
-的显式前向只接受一个输入张量，不接受额外关键字参数。
-要求不同步进模式的路径应使用不同的模块实例。
+要让单步模块处理一段序列，可以用 ``MultiStepContainer`` 逐步调用它。
+若要在单步和多步之间切换，请改用 ``StepModeContainer`` 包装原来的单步模块。
+调用 ``functional.set_step_mode(container, "m")`` 时，容器切换到多步模式，
+内部模块仍按单步处理输入。
+
+构造容器前，用 ``functional.set_step_mode(block, "s")`` 将要包装的模块
+设为单步模式。容器也会检查普通 ``nn.Sequential`` 中的模块。
+如果某一层设置了 ``propagate_step_mode = False``，容器只检查这一层的模式，
+不再检查它的子模块。需要以不同模式运行的分支应使用各自的模块实例。
+
+循环容器和 ``DropConnectLinear`` 的显式前向只接受一个输入张量，
+不接受额外关键字参数。有状态的子模块必须实现显式状态转移并返回一个输出。
+如果子模块是由单输入、单输出层组成的普通 ``nn.Sequential``，容器会逐层调用它们，
+无需为 ``nn.Sequential`` 另写 ``functional_forward``。
+自定义反馈函数不得原地修改输入。
 
 欲获取更多详细信息，请参阅 :doc:`../tutorials/cn/container` 。
 
 ----
 
-SpikingJelly's **containers** wrap common network architectures and support both single-step (s) and multi-step (m) step modes.
-Containers check the mode of their single-step children at construction.
-The check descends through ordinary blocks and stops at modules that schedule
-their own children. Configure the wrapped block first with
-``functional.set_step_mode(block, "s")``. Use separate instances where paths
-require different modes. Custom recurrent callbacks must leave inputs unchanged.
-Stateful children need explicit transitions. Ordinary single-input, single-output
-``nn.Sequential`` blocks execute in registration order.
-A single-step slot rejects a multi-step-only module even inside an ordinary
-block. Use ``StepModeContainer`` when the wrapper must switch modes.
-Native recurrent and ``DropConnectLinear`` calls take one input tensor and
-reject extra keyword arguments.
+Use ``MultiStepContainer`` to run a single-step module once per time step.
+If you need both modes, wrap the original single-step layers in
+``StepModeContainer`` instead of ``MultiStepContainer``.
+Calling ``functional.set_step_mode(container, "m")`` switches the container
+to multi-step mode while its children continue to process one step at a time.
+
+Before wrapping a block, call ``functional.set_step_mode(block, "s")``.
+The container also checks modules inside a plain ``nn.Sequential``. When a
+layer sets ``propagate_step_mode = False``, the check includes that layer
+and skips its children. Use separate instances for branches that need
+different modes.
+
+Native calls to recurrent containers and ``DropConnectLinear`` take one input
+tensor and reject extra keyword arguments. Stateful children must implement
+an explicit transition with one output. For a plain ``nn.Sequential`` of
+single-input, single-output layers, the container calls each layer in turn.
+The sequence needs no custom ``functional_forward``. Custom feedback functions
+must leave their inputs unchanged.
 
 For more information, refer to :doc:`../tutorials/en/container` .
 

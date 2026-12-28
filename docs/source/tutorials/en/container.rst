@@ -286,23 +286,28 @@ Here is an example of wrapping a stateful layer:
         # y.shape = [N, C, H, W]
         functional.reset_net(net)
 
-Use :func:`set_step_mode <spikingjelly.activation_based.functional.set_step_mode>` to change the step mode of :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>`. Only the ``step_mode`` of the container itself is changed, and the modules inside the container still use single-step:
+The previous example assigned ``net.step_mode`` directly. What happens to
+the neuron inside the container when you call ``functional.set_step_mode``
+on the whole network?
+
+``StepModeContainer`` sets ``propagate_step_mode = False``. The function
+switches the container, skips the neuron inside it and continues to the
+other layers. The container can then take a whole sequence and feed its
+neuron one step at a time.
 
 .. code-block:: python
 
-    import torch
-    from spikingjelly.activation_based import neuron, layer, functional
+    from torch import nn
+    from spikingjelly.activation_based import functional, layer, neuron
 
+    cell = neuron.IFNode()
+    container = layer.StepModeContainer(True, "s", cell)
+    net = nn.Sequential(container, neuron.IFNode())
 
-    with torch.no_grad():
-        net = layer.StepModeContainer(
-            True,
-            's',
-            neuron.IFNode()
-        )
-        functional.set_step_mode(net, 'm')
-        print(f'net.step_mode={net.step_mode}')
-        print(f'net[0].step_mode={net[0].step_mode}')
+    functional.set_step_mode(net, "m")
+    assert container.step_mode == "m"
+    assert cell.step_mode == "s"
+    assert net[1].step_mode == "m"
 
 If a module already supports single-step and multi-step modes, use its own forward methods instead of wrapping it in :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` or :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>`. Its multi-step implementation may be faster than the container's loop.
 

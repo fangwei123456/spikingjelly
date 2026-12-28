@@ -38,12 +38,14 @@ queue in place. Give each state owner one path. Parameters can be shared.
    assert tuple(base.extract_memories(net)) == initial
 
 两次传入 ``initial`` 都得到 0。传入第一步返回的 ``state`` 时，
-神经元保留了上一步的膜电位，因此在第二步发放脉冲。
+传入的膜电位是 0.625，再加上本步的 0.625 就超过了阈值 1，因此神经元发放脉冲。
+整个过程中，``net.sub_module.v`` 一直是初始值 0。
 
-Both calls from ``initial`` return zero. Passing ``state`` carries the first
-step's voltage into the second step, so the neuron fires.
+Both calls from ``initial`` return zero. The voltage in ``state`` is
+0.625. Adding another 0.625 crosses the threshold of 1, so the neuron
+fires. The voltage stored in ``net.sub_module.v`` stays at zero throughout.
 
-装配后请保持状态的路径、名称和顺序固定。若旧快照缺少子层状态，请重置整网后
+构建网络后，请保持状态的路径、名称和顺序固定。若旧快照缺少子层状态，请重置整网后
 重新提取。结构变化影响状态布局时，重新构造相关容器。自定义复合模块需要显式
 实现子层间的状态传递，初始化本层状态时原样保留子层状态。
 
@@ -67,16 +69,53 @@ persist. Convert the network again after structural changes.
 步进模式 | Step modes
 -----------------------
 
-直接赋值 ``module.step_mode`` 只设置本模块。``functional.set_step_mode``
-递归设置子层，除非当前模块声明 ``propagate_step_mode = False``。
-例如，循环容器处理多步输入时，每次只给内部神经元传入一个时间步。
-这一边界不影响状态提取与重置。
+只切换一个模块时，直接写 ``net.step_mode = "m"``。即使
+``net.propagate_step_mode`` 为 ``True``，这行代码也不会改变子模块的模式。
 
-Direct assignment to ``module.step_mode`` affects only that module.
-``functional.set_step_mode`` propagates the mode to children unless the
-current module declares ``propagate_step_mode = False``. A recurrent container,
-for example, sends one step at a time to its neuron. State extraction and reset
-still reach every owner.
+要把同一模式应用到整个网络，请调用 ``functional.set_step_mode(net, "m")``。
+这个函数每到一个模块，先设置该模块的 ``step_mode``（如果有），
+再看它的 ``propagate_step_mode``。默认情况下，函数会继续访问子模块。
+若该属性为 ``False``，函数保留子模块原有的模式，继续访问其他分支。
+
+To switch just one module, write ``net.step_mode = "m"``. Its children
+keep their modes even when ``net.propagate_step_mode`` is ``True``.
+
+To configure a network, call ``functional.set_step_mode(net, "m")``.
+The function visits each module and sets its ``step_mode`` if present.
+It then checks the module's ``propagate_step_mode`` flag. By default it
+continues to the children. With ``False``, it skips the children and
+continues with other branches.
+
+.. code-block:: python
+
+   import torch
+   from torch import nn
+   from spikingjelly.activation_based import base, functional, layer, neuron
+
+   class Block(nn.Sequential, base.StepModule):
+       pass
+
+   cell = neuron.IFNode()
+   loop = layer.ElementWiseRecurrentContainer(cell, torch.add)
+   net = Block(neuron.IFNode(), loop)
+
+   assert net.propagate_step_mode is True
+   net.step_mode = "m"
+   assert (net.step_mode, net[0].step_mode, loop.step_mode) == ("m", "s", "s")
+
+   functional.set_step_mode(net, "m")
+   assert (net.step_mode, net[0].step_mode, loop.step_mode) == ("m", "m", "m")
+   assert loop.propagate_step_mode is False
+   assert cell.step_mode == "s"
+
+``loop`` 一次接收整段序列，再逐步调用 ``cell``。因此，``loop`` 使用多步模式，
+``cell`` 仍使用单步模式。调用 ``functional.reset_net(net)`` 时，
+``loop`` 的反馈和 ``cell`` 的膜电位都会重置。
+
+``loop`` takes the whole sequence and calls ``cell`` once per step.
+That is why ``loop`` runs in multi-step mode while ``cell`` stays in
+single-step mode. Calling ``functional.reset_net(net)`` still resets
+both the feedback in ``loop`` and the voltage in ``cell``.
 
 张量队列 | Tensor queues
 ---------------------------

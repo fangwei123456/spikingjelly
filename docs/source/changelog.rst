@@ -25,8 +25,8 @@ spikingjelly.activation_based.base
 
 - ``MemoryModule.functional_forward`` now takes the entire nested state tuple. Replace local-only tuples with ``tuple(base.extract_memories(module))`` after resetting the network.
 - State enumeration and replay reject multiple paths to one stateful instance. Use distinct modules and share their parameters instead.
-- ``MultiStepModule`` defaults to ``"m"`` even when its constructor omits the mode. Use ``StepModeContainer`` if the wrapper must also support ``"s"``.
-- Direct ``step_mode`` assignment is local, and ``functional.set_step_mode`` stops at modules with ``propagate_step_mode = False``.
+- ``MultiStepModule`` defaults to ``"m"`` and rejects ``"s"``. If both modes are needed, wrap the original single-step layers in ``StepModeContainer``.
+- ``functional.set_step_mode`` now sets a module's mode and skips its children when ``propagate_step_mode = False``.
 - ``to_functional_forward`` follows PyTorch module calls, including hooks and overrides. Use a custom ``forward`` to unpack multiple arguments between sequential layers.
 - ``MemoryModule`` rejects ordinary container memories. Register independent states separately or store a tensor history in ``base.TensorQueue``.
 - Registration fixes whether a memory is a queue. Register ``base.TensorQueue()`` for an empty history and reserve ``None`` for lazy tensor initialization.
@@ -49,20 +49,21 @@ spikingjelly.activation_based.ann2snn
 - Native ``TDMultiheadAttention.functional_forward`` returns ``((out, None), next_states)``.
 - ``TDMultiheadAttention.reset()`` now leaves all five children unchanged. Replace ``op.reset()`` with ``functional.reset_net(op)`` between independent sequences.
 - ``TDMultiheadAttention`` now inherits from ``MemoryModule`` directly. Replace ``op.x_cum`` with ``op.attention.x_cum`` and include MHA explicitly in ``TDModule`` type checks.
-- The first four ``TDMultiheadAttention`` slots (``q_cum``, ``k_cum``, ``v_cum``, ``y_cum``) gained the ``attention.`` prefix without changing flat order. Attach hooks and checkpointing to the whole MHA.
+- The first four ``TDMultiheadAttention`` slots (``q_cum``, ``k_cum``, ``v_cum``, ``y_cum``) gained the ``attention.`` prefix without changing flat order.
+- TD MHA bypasses child forward hooks. Attach hooks and checkpointing to the whole MHA.
 - Built-in multi-input ``TDModule`` subclasses store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
 - Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
 
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- STDP, MSTDP and MSTDPET learners accept explicit activities and traces without consuming monitor records or updating weight gradients.
+- Call ``functional_forward`` on STDP, MSTDP and MSTDPET learners to compute updates without clearing monitor records or writing weight gradients.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- Simple IF and LIF support native explicit states. Override ``single_step_functional_forward`` when customizing their mutable dynamics.
-- FlexSN now defaults to registered static tensors in both low-level step methods.
+- Simple IF and LIF support native explicit states. Override ``single_step_functional_forward`` when customizing charge, fire or reset methods.
+- FlexSN now uses its registered static tensors by default in ``single_step_functional_forward`` and ``multi_step_functional_forward``.
 
 spikingjelly.datasets
 ^^^^^^^^^^^^^^^^^^^^^

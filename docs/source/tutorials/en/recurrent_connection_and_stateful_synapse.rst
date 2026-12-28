@@ -15,9 +15,11 @@ shows a spiking recurrent neural network from [#Effective]_.
 
 :class:`~spikingjelly.activation_based.layer.ElementWiseRecurrentContainer`
 calls ``element_wise_function(previous, current)`` before running the body.
-Input and output must have the same shape. A stateful body or feedback
-function must supply an explicit transition. A standard single-input,
-single-output ``nn.Sequential`` can also serve as the body.
+Inputs and outputs must have the same shape. At construction, the container
+requires stateful layers and feedback functions to support explicit state
+transitions, even if you only plan to call ``net(x)``. For a plain
+``nn.Sequential``, it checks and calls each single-input, single-output layer
+in turn.
 
 Let :math:`x[t]` denote the external input and :math:`i[t]` and :math:`y[t]`
 the input and output of the wrapped module at step :math:`t`.

@@ -48,12 +48,11 @@ Every explicit-state transition has the form
   Recording must not change the output, gradient rule or final states. A sequence
   may call a kernel or loop over a fixed functional transition. A direct subclass
   without a sequence implementation raises on multi-step execution.
-- **`SimpleBaseNode`** exposes mutable `neuronal_charge`, `neuronal_fire` and
-  `neuronal_reset` hooks. Managed sequences call the single-step method at
+- **`SimpleBaseNode`** exposes overridable `neuronal_charge`, `neuronal_fire` and
+  `neuronal_reset` methods. Managed sequences call the single-step method at
   each time step. Simple IF and LIF also expose matching explicit transitions.
-  Classes overriding the mutable dynamics must implement the corresponding
-  explicit single step. Inherited explicit dynamics must not silently ignore
-  custom hooks.
+  A subclass that overrides one of these methods or `single_step_forward`
+  must implement the same dynamics in `single_step_functional_forward`.
 - **`FlexSN`** is for custom dynamics. A user writes a core, and FlexSN picks Torch,
   Triton or a higher-order-operator path itself. It does not use `ops` selection or its
   environment overrides. Its Triton kernels take the number of time steps and the

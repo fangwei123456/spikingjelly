@@ -81,13 +81,17 @@ You may want to directly sync your virtual environment through `uv sync --extra 
 New code should be readable, **well-documented**, and maintainable. Public APIs should include clear docstrings. Please follow the docstring style of other modules in SpikingJelly.
 
 Use `nn.Module` for ordinary composition. `StepModule` and `MemoryModule` can
-nest. A module that schedules its children sets `propagate_step_mode = False`.
-Assigning `step_mode` is local. Use `functional.set_step_mode` for a network.
+nest. Assign `module.step_mode` to change one module. To configure a network,
+call `functional.set_step_mode(net, mode)`. It sets the current module's mode
+before visiting its children. Set `propagate_step_mode = False` on a container
+when its children must keep their modes, for example when a recurrent
+container feeds them one step at a time.
 
 Each concrete `MemoryModule` must implement explicit transitions for its
 supported modes. Keep the flat state order fixed after construction. In a
 composite, pass child states explicitly and return them in registration order.
-Implement its managed calls as well. Do not use `base.to_functional_forward`
+Implement `single_step_forward` and `multi_step_forward` for the modes the
+composite supports. Do not use `base.to_functional_forward`
 inside a transition. It replays a network's ordinary forward, including hooks.
 Test replay from the same state, continuation and gradients.
 

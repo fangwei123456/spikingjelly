@@ -461,17 +461,20 @@ class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
 
         * **中文**
 
-        在无梯度推理时计算注意力差分。投影和神经元各自更新状态，静态掩码只在
-        重置后首步生效。用 ``functional.set_step_mode`` 切换步进模式。
+        计算上下文向量的时间差分，更新投影层和神经元的状态。该方法不会自动
+        关闭梯度跟踪，请在 ``torch.no_grad()`` 或 ``torch.inference_mode()`` 下调用。
+        独立序列之间用 ``functional.reset_net(op)`` 重置整层。
 
         :param hidden_states: 与参数同设备的浮点输入，单步为 ``[B, L, E]``，
             多步为 ``[T, B, L, E]``。
         :type hidden_states: torch.Tensor
-        :param kwargs: ``attention_mask`` 是可选的可广播加性掩码。
-            ``output_attentions=True`` 时额外返回注意力概率，默认关闭。
+        :param kwargs: 可选的加性掩码 ``attention_mask`` 须能广播到注意力分数的形状。
+            仅重置后的第一步会加上掩码，后续分段传入的掩码会被忽略。
+            设为 ``output_attentions=True`` 时额外返回量化后的注意力权重差分，默认关闭。
         :type kwargs: object
-        :return: 包含与输入同形的上下文差分及可选注意力差分的元组。
+        :return: 包含上下文差分的元组，第一项与输入同形。可选的第二项为注意力权重差分。
         :rtype: tuple[torch.Tensor, ...]
+        :raises RuntimeError: 传给 ST-BIF 神经元的张量需要梯度。
         :raises ValueError: 输入维度与步进模式不符，或使用交叉注意力、解码缓存或 head mask。
 
         ----
@@ -480,20 +483,23 @@ class SpikeZIPRobertaSelfAttention(_SpikeZIPAttention):
 
         * **English**
 
-        Compute attention differences during inference without gradients. Each
-        projection and neuron advances its own state. Apply the static mask only
-        on the first step after reset. Switch modes with ``functional.set_step_mode``.
+        Compute changes in the context vector and advance the projections and
+        neurons. Use ``torch.no_grad()`` or ``torch.inference_mode()`` because this
+        method does not disable gradient tracking. Call ``functional.reset_net(op)``
+        between independent sequences.
 
         :param hidden_states: Floating input on the parameter device with shape
             ``[B, L, E]`` for one step or ``[T, B, L, E]`` for a sequence.
         :type hidden_states: torch.Tensor
-        :param kwargs: ``attention_mask`` is an optional broadcastable additive mask.
-            Set ``output_attentions=True`` to also return attention probabilities
-            (disabled by default).
+        :param kwargs: The optional additive ``attention_mask`` must broadcast to
+            the attention scores. Only the first step after reset adds the mask.
+            Later chunks ignore it. Set ``output_attentions=True`` to also return
+            quantized changes in attention weights (disabled by default).
         :type kwargs: object
-        :return: Tuple of context differences shaped like the input and optional
-            attention differences.
+        :return: A tuple of context differences shaped like the input and,
+            optionally, changes in attention weights.
         :rtype: tuple[torch.Tensor, ...]
+        :raises RuntimeError: A tensor passed to an ST-BIF neuron requires gradients.
         :raises ValueError: For an input rank inconsistent with the mode, cross
             attention, decoder caches or head masks.
         """
@@ -625,14 +631,15 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
 
         * **中文**
 
-        在无梯度推理时组合投影、量化神经元和可选的 softmax，各子层更新自身状态。
-        用 ``functional.set_step_mode`` 切换步进模式，独立序列之间调用
-        ``functional.reset_net``。
+        计算 ViT 注意力输出的时间差分，并更新子层状态。该方法不会自动关闭梯度跟踪，
+        请在 ``torch.no_grad()`` 或 ``torch.inference_mode()`` 下调用。
+        独立序列之间用 ``functional.reset_net(op)`` 重置整层。
 
         :param x: 与参数同设备的浮点输入，单步为 ``[B, L, E]``，多步为 ``[T, B, L, E]``。
         :type x: torch.Tensor
         :return: 与输入形状和设备相同的注意力差分，类型由投影决定。
         :rtype: torch.Tensor
+        :raises RuntimeError: 传给 ST-BIF 神经元的张量需要梯度。
         :raises ValueError: 输入维度与步进模式不符。
 
         ----
@@ -641,10 +648,10 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
 
         * **English**
 
-        Compose projections, quantized neurons and optional softmax during
-        inference without gradients. Each child advances its own state.
-        Switch modes with ``functional.set_step_mode`` and call
-        ``functional.reset_net`` between independent sequences.
+        Compute changes in the ViT attention output and advance the child states.
+        Call this method under ``torch.no_grad()`` or ``torch.inference_mode()``
+        because it does not disable gradient tracking. Call ``functional.reset_net(op)``
+        between independent sequences.
 
         :param x: Floating input on the parameter device with shape ``[B, L, E]``
             for one step or ``[T, B, L, E]`` for a sequence.
@@ -652,6 +659,7 @@ class SpikeZIPViTSelfAttention(_SpikeZIPAttention):
         :return: Attention differences with the input shape and device and the
             projection dtype.
         :rtype: torch.Tensor
+        :raises RuntimeError: A tensor passed to an ST-BIF neuron requires gradients.
         :raises ValueError: If the input rank is inconsistent with the step mode.
         """
         return super().forward(x)
@@ -878,7 +886,8 @@ class SpikeZIPTFQANNRecipe(ModuleConversionRecipe):
         ``proj_drop``。RoBERTa attention mask 仅在第一个时间步加入，随后由
         temporal-difference softmax 的累计状态传播该静态 mask 影响。
         分段执行时延续上段的注意力累计量，嵌入、分类标记和位置编码只在重置后首步注入。
-        新版 ViT 模型登记了标记的时间步，请从重置后的模型重新提取显式状态。
+        转换后的 ViT 用 ``_spikezip_tokens.t`` 记录已处理的步数。若旧快照缺少
+        这个计数器，请重置模型后重新提取显式状态。
         若 quantizer 未显式暴露 ``level``，则按 ``pos_max - neg_min + 1`` 推断。
 
         :param time_steps: 记录在转换后模型上的时间步元数据。用户仍需显式构造
@@ -911,8 +920,9 @@ class SpikeZIPTFQANNRecipe(ModuleConversionRecipe):
         timestep; the temporal-difference softmax state carries the static mask
         effect afterwards. Chunks resume the attention accumulators. Embeddings,
         class tokens and position encodings are emitted only on the first step
-        after reset. Extract fresh states from reset ViT models to include the
-        registered token step. If a quantizer does not expose ``level`` explicitly,
+        after reset. Converted ViT models track steps in ``_spikezip_tokens.t``.
+        If an old snapshot lacks this counter, reset the model and extract fresh
+        states. If a quantizer does not expose ``level`` explicitly,
         the recipe infers it as ``pos_max - neg_min + 1``.
 
         :param time_steps: Timestep metadata stored on the converted model.

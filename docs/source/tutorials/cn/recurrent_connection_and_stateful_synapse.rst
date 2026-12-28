@@ -14,8 +14,9 @@ English version: :doc:`../en/recurrent_connection_and_stateful_synapse`
 
 :class:`~spikingjelly.activation_based.layer.ElementWiseRecurrentContainer`
 先计算 ``element_wise_function(previous, current)``，再将结果传给子模块。
-每步输入和输出需要同形。有状态的子模块或反馈函数必须提供显式转移，
-也可以使用标准单输入、单输出的 ``nn.Sequential`` 作为子模块。
+每步输入和输出需要同形。容器在构造时就会检查有状态的子模块和反馈函数是否支持
+显式状态转移，即使之后只调用 ``net(x)`` 也一样。对于普通的 ``nn.Sequential``，
+容器会逐层检查并调用其中的单输入、单输出模块。
 
 记本步外部输入为 :math:`x[t]`，子模块的输入和输出分别为 :math:`i[t]` 和
 :math:`y[t]`，则

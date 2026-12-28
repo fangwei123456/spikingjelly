@@ -219,8 +219,9 @@ class DropConnectLinear(base.MemoryModule):
         :type p: float
         :param samples_num: 评估时每步的采样次数，默认为 1024。
         :type samples_num: int
-        :param invariant: 默认每步重新采样。设为 ``True`` 时，训练的第一步保存
-            布尔掩码，后续各步将其用于当前参数。``reset()`` 只清空掩码。
+        :param invariant: 训练时默认每步重新采样。设为 ``True`` 时，后续各步复用
+            第一步采样的掩码。普通调用把掩码保存在模块中，``reset()`` 只清空掩码。
+            显式调用通过返回值传递掩码，请将返回的状态传给下一步。
         :type invariant: bool
         :param activation: 单步激活层，默认为 ReLU。传入 ``None`` 跳过激活。
             有状态的激活层须支持显式状态转移。
@@ -257,9 +258,10 @@ class DropConnectLinear(base.MemoryModule):
         :type p: float
         :param samples_num: Gaussian samples per step during evaluation. Defaults to 1024.
         :type samples_num: int
-        :param invariant: Resample every training step by default. With ``True``,
-            store boolean masks on the first training step and apply them to the
-            current parameters on later steps. ``reset()`` clears only the masks.
+        :param invariant: Resample each training step by default. With ``True``,
+            reuse the first step's masks with the current parameters. Ordinary
+            calls store the masks in the module. ``reset()`` clears only those masks.
+            For explicit calls, pass the returned states to the next step.
         :type invariant: bool
         :param activation: Single-step activation, ReLU by default. Pass ``None`` to skip it.
             Stateful activations must support explicit state transitions.
@@ -369,7 +371,9 @@ class DropConnectLinear(base.MemoryModule):
         * **中文**
 
         用新采样的连接掩码乘以当前参数，不修改缓存状态。非固定连接训练每步调用本方法。
-        子类通过重写 ``_sample_masks(batch_size)`` 定制固定连接模式，返回同形状的布尔掩码。
+        若要定制跨步复用的掩码，请重写 ``_sample_masks(batch_size)``。
+        返回布尔权重掩码 ``[batch_size, out_features, in_features]`` 和布尔偏置掩码
+        ``[batch_size, out_features]``，无偏置时第二项为 ``None``。
 
         :param batch_size: 独立连接掩码的数量。
         :type batch_size: int
@@ -385,7 +389,9 @@ class DropConnectLinear(base.MemoryModule):
 
         Multiply current parameters by fresh connection masks without changing cached states.
         Non-invariant training calls this method on each step. To customize invariant
-        training, override ``_sample_masks(batch_size)`` to return boolean masks of the same shapes.
+        training, override ``_sample_masks(batch_size)``. Return a boolean weight mask
+        of shape ``[batch_size, out_features, in_features]`` and a boolean bias mask
+        of shape ``[batch_size, out_features]`` or ``None`` if there is no bias.
 
         :param batch_size: Number of independent connection masks.
         :type batch_size: int
@@ -504,12 +510,13 @@ class DropConnectLinear(base.MemoryModule):
         * **中文**
 
         训练时，``invariant=True`` 会复用已有掩码或在首次调用时采样。
-        否则每步重新采样并返回空掩码。评估时保留传入的掩码，只推进激活层状态，
-        再沿采样维求均值。
+        否则每步重新采样并将掩码状态置为 ``None``。
+        评估时不使用掩码，原样返回掩码状态。只更新激活层的显式状态，
+        对激活后的样本取平均。在训练与评估之间切换时，请为激活层提供形状匹配的状态。
 
-        :param inputs: ``(x,)``，形状为 ``[B, in_features]``。
+        :param inputs: ``(x,)``，训练时形状为 ``[B, in_features]``，评估时为 ``[..., in_features]``。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
+        :param states: 训练时使用的布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
             偏置掩码 ``[B, out_features]``，随后是激活层状态。初始掩码为 ``None``。
         :type states: tuple[object, ...]
         :return: 输出元组和更新后的完整状态。
@@ -524,14 +531,16 @@ class DropConnectLinear(base.MemoryModule):
 
         With ``invariant=True``, training reuses masks after sampling them once.
         Otherwise it samples each step and returns ``None`` in the mask slots.
-        Evaluation keeps the supplied masks, advances only the activation state
-        and averages the activated samples.
+        Evaluation returns the masks unused and unchanged, advances only the
+        activation state and averages the activated samples. Supply matching
+        activation states when switching between training and evaluation.
 
-        :param inputs: ``(x,)`` of shape ``[B, in_features]``.
+        :param inputs: ``(x,)`` of shape ``[B, in_features]`` for training or
+            ``[..., in_features]`` for evaluation.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Boolean weight mask ``[B, out_features, in_features]``, optional
-            boolean bias mask ``[B, out_features]``, then activation states. Masks
-            start at ``None``.
+        :param states: A boolean weight mask ``[B, out_features, in_features]`` and
+            optional bias mask ``[B, out_features]`` for training, followed by
+            activation states. Masks start at ``None``.
         :type states: tuple[object, ...]
         :return: Output tuple and updated subtree states.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
@@ -570,9 +579,10 @@ class DropConnectLinear(base.MemoryModule):
         沿时间维执行 :meth:`single_step_functional_forward`。训练时仅在
         ``invariant=True`` 时跨步保留掩码。评估时掩码不变，只推进激活层状态。
 
-        :param inputs: ``(x_seq,)``，形状为 ``[T, B, in_features]``，T 必须为正。
+        :param inputs: ``(x_seq,)``，训练时形状为 ``[T, B, in_features]``，
+            评估时为 ``[T, ..., in_features]``，``T`` 必须为正。
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: 布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
+        :param states: 训练时使用的布尔权重掩码 ``[B, out_features, in_features]``、可选的布尔
             偏置掩码 ``[B, out_features]``，随后是激活层状态。初始掩码为 ``None``。
         :type states: tuple[object, ...]
         :return: 输出元组和更新后的完整状态。
@@ -589,11 +599,12 @@ class DropConnectLinear(base.MemoryModule):
         Training carries masks across steps only when ``invariant=True``.
         Evaluation preserves masks and advances only the activation state.
 
-        :param inputs: ``(x_seq,)`` of shape ``[T, B, in_features]`` with positive T.
+        :param inputs: ``(x_seq,)`` of shape ``[T, B, in_features]`` for training or
+            ``[T, ..., in_features]`` for evaluation, with positive ``T``.
         :type inputs: tuple[torch.Tensor, ...]
-        :param states: Boolean weight mask ``[B, out_features, in_features]``, optional
-            boolean bias mask ``[B, out_features]``, then activation states. Masks
-            start at ``None``.
+        :param states: A boolean weight mask ``[B, out_features, in_features]`` and
+            optional bias mask ``[B, out_features]`` for training, followed by
+            activation states. Masks start at ``None``.
         :type states: tuple[object, ...]
         :return: Output tuple and updated subtree states.
         :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]

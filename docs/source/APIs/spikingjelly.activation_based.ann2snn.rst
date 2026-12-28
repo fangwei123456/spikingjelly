@@ -118,15 +118,24 @@ Use ``functional.set_step_mode(op, mode)`` followed by ``op(...)`` for TD layers
 and composite attention. Use ``ann_forward`` to compare a TD module with its
 source PyTorch module at a single non-temporal input.
 
-``TDMultiheadAttention`` 只按整层的 ``step_mode`` 执行。模式切换停在该层，
-内部投影和注意力的模块钩子不会触发。请对整层使用监控和梯度检查点。
+调用 ``functional.set_step_mode(op, "m")`` 时，``TDMultiheadAttention``
+切换到多步模式，内部投影层和注意力层的 ``step_mode`` 属性保持原值。
+执行 ``op(...)`` 时，外层根据自己的模式选择子层的单步或多步计算。
+只有单独调用子层时，子层自己的模式才生效。
+
+内部计算不触发子层的前向钩子。请对整个 ``op`` 使用监控和梯度检查点。
 ``functional.reset_net``、``functional.detach_net`` 和 ``base.extract_memories``
 仍会访问所有子层。
 
-``TDMultiheadAttention`` selects the step mode for the whole operation. Mode
-changes stop at the MHA. Internal steps bypass child module hooks, so apply
-monitors and gradient checkpointing to the whole MHA. ``functional.reset_net``,
-``functional.detach_net`` and ``base.extract_memories`` still visit all children.
+Calling ``functional.set_step_mode(op, "m")`` switches ``TDMultiheadAttention``
+to multi-step mode without changing the ``step_mode`` attributes of its
+projections or attention layer. During ``op(...)``, the parent selects the
+single-step or multi-step computation for each child. A child's own mode
+applies when you call that child separately.
+
+Internal calls bypass child forward hooks. Attach monitors and gradient
+checkpoints to the whole ``op``. ``functional.reset_net``, ``functional.detach_net``
+and ``base.extract_memories`` still visit all children.
 
 ``TDMultiheadAttention`` 直接继承 ``MemoryModule``。旧代码若按 ``TDModule``
 筛选算子，需单独包含 ``TDMultiheadAttention``。用 ``op.attention.x_cum``
@@ -142,19 +151,17 @@ Read the accumulated inputs of the projected heads from ``op.attention.x_cum``.
 ``((out, None), next_states)``. Use ``functional.reset_net(op)`` to reset
 the entire operator. A local ``op.reset()`` leaves the children unchanged.
 
-TD 累计量只能使用张量或 ``None``。SpikeZIP 计数器使用 Python 整数。
-每个 ST-BIF 神经元的 ``q`` 和 ``acc_q`` 必须同时为张量或同时为 ``None``。
+在 ``TDMultiheadAttention.functional_forward`` 中，输入元组只放查询、键和值。
+请用 ``op.functional_forward((q, k, v), states, attn_mask=mask)`` 传入掩码。
+本次调用若使用 ``is_causal=True``，多头注意力会忽略 ``attn_mask``。
+直接调用 ``TDScaledDotProductAttention`` 时，同时指定因果掩码和显式掩码会报错。
 
-TD accumulators accept tensors or ``None``. SpikeZIP counters are Python
-integers. Each ST-BIF neuron requires ``q`` and ``acc_q`` to be either both
-tensors or both ``None``.
-
-SpikeZIP 注意力的 ``reset()`` 仅清除本地状态。RoBERTa 只清零步数，
-ViT 注意力没有本地状态。独立序列之间用 ``functional.reset_net(op)`` 重置子层。
-
-On SpikeZIP attention blocks, ``reset()`` clears only the RoBERTa step
-counter. ViT attention has no local state. Use ``functional.reset_net(op)``
-between independent sequences to reset all children.
+For ``TDMultiheadAttention.functional_forward``, put only the query, key
+and value in the input tuple. Pass the mask by keyword, as in
+``op.functional_forward((q, k, v), states, attn_mask=mask)``.
+With ``is_causal=True``, multi-head attention ignores ``attn_mask``.
+Calling ``TDScaledDotProductAttention`` directly with both masks raises
+``ValueError``.
 
 多输入 TD 算子按实参顺序分别保存累计输入，最后保存 ``y_cum``。乘法算子的
 本地状态为 ``(a_cum, b_cum, y_cum)``，注意力算子为
@@ -221,6 +228,37 @@ Construction registers ``y_cum`` last.
 
    This read-only property is ``None`` before initialization or after reset.
    Once initialized, it returns a tuple of cumulative tensors in input order.
+
+SpikeZIP 注意力 | SpikeZIP attention
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+重置后用 ``tuple(base.extract_memories(op))`` 获取初态，用 ``base.named_memories(op)``
+查看每个位置对应的状态名。RoBERTa 注意力有 22 项状态，第一项是步数 ``t``。
+只有 ``t == 0`` 时才加上 ``attention_mask``，后续分段会忽略新传入的掩码。
+ViT 注意力在使用 softmax 时有 20 项状态，否则为 18 项。
+
+TD 累计量使用张量或 ``None``。SpikeZIP 计数器使用 Python 整数。
+每个 ST-BIF 神经元的 ``q`` 和 ``acc_q`` 必须同时为张量或同时为 ``None``。
+
+``op.reset()`` 对 RoBERTa 只清零步数，对没有本地状态的 ViT 不起作用。
+在独立序列之间，用 ``functional.reset_net(op)`` 重置整个注意力模块及其子层。
+
+After reset, use ``tuple(base.extract_memories(op))`` for the initial state and
+``base.named_memories(op)`` to inspect the names in order. RoBERTa attention
+has 22 entries, starting with the step counter ``t``. Only the first step
+(``t == 0``) adds ``attention_mask``. Subsequent chunks ignore any new mask.
+ViT attention has 20 entries with softmax and 18 without it.
+
+TD accumulators accept tensors or ``None``. SpikeZIP counters are Python
+integers. Each ST-BIF neuron requires ``q`` and ``acc_q`` to be either both
+tensors or both ``None``.
+
+``op.reset()`` clears only the step counter in RoBERTa and has no effect
+on ViT attention, which has no local state. Between independent sequences,
+call ``functional.reset_net(op)`` to reset the attention module and its children.
+
+算子参考 | Operator reference
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. automodule:: spikingjelly.activation_based.ann2snn.operators
    :members:

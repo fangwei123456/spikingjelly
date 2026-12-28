@@ -274,8 +274,8 @@ class STDPLearner(base.MemoryModule):
 
         * **中文**
 
-        计算一步 STDP 增量。卷积前迹对应填充后的输入。
-        不消费记录或写入权重梯度。
+        计算一步 STDP 增量。卷积突触的 ``trace_pre`` 必须与填充后的输入同形。
+        保留监控器的记录，不写入权重梯度。
 
         :param inputs: ``(pre, post)``，活动形状与突触输入输出一致。
         :type inputs: tuple[torch.Tensor, ...]
@@ -294,7 +294,8 @@ class STDPLearner(base.MemoryModule):
 
         * **English**
 
-        Compute one STDP update. Convolutional pre-traces use padded inputs.
+        Compute one STDP update. For convolutions, ``trace_pre`` must match
+        the shape of the padded input.
         Leave monitor records and weight gradients unchanged.
 
         :param inputs: ``(pre, post)`` with activities matching the synapse.
@@ -354,9 +355,10 @@ class STDPLearner(base.MemoryModule):
         * **中文**
 
         按时间顺序累加更新量。空序列保留初态并返回零增量。
-        不消费记录或写入权重梯度。
+        保留监控器的记录，不写入权重梯度。
 
-        :param inputs: ``(pre_seq, post_seq)``，活动形状与突触输入输出一致。
+        :param inputs: ``(pre_seq, post_seq)``，两者第 0 维均为时间维，长度必须相等。
+            每步的形状分别与突触的输入和输出一致。
         :type inputs: tuple[torch.Tensor, ...]
         :param states: ``(trace_pre, trace_post)``，初始值均为 ``None``。
             其后的突触状态原样返回。
@@ -376,7 +378,8 @@ class STDPLearner(base.MemoryModule):
         Sum updates over time. Empty sequences preserve traces and return zero.
         Leave monitor records and weight gradients unchanged.
 
-        :param inputs: ``(pre_seq, post_seq)`` with activities matching the synapse.
+        :param inputs: ``(pre_seq, post_seq)`` with equal time lengths on axis 0. Each
+            step matches the synapse input and output shapes, respectively.
         :type inputs: tuple[torch.Tensor, ...]
         :param states: ``(trace_pre, trace_post)``,
             initially all ``None``. Any following synapse states pass through unchanged.
@@ -439,16 +442,19 @@ class STDPLearner(base.MemoryModule):
 
         * **中文**
 
-        在 no_grad 下计算并消费活动记录，保留学习状态；没有记录则返回 None，不推进状态。on_grad=True 将负的缩放更新量加到
-        weight.grad，返回 None；否则返回缩放更新量。两种形式均不直接修改权重。更新量 shape/dtype/device
-        与权重一致，无计算图。记录数量/形状错误在推进前失败；调制函数异常后需修正并 reset()。按
-        batch、卷积空间和时间求和，不取平均；多步按固定权重累计，不等价于逐步改权重。
+        按记录顺序计算 STDP 增量，对批次、卷积空间位置和时间求和。
+        所有时间步都使用同一组权重。
 
-        :param on_grad: 默认 True，叠加到 weight.grad；False 只返回更新量。
+        在 ``torch.no_grad()`` 下计算。成功后更新学习器的迹并清空记录。
+        若没有记录，返回 ``None``，状态保持不变。记录数量或形状错误时保留记录和原状态。
+        此调用不直接修改权重。更新量与权重的形状、数据类型和设备一致。
+
+        :param on_grad: 默认为 ``True``，从 ``weight.grad`` 中减去缩放后的更新量。
+            设为 ``False`` 时只返回更新量。
         :type on_grad: bool
         :param scale: 更新量乘数，默认 1；不改变 trace 的推进。
         :type scale: float
-        :return: on_grad=False 且有记录时返回更新量，否则 None。
+        :return: ``on_grad=False`` 且有记录时返回缩放后的更新量，否则返回 ``None``。
         :rtype: Optional[torch.Tensor]
         :raises RuntimeError: 已关闭或记录数量不一致。
         :raises ValueError: 活动、状态形状或 step_mode 不合法。
@@ -459,16 +465,17 @@ class STDPLearner(base.MemoryModule):
 
         * **English**
 
-        Computes under no_grad and consumes activity records, retaining learning states.
-        With no records, returns None without advancing state. on_grad=True adds the
-        negative scaled update to weight.grad and returns None; otherwise returns the
-        scaled update. Neither form changes weights directly. Updates match the weight
-        shape/dtype/device and have no graph. Count/shape errors fail before
-        advancement; correct modulation failures and reset(). Sums over batch,
-        convolution space and time without averaging; multi-step fixed-weight
-        accumulation is not equivalent to updating weights each step.
+        Sum STDP updates over the batch, spatial positions and time steps
+        in recording order. All steps use the same weights.
 
-        :param on_grad: True by default: add to weight.grad; False: only return the update.
+        Compute under ``torch.no_grad()``. On success, update the learner's traces
+        and clear the records. With no records, return ``None`` without advancing
+        state. Record count or shape errors leave the records and states intact.
+        The update matches the weight's shape, dtype and device. The weights
+        themselves stay unchanged.
+
+        :param on_grad: By default, subtract the scaled update from ``weight.grad``.
+            With ``False``, return the update without changing the gradient.
         :type on_grad: bool
         :param scale: Update multiplier, 1 by default; does not change trace advancement.
         :type scale: float
@@ -706,8 +713,9 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
 
         * **中文**
 
-        标量或单样本奖励作用于上一步资格值，再按批次求和。
-        不消费记录或写入权重梯度。
+        奖励可以是标量，也可以是形状为 ``[N]`` 的逐样本奖励。
+        将每个样本的奖励乘以上一步的 ``eligibility``，再对批次求和。
+        保留监控器的记录，不写入权重梯度。
 
         :param inputs: ``(pre, post, reward)``，活动形状与突触输入输出一致。
         :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
@@ -726,7 +734,8 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
 
         * **English**
 
-        Apply scalar or per-sample rewards to prior eligibility and sum over the batch.
+        Multiply the previous eligibility by a scalar or per-sample rewards
+        of shape ``[N]``, then sum over the batch.
         Leave monitor records and weight gradients unchanged.
 
         :param inputs: ``(pre, post, reward)`` with activities matching the synapse.
@@ -792,20 +801,24 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
 
         * **中文**
 
-        在 no_grad 下计算并消费活动记录，保留学习状态；没有记录则返回 None，不推进状态。on_grad=True 将负的缩放更新量加到
-        weight.grad，返回 None；否则返回缩放更新量。两种形式均不直接修改权重。更新量 shape/dtype/device
-        与权重一致，无计算图。记录数量/形状错误在推进前失败；调制函数异常后需修正并 reset()。每次恰好一对活动。reward[t] 作用于
-        eligibility[t-1]；第一步更新为零。最终活动后的奖励需后续前向推进。按 batch 求和，更换 batch 大小前 reset()。
+        每次处理一对活动记录。将本步奖励乘以上一步的 ``eligibility``，再对批次求和。
+        更换批次大小前请调用 ``reset()``。
+        第一步的更新量为零。若奖励在最后一次前向之后才到达，需再运行一步前向。
+
+        在 ``torch.no_grad()`` 下计算。成功后更新学习器的迹并清空记录。
+        若没有记录，返回 ``None``，状态保持不变。记录数量或形状错误时保留记录和原状态。
+        此调用不直接修改权重。更新量与权重的形状、数据类型和设备一致。
 
         :param reward: 标量或 [N] 奖励；标量广播到每个样本。
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: 默认 True，叠加到 weight.grad；False 只返回更新量。
+        :param on_grad: 默认为 ``True``，从 ``weight.grad`` 中减去缩放后的更新量。
+            设为 ``False`` 时只返回更新量。
         :type on_grad: bool
         :param scale: 更新量乘数，默认 1；不改变 trace 的推进。
         :type scale: float
-        :return: on_grad=False 且有记录时返回更新量，否则 None。
+        :return: ``on_grad=False`` 且有记录时返回缩放后的更新量，否则返回 ``None``。
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: 已关闭、记录数量不一致，或 reward 学习器积压多对记录。
+        :raises RuntimeError: 学习器已关闭、记录数量不一致，或同一次调用有多对活动记录。
         :raises ValueError: 活动、状态或奖励形状不合法。
 
         ----
@@ -814,25 +827,29 @@ class MSTDPLearner(base.MemoryModule, base.SingleStepModule):
 
         * **English**
 
-        Computes under no_grad and consumes activity records, retaining learning states.
-        With no records, returns None without advancing state. on_grad=True adds the
-        negative scaled update to weight.grad and returns None; otherwise returns the
-        scaled update. Neither form changes weights directly. Updates match the weight
-        shape/dtype/device and have no graph. Count/shape errors fail before
-        advancement; correct modulation failures and reset(). Exactly one pair per call.
-        reward[t] acts on eligibility[t-1]; the first update is zero. Reward after final
-        activity needs a subsequent forward step. Sums over batch; reset() before
-        changing batch size.
+        Process one pair of records. Multiply the previous eligibility by the
+        current reward and sum over the batch. Call ``reset()`` before changing
+        the batch size.
+        The first update is zero. A reward arriving after the final activity
+        requires one more forward step.
+
+        Compute under ``torch.no_grad()``. On success, update the learner's traces
+        and clear the records. With no records, return ``None`` without advancing
+        state. Record count or shape errors leave the records and states intact.
+        The update matches the weight's shape, dtype and device. The weights
+        themselves stay unchanged.
 
         :param reward: Scalar or [N] reward; scalars apply to every sample.
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: True by default: add to weight.grad; False: only return the update.
+        :param on_grad: By default, subtract the scaled update from ``weight.grad``.
+            With ``False``, return the update without changing the gradient.
         :type on_grad: bool
         :param scale: Update multiplier, 1 by default; does not change trace advancement.
         :type scale: float
         :return: Update if on_grad=False and records exist; otherwise None.
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: Closed, mismatched counts, or multiple pending reward activity pairs.
+        :raises RuntimeError: The learner is closed, record counts differ, or more than
+            one activity pair is pending.
         :raises ValueError: Invalid activity, state or reward shape.
         """
 
@@ -1072,8 +1089,8 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
 
         * **中文**
 
-        由上一步资格值更新资格迹，并用标量奖励计算非批量增量。
-        不消费记录或写入权重梯度。
+        用上一步的 ``eligibility`` 更新 ``trace_e``，再乘以标量奖励得到权重增量。
+        保留监控器的记录，不写入权重梯度。
 
         :param inputs: ``(pre, post, reward)``，活动形状与突触输入输出一致。
         :type inputs: tuple[torch.Tensor, torch.Tensor, Union[float, torch.Tensor]]
@@ -1162,22 +1179,24 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
 
         * **中文**
 
-        在 no_grad 下计算并消费活动记录，保留学习状态；没有记录则返回 None，不推进状态。on_grad=True 将负的缩放更新量加到
-        weight.grad，返回 None；否则返回缩放更新量。两种形式均不直接修改权重。更新量 shape/dtype/device
-        与权重一致，无计算图。记录数量/形状错误在推进前失败；调制函数异常后需修正并 reset()。每次恰好一对活动。reward[t] 作用于
-        eligibility[t-1]；第一步更新为零。最终活动后的奖励需后续前向推进。先计算
-        trace_e[t]=exp(-1/tau_trace)*trace_e[t-1]+eligibility[t-1]/tau_trace，再乘
-        reward[t]，最后计算当前 eligibility。
+        每次处理一对活动记录。先将 ``trace_e`` 乘以 ``exp(-1 / tau_trace)``，
+        再加上 ``eligibility[t-1] / tau_trace``。更新量等于本步奖励乘以更新后的 ``trace_e``。
+        第一步的更新量为零。若奖励在最后一次前向之后才到达，需再运行一步前向。
+
+        在 ``torch.no_grad()`` 下计算。成功后更新学习器的迹并清空记录。
+        若没有记录，返回 ``None``，状态保持不变。记录数量或形状错误时保留记录和原状态。
+        此调用不直接修改权重。更新量与权重的形状、数据类型和设备一致。
 
         :param reward: 标量奖励。
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: 默认 True，叠加到 weight.grad；False 只返回更新量。
+        :param on_grad: 默认为 ``True``，从 ``weight.grad`` 中减去缩放后的更新量。
+            设为 ``False`` 时只返回更新量。
         :type on_grad: bool
         :param scale: 更新量乘数，默认 1；不改变 trace 的推进。
         :type scale: float
-        :return: on_grad=False 且有记录时返回更新量，否则 None。
+        :return: ``on_grad=False`` 且有记录时返回缩放后的更新量，否则返回 ``None``。
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: 已关闭、记录数量不一致，或 reward 学习器积压多对记录。
+        :raises RuntimeError: 学习器已关闭、记录数量不一致，或同一次调用有多对活动记录。
         :raises ValueError: 活动、状态或奖励形状不合法。
 
         ----
@@ -1186,26 +1205,29 @@ class MSTDPETLearner(base.MemoryModule, base.SingleStepModule):
 
         * **English**
 
-        Computes under no_grad and consumes activity records, retaining learning states.
-        With no records, returns None without advancing state. on_grad=True adds the
-        negative scaled update to weight.grad and returns None; otherwise returns the
-        scaled update. Neither form changes weights directly. Updates match the weight
-        shape/dtype/device and have no graph. Count/shape errors fail before
-        advancement; correct modulation failures and reset(). Exactly one pair per call.
-        reward[t] acts on eligibility[t-1]; the first update is zero. Reward after final
-        activity needs a subsequent forward step. First computes
-        trace_e[t]=exp(-1/tau_trace)*trace_e[t-1]+eligibility[t-1]/tau_trace, multiplies
-        by reward[t], then computes current eligibility.
+        Process one pair of records. Multiply ``trace_e`` by ``exp(-1 / tau_trace)``
+        and add ``eligibility[t-1] / tau_trace``. Multiply the updated trace by
+        the current reward to obtain the weight update.
+        The first update is zero. A reward arriving after the final activity
+        requires one more forward step.
+
+        Compute under ``torch.no_grad()``. On success, update the learner's traces
+        and clear the records. With no records, return ``None`` without advancing
+        state. Record count or shape errors leave the records and states intact.
+        The update matches the weight's shape, dtype and device. The weights
+        themselves stay unchanged.
 
         :param reward: Scalar reward.
         :type reward: Union[float, torch.Tensor]
-        :param on_grad: True by default: add to weight.grad; False: only return the update.
+        :param on_grad: By default, subtract the scaled update from ``weight.grad``.
+            With ``False``, return the update without changing the gradient.
         :type on_grad: bool
         :param scale: Update multiplier, 1 by default; does not change trace advancement.
         :type scale: float
         :return: Update if on_grad=False and records exist; otherwise None.
         :rtype: Optional[torch.Tensor]
-        :raises RuntimeError: Closed, mismatched counts, or multiple pending reward activity pairs.
+        :raises RuntimeError: The learner is closed, record counts differ, or more than
+            one activity pair is pending.
         :raises ValueError: Invalid activity, state or reward shape.
         """
 

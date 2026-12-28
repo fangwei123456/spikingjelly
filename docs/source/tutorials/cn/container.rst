@@ -287,24 +287,26 @@ tuple中每个tensor的形状均为 ``shape = [T, N, *]``，且 ``T`` 和 ``N`` 
         # y.shape = [N, C, H, W]
         functional.reset_net(net)
 
-使用 :func:`set_step_mode <spikingjelly.activation_based.functional.set_step_mode>` 改变 :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` 时，只会改变容器本身的 ``step_mode``，\
-而包装器内的模块仍然保持单步：
+上例直接修改了 ``net.step_mode``。如果用 ``functional.set_step_mode``
+切换整个网络的模式，容器中的神经元会怎样？
+
+``StepModeContainer`` 设置了 ``propagate_step_mode = False``。函数会切换容器本身，
+跳过内部的神经元，继续设置容器外的其他层。这样，容器可以接收整段序列，
+每次只把一个时间步传给内部的神经元。
 
 .. code-block:: python
 
-    import torch
-    from spikingjelly.activation_based import neuron, layer, functional
+    from torch import nn
+    from spikingjelly.activation_based import functional, layer, neuron
 
+    cell = neuron.IFNode()
+    container = layer.StepModeContainer(True, "s", cell)
+    net = nn.Sequential(container, neuron.IFNode())
 
-    with torch.no_grad():
-        net = layer.StepModeContainer(
-            True,
-            's',
-            neuron.IFNode()
-        )
-        functional.set_step_mode(net, 'm')
-        print(f'net.step_mode={net.step_mode}')
-        print(f'net[0].step_mode={net[0].step_mode}')
+    functional.set_step_mode(net, "m")
+    assert container.step_mode == "m"
+    assert cell.step_mode == "s"
+    assert net[1].step_mode == "m"
 
 如果模块本身支持单步和多步模式，直接使用它自身的前向方法，无需再用 :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` 或 :class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` 对其进行包装。\
 因为包装器使用的多步前向传播，可能不如模块自身定义的前向传播速度快。

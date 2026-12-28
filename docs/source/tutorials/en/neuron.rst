@@ -324,9 +324,9 @@ neuron behavior or trying new dynamics.
       - Explicit local states
       - Production neuron implementations
 
-``SimpleBaseNode`` runs the mutable charge, fire and reset hooks at every step.
+At each ordinary step, ``SimpleBaseNode`` calls the three methods in the table.
 ``SimpleIFNode`` and ``SimpleLIFNode`` also implement matching explicit transitions.
-If you override a hook or the managed single step, implement
+If you override one of these methods or ``single_step_forward``, implement
 ``single_step_functional_forward`` with the same dynamics. To replay an ordinary
 call including forward hooks, use
 :func:`to_functional_forward <spikingjelly.activation_based.base.to_functional_forward>`
@@ -337,8 +337,8 @@ The default ``MemoryModule.functional_forward`` calls
 transition. By default this returns ``states`` unchanged. Override it to
 initialize or validate local state. For example, a neuron can use the first
 step of a sequence to determine the shape and device of the initial voltage.
-Static inputs have no time dimension. Leave supplied tensors and registered
-states unchanged.
+When a call also takes static inputs, index only the time-varying tensors.
+Leave supplied tensors and registered states unchanged.
 
 Suppose we want to build a Square-Integrated-and-Fire neuron, whose neuronal charge equation is:
 

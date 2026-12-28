@@ -65,9 +65,9 @@ optimization through model builders.
   Length alone cannot detect a permutation.
 - **Native transitions.** Every concrete memory module implements
   `functional_forward(inputs, states) -> (outputs, updated_states)` for each
-  supported mode. Materialize local slots using the actual inputs, passing
-  the remaining slots through unchanged. The transition reads and returns the
-  full subtree without reading or writing live memories, recording trajectories
+  supported mode. `materialize_states` prepares local states using the actual
+  inputs and passes child states through unchanged. The transition takes and returns the
+  states of the full subtree without reading or writing live memories, recording trajectories
   or mutating input states. Composite authors implement child calls and state
   packing explicitly. They cannot substitute live states or call the network
   replay adapter. Determine dynamic slice boundaries at assembly, outside the
@@ -76,11 +76,11 @@ optimization through model builders.
   inputs untouched. Protect tensors passed to built-in in-place activations
   during native execution, as a delay can return a caller-owned queue element.
 - **Managed calls.** The default single and multi-step methods read and commit
-  local slots only. Multi-step uses the explicit sequence transition. Its
-  default loops over explicit single steps for time-aligned inputs. A composite
-  defines its own sequence and managed entry points. Open containers invoke
-  children normally to preserve monitoring. Closed attention operators commit
-  the complete transition once after success.
+  local states only. The default `multi_step_functional_forward` slices each
+  input along time and calls `single_step_functional_forward` for each step.
+  Composites define how to run their children. Recurrent containers invoke
+  children through ordinary calls to preserve hooks. TD MHA and SpikeZIP
+  attention commit all child states together after a successful forward.
 - **Memory.** `MemoryModule` registers tensors and `base.TensorQueue` histories.
   `None` supports lazy tensor initialization. Python integers and floats support
   scalar initial values and counters. Registration fixes whether a memory is a
@@ -142,10 +142,12 @@ optimization through model builders.
   A module without an explicit mode inherits `"s"` from `StepModule` or
   `"m"` from `MultiStepModule`. Multi-step-only modules reject `"s"` and cannot
   occupy single-step slots, even inside ordinary blocks.
-  Direct assignment changes only the receiver. `functional.set_step_mode` and
-  single-step validation traverse ordinary blocks. They process the current
-  module and descend only if `propagate_step_mode` is true (the default).
-  Scheduling boundaries have no effect on reset, detach or memory traversal.
+  Assigning `module.step_mode` never visits children.
+  `functional.set_step_mode(net, mode)` visits each module, sets `step_mode`
+  where present, then reads `propagate_step_mode`. A missing flag or `True`
+  continues traversal. `False` skips the children of this module only.
+  Single-step validation follows the same traversal. `functional.reset_net`,
+  `functional.detach_net` and `base.extract_memories` ignore the flag.
   Use separate instances when two paths require different modes.
   Evaluation Conv–BatchNorm fusion traces through built-in
   `StepModeContainer` children in single-step mode, where they act as ordinary
