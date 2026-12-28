@@ -199,6 +199,22 @@ optimization through model builders.
   Repeated calls to one stateful layer cannot be split into independent nodes.
   Each graph has one input and one output with a single incoming edge.
   NIRTorch already delays feedback, so explicit delays can appear only outside cycles.
+  For recurrent models in single-step evaluation, FX traces the body with the
+  current input because both combines preserve its shape. Shape propagation
+  resets temporary memories and skips leaf hooks. Export closes each loop in
+  the flat NIR graph after mapping the body. Each block takes one current
+  input edge and runs optional linear layers followed by a hard-reset IF or LIF.
+  Require built-in deterministic binary spikes and reset values `y=None` and
+  scalar `v=v_reset`.
+  The imported model starts with zero feedback on the input device and dtype
+  and carries history in its explicit state.
+  Element-wise addition feeds the last spike back directly. A frozen, finite,
+  bias-free linear projection can instead store the projected spike, since
+  its weights stay fixed and zero maps to zero. For the linear container,
+  two disjoint zero-padding projections reconstruct `cat(current, previous)`
+  at the input to the original `rc`, preserving one reduction and one bias.
+  Reject more than 1 MiB of padding weights per block before allocating them.
+  Stage files in the destination directory and replace only after serialization.
 - **`lava_exchange`** exports to Lava-DL slayer blocks.
 - **`lynxi_exchange`** builds through Lyngor and runs through lynpy.
 

@@ -41,6 +41,8 @@ From SpikingJelly to NIR
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
 * :class:`LIFNode <spikingjelly.activation_based.neuron.LIFNode>` and :class:`ParametricLIFNode <spikingjelly.activation_based.neuron.ParametricLIFNode>`
 * :class:`CUBALIFNode <spikingjelly.activation_based.neuron.CUBALIFNode>`
+* ``layer.ElementWiseRecurrentContainer`` and ``layer.LinearRecurrentContainer``
+  for experimental single-step inference
 
 First, build an SNN that takes images shaped ``[B, 3, 32, 32]``, where ``B`` is the batch size:
 
@@ -202,6 +204,67 @@ pulse still arrives two steps later.
 A single mapped layer returns its NIR node directly. A saved file always contains a
 graph with input and output nodes. Pass the returned state between calls, including
 when splitting a multi-step sequence into chunks.
+
+Recurrent feedback (experimental)
+---------------------------------
+
+Export an evaluation-mode network in single-step mode. Each recurrent block takes
+the current input on one edge. Its body can be a hard-reset ``IFNode`` or ``LIFNode``,
+optionally preceded by linear layers in ``nn.Sequential``. Use a built-in binary
+threshold function and the default initial states (``y=None`` and ``v=v_reset``).
+Blocks can appear inside a larger network. Keep ``Delay`` outside the loop.
+
+For direct feedback, pass ``torch.add`` or ``operator.add`` to
+``ElementWiseRecurrentContainer``. To route spikes between neurons, use a stateless
+module that FX traces as ``current + Linear(previous)``. Here the first neuron fires
+on step zero and excites the second neuron on step one, even though the external
+input is then zero.
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import layer, neuron, nir_exchange
+
+    class Feedback(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.project = nn.Linear(2, 2, bias=False).requires_grad_(False)
+            self.project.weight.copy_(torch.tensor([[0., 0.], [1., 0.]]))
+
+        def forward(self, previous, current):
+            return current + self.project(previous)
+
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), Feedback()).eval()
+    x = torch.tensor([[1., 0.]])
+    nir_exchange.export_to_nir(net, x, "feedback.nir")
+    model = nir_exchange.import_from_nir("feedback.nir").eval()
+    with torch.no_grad():
+        y0, state = model(x)
+        y1, state = model(torch.zeros_like(x), state)
+        assert y0.tolist() == [[1., 0.]]
+        assert y1.tolist() == [[0., 1.]]
+        assert not model(torch.zeros_like(x), None)[0].any()
+
+The graph starts with zero feedback and excludes live voltages, queues and spikes.
+Pass the returned state to continue across chunks. Calls update this dictionary
+in place. In inference under ``torch.no_grad()``, use ``copy.deepcopy(state)``
+before continuing to keep a snapshot. Pass ``None`` for a new sequence or batch.
+
+The source projects the previous spike with the current weights. The imported
+graph stores the projected spike for the next step. These agree when weights
+stay fixed and zero maps to zero. Use a square, bias-free ``nn.Linear`` or
+``layer.Linear`` with finite weights and ``requires_grad=False``. Keep the weights
+fixed during replay. Arbitrary callbacks and modules with state are rejected.
+
+``LinearRecurrentContainer`` can use different input and output widths. Both
+forms of linear feedback take ``[batch, features]``. To preserve the original
+floating-point reduction, two ``nir.Linear`` nodes pad the current input and the
+previous output into disjoint slots before a single ``rc`` operation, including
+its optional bias. For input width :math:`m` and output width :math:`n`, the
+extra matrices contain :math:`(m+n)^2` entries. Export rejects more than 1 MiB
+of padding weights per block before allocation. With FP32 this requires
+:math:`m+n \leq 512`. The limit applies only to this concatenation.
 
 From NIR to SpikingJelly
 ==========================

@@ -304,7 +304,9 @@ def import_from_nir(
     每个延迟 D 步的节点在返回的 ``state`` 中最多保留 D 个单步输入张量的引用。
     张量出队前请勿原地修改其底层存储。若需复用输入缓冲区，请传入 ``x.clone()``。
     导入不会检查运行时内存预算。
-    反馈边已读取上一步输出，因此不支持在反馈路径上再放置 ``nir.Delay``。
+    循环图每次调用推进一步，首步反馈用输入的 dtype 和设备补零，之后读取上一步的输出。
+    因此不支持在反馈路径上再放置 ``nir.Delay``。调用会更新传入的状态字典，
+    如需保留中间状态供重放，请在续跑前复制它。
     ``nir.SumPool2d`` 映射为 ``layer.AvgPool2d(divisor_override=1)``。
     ``nir.Scale`` 对每个特征乘以固定系数。导入模型的权重与原图独立。
 
@@ -356,8 +358,11 @@ def import_from_nir(
     references to up to D single-step input tensors in the returned ``state``.
     Keep their storage unchanged until they leave the queue. Pass ``x.clone()``
     if you need to refill the input buffer in place. Import does not
-    check the runtime memory budget. Feedback edges already read
-    the previous output, so ``nir.Delay`` on a feedback path is unsupported.
+    check the runtime memory budget. Recurrent graphs advance one step per call.
+    Feedback starts at zero on the input device with the input dtype and then
+    reads the previous output, so ``nir.Delay`` on a feedback path is unsupported.
+    Each call updates the supplied state dictionary. Copy it before continuing
+    if you need a snapshot for replay.
     ``nir.SumPool2d`` maps to ``layer.AvgPool2d(divisor_override=1)``.
     ``nir.Scale`` multiplies each feature by a fixed factor. Imported weights
     are independent of the original graph.
@@ -413,6 +418,20 @@ def import_from_nir(
     mapper = _NodeMapper(dt=dt)
 
     gm = nirtorch.nir_to_torch(graph, mapper.map_dict, device=device, dtype=dtype)
+    # NIRTorch 2.6 uses state.get(key, torch.zeros(1)) for feedback. A scalar
+    # zero follows the other addend's dtype and device without a per-step tensor.
+    for module in gm.modules():
+        if not isinstance(module, fx.GraphModule):
+            continue
+        changed = False
+        for lookup in module.graph.find_nodes(op="call_method", target="get"):
+            state, key, default = lookup.args
+            if isinstance(default, fx.Node) and default.target is torch.zeros:
+                lookup.args = (state, key, 0)
+                module.graph.erase_node(default)
+                changed = True
+        if changed:
+            module.recompile()
     functional.set_step_mode(gm, step_mode)
     logger.info(
         "Import completed: source={} device={} dtype={} step_mode={} modules={}",

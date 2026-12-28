@@ -3,6 +3,8 @@ from __future__ import annotations
 import operator
 from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
+from shutil import copymode
+from tempfile import TemporaryDirectory
 from typing import Any, Callable, Optional, Union
 
 import numpy as np
@@ -13,7 +15,7 @@ from torch.fx.passes.shape_prop import ShapeProp
 from torch.nn.modules.batchnorm import _BatchNorm
 from torch.nn.modules.utils import _pair
 
-from .. import base, layer, neuron
+from .. import base, layer, neuron, surrogate
 from ..ann2snn.modules import ChannelVoltageScaler, VoltageScaler
 from ..functional.conv_bn_fusion import _trace_graph_module, fuse_conv_bn_eval_modules
 from ...logger import logger
@@ -31,6 +33,8 @@ except ImportError as error:
 __all__ = ["export_to_nir"]
 
 _LIBRARY = base.__name__.rpartition(".")[0]
+_RECURRENT = (layer.ElementWiseRecurrentContainer, layer.LinearRecurrentContainer)
+_LINEAR = (nn.Linear, layer.Linear)
 
 
 def _to_numpy(x: torch.Tensor) -> np.ndarray:
@@ -78,6 +82,52 @@ def _sum_sources(node: fx.Node, sums: dict[fx.Node, set[fx.Node]]) -> set[fx.Nod
     return left | right
 
 
+def _feedback_projection(combine: Callable, path: str) -> Optional[nn.Linear]:
+    if combine is operator.add or combine is torch.add:
+        return None
+    operation = getattr(combine, "__name__", type(combine).__name__)
+    message = (
+        f"'{path}.element_wise_function' ({operation}) requires torch.add, "
+        "operator.add or a stateless module computing current + Linear(previous)."
+    )
+    if not isinstance(combine, nn.Module) or next(combine.buffers(), None) is not None:
+        raise NotImplementedError(message)
+    try:
+        base._check_stateless(combine, "element_wise_function")
+        gm = _trace_graph_module(combine, NIRTorchTracer(_LINEAR))
+    except (fx.proxy.TraceError, TypeError) as error:
+        raise NotImplementedError(message) from error
+    nodes = list(gm.graph.nodes)
+    if len(nodes) != 5:
+        raise NotImplementedError(message)
+    previous, current, project, add, output = nodes
+    if not (
+        previous.op == current.op == "placeholder"
+        and project.op == "call_module"
+        and project.args == (previous,)
+        and not project.kwargs
+        and _is_add(add)
+        and add.args in ((current, project), (project, current))
+        and not add.kwargs
+        and output.args == (add,)
+    ):
+        raise NotImplementedError(message)
+    linear = gm.get_submodule(project.target)
+    if type(linear) not in _LINEAR:
+        raise NotImplementedError(message)
+    # NIRTorch stores the projected spike, starting with a zero delivery.
+    if (
+        linear.bias is not None
+        or linear.weight.requires_grad
+        or not torch.isfinite(linear.weight).all()
+    ):
+        raise NotImplementedError(
+            f"'{path}.element_wise_function.{project.target}' requires a frozen, "
+            "finite, bias-free feedback projection so R(0) = 0."
+        )
+    return linear
+
+
 class _ExportTracer(NIRTorchTracer):
     """Diagnose called unmapped leaves and built-in atomic step layers.
 
@@ -91,6 +141,7 @@ class _ExportTracer(NIRTorchTracer):
         self.fuse_bn = fuse_bn
         self.unsupported: dict[str, type[nn.Module]] = {}
         self.multistep_passthrough = False
+        self.recurrent: list[tuple[str, nn.Module, list[fx.Node]]] = []
 
     def is_library_root(self, root: nn.Module) -> bool:
         # User-defined roots are networks, even when they subclass a mapped layer.
@@ -115,10 +166,12 @@ class _ExportTracer(NIRTorchTracer):
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> Any:
-        if type(m) in self.module_types or _is_passthrough(m):
-            return super().call_module(m, forward, args, kwargs)
+        if type(m) in _RECURRENT:
+            return self._trace_recurrent(m, *args, **kwargs)
         if isinstance(m, base.StepModule) and getattr(m, "step_mode", "s") == "m":
             self.multistep_passthrough = True
+        if type(m) in self.module_types or _is_passthrough(m):
+            return super().call_module(m, forward, args, kwargs)
         name = self.path_of_module(m)
         if self.is_leaf_module(m, name):
             self.unsupported[name] = type(m)
@@ -145,6 +198,59 @@ class _ExportTracer(NIRTorchTracer):
             self.unsupported[name] = type(m)
         return output
 
+    def _trace_recurrent(self, module: nn.Module, x: fx.Proxy) -> fx.Proxy:
+        # The drive has the shape of x in both containers. Trace only the body
+        # so FX sees an acyclic graph and the original y stays out of the file.
+        name = self.path_of_module(module)
+        body = module.sub_module
+        layers = tuple(body) if type(body) is nn.Sequential else (body,)
+        outputs = []
+        for child in layers:
+            x = child(x)
+            outputs.append(x)
+        if (
+            not layers
+            or type(layers[-1]) not in (neuron.IFNode, neuron.LIFNode)
+            or layers[-1].v_reset is None
+            or any(type(child) not in _LINEAR for child in layers[:-1])
+        ):
+            raise NotImplementedError(
+                f"'{name}.sub_module' requires a hard-reset IFNode or LIFNode "
+                "optionally preceded by Linear layers in nn.Sequential."
+            )
+        if any(
+            child.training or getattr(child, "step_mode", "s") != "s"
+            for child in module.modules()
+        ):
+            raise NotImplementedError(
+                f"'{name}' requires eval() and step_mode='s' for recurrent NIR export."
+            )
+        cell = layers[-1]
+        spike = cell.surrogate_function
+        if spike is not surrogate.heaviside and not (
+            type(spike).__module__ == surrogate.__name__
+            and isinstance(spike, surrogate.SurrogateFunctionBase)
+            and spike.spiking
+            and not isinstance(
+                spike, (surrogate.PoissonPass, surrogate.MultiLevelSpikeCount)
+            )
+        ):
+            raise NotImplementedError(
+                f"'{name}.sub_module' requires deterministic binary threshold spikes."
+            )
+        initial_v = cell.get_reset_value("v")
+        if (
+            module.get_reset_value("y") is not None
+            or isinstance(initial_v, torch.Tensor)
+            or initial_v != cell.v_reset
+        ):
+            raise NotImplementedError(
+                f"'{name}' requires zero initial feedback (y=None) and initial "
+                "voltage equal to v_reset."
+            )
+        self.recurrent.append((name, module, [out.node for out in outputs]))
+        return x
+
     def _raise_unsupported(self, cause: Optional[Exception]) -> None:
         modules = ", ".join(
             f"'{name}' ({cls.__module__}.{cls.__qualname__})"
@@ -162,6 +268,17 @@ class _ExportTracer(NIRTorchTracer):
         raise NotImplementedError(message) from cause
 
 
+class _RecurrentShapeProp(ShapeProp):
+    def call_module(
+        self, target: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> Any:
+        # Probe the cut loop from reset without recording a fictitious monitor step.
+        module = self.fetch_attr(target)
+        if isinstance(module, base.MemoryModule):
+            module.reset()
+        return module.forward(*args, **kwargs)
+
+
 class _ModuleMapper:
     def __init__(self, dt: float):
         self.dt = dt
@@ -172,6 +289,10 @@ class _ModuleMapper:
     ) -> fx.GraphModule:
         with base._temporary_memories(net):
             gm = _trace_graph_module(net, tracer)
+            if tracer.recurrent and (net.training or tracer.multistep_passthrough):
+                raise NotImplementedError(
+                    "Recurrent NIR export requires eval() and step_mode='s'."
+                )
             # NIRTorch drops secondary placeholders and tensor constants.
             inputs = [n for n in gm.graph.nodes if n.op == "placeholder"]
             if any(n.users for n in inputs[1:]):
@@ -179,7 +300,8 @@ class _ModuleMapper:
                     "NIR exchange requires a single tensor input."
                 )
             with torch.no_grad():
-                output = ShapeProp(gm).propagate(example_input)
+                prop = _RecurrentShapeProp if tracer.recurrent else ShapeProp
+                output = prop(gm).propagate(example_input)
         if not isinstance(output, torch.Tensor):
             raise NotImplementedError("NIR exchange requires a single tensor output.")
 
@@ -229,6 +351,84 @@ class _ModuleMapper:
         if changed:
             gm.recompile()
         return gm
+
+    def close_recurrent_loops(
+        self, gm: fx.GraphModule, graph: nir.NIRGraph, tracer: _ExportTracer
+    ) -> None:
+        # NIRTorch retraces in call order. Names can change after removing Identity.
+        calls = (node for node in gm.graph.nodes if node.op == "call_module")
+        names = (
+            k
+            for k, n in graph.nodes.items()
+            if not isinstance(n, (nir.Input, nir.Output))
+        )
+        keys = dict(zip(calls, names, strict=True))
+        for path, module, body in tracer.recurrent:
+            for call in body:
+                history = f"{keys[call]}_prev_output"
+                if history in graph.nodes:
+                    raise NotImplementedError(
+                        f"'{path}' needs '{history}' for feedback state. "
+                        "Rename the conflicting layer."
+                    )
+            source = keys[body[-1]]
+            target = keys[body[0]]
+            incoming = [edge for edge in graph.edges if edge[1] == target]
+            if len(incoming) != 1:
+                raise NotImplementedError(
+                    f"'{path}' requires a single current input edge."
+                )
+            x = body[0].all_input_nodes[0].meta["tensor_meta"]
+            y = body[-1].meta["tensor_meta"]
+            concatenate = type(module) is layer.LinearRecurrentContainer
+            if not concatenate and x.shape != y.shape:
+                raise ValueError(f"'{path}' requires equal input and feedback shapes.")
+            linear = (
+                module.rc
+                if concatenate
+                else _feedback_projection(module.element_wise_function, path)
+            )
+            if linear is None:
+                graph.edges.append((source, target))
+                continue
+            if len(x.shape) != 2 or x.shape[-1] <= 0 or y.shape[-1] <= 0:
+                raise NotImplementedError(f"'{path}' requires [batch, features] input.")
+            if type(linear) not in _LINEAR or linear.weight.dtype != x.dtype:
+                raise NotImplementedError(
+                    f"'{path}' requires a Linear layer matching the input dtype."
+                )
+            prefix = f"{source}_"
+            while any(key.startswith(prefix) for key in graph.nodes):
+                prefix += "_"
+            feedback = prefix + "feedback"
+            n_in, n_out = x.shape[-1], y.shape[-1]
+            width = n_in + n_out if concatenate else n_out
+            if linear.weight.shape != (n_in, width) or (
+                concatenate and n_out != module.sub_module_out_features
+            ):
+                raise ValueError(f"'{path}' has inconsistent input or feedback widths.")
+            if concatenate:
+                if width**2 * linear.weight.element_size() > 1024**2:
+                    raise NotImplementedError(
+                        f"'{path}' would need more than 1 MiB of dense NIR "
+                        "concatenation projections."
+                    )
+                # Pad into disjoint slots before one rc reduction. Splitting
+                # rc into two products changes rounding at spike thresholds.
+                current, joint = prefix + "current", prefix + "rc"
+                graph.nodes[joint] = self.map_linear(linear)
+                slots = np.eye(width, dtype=graph.nodes[joint].weight.dtype)
+                graph.nodes[current] = nir.Linear(slots[:, :n_in])
+                graph.nodes[feedback] = nir.Linear(slots[:, n_in:])
+                graph.edges.remove(incoming[0])
+                graph.edges.extend(
+                    [(incoming[0][0], current), (current, joint), (joint, target)]
+                )
+                target = joint
+            else:
+                graph.nodes[feedback] = self.map_linear(linear)
+            graph.edges.extend([(source, feedback), (feedback, target)])
+        graph.check_types()
 
     @property
     def map_dict(self) -> dict:
@@ -481,15 +681,28 @@ def export_to_nir(
     ``AdaptiveAvgPool2d`` 按示例输入导出为固定窗口的 ``nir.AvgPool2d``。
     每个空间维的输出尺寸须为正且不超过输入尺寸，输入尺寸除以输出尺寸的余数须为 0 或 1。
 
+    实验性循环导出要求 ``eval()`` 和 ``step_mode="s"``。每个循环容器从一条边接收当前输入，
+    内部使用硬复位的 ``IFNode`` 或 ``LIFNode``，可在 ``nn.Sequential`` 中先执行若干
+    ``Linear`` 层。导出时用临时初态推导形状，跳过叶模块的前向钩子。
+    神经元须使用内置的确定性二值阈值发放。复位时 ``y=None`` 表示零反馈，
+    初始膜电位须为标量 ``v_reset``。图内反馈每步读取前一步的输出，不保存运行中的 ``y``。
+
+    * ``ElementWiseRecurrentContainer`` 支持 ``torch.add``、``operator.add`` 和
+      FX 可追踪为 ``current + Linear(previous)`` 的无状态模块。反馈线性层须无偏置，
+      权重有限且 ``requires_grad=False``。图会保留已投影的输出，步间须保持权重不变。
+    * ``LinearRecurrentContainer`` 用两个补零投影按 ``[current, previous]`` 拼接，
+      再执行一次原有的 ``rc``。每个容器新增的补零权重最多为 1 MiB。
+
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
 
     :param example_input: 用于推导 ``net`` 中各个子模块输入输出形状的示例输入张量。
-        其 dtype、device、批量维和可选时间维应与 ``net`` 的实际输入一致
+        其 dtype、device、批量维和可选时间维应与 ``net`` 的实际输入一致。
+        循环线性投影接收 ``[B, F]``，其中 ``B`` 为批量大小，``F`` 为正的特征数。
     :type example_input: torch.Tensor
 
     :param save_path: 转换后的 NIR 图保存路径。如果不为 ``None``，函数会将 NIR 图写入指定的
-        HDF5 文件。默认为 ``None`` ，即不保存 NIR 图
+        HDF5 文件。目标目录须可写，序列化成功后才替换已有文件。默认为 ``None``，即不保存。
     :type save_path: Optional[Union[str, Path]]
 
     :param dt: 有限正时间步长，单位为秒，默认 ``1e-4``。神经元时间常量仍以秒保存。
@@ -502,15 +715,17 @@ def export_to_nir(
         其他限制仍适用，例如不支持 ``Linear`` 后的 ``BatchNorm`` 。
     :type fuse_bn: bool
 
-    :return: 通常为 ``nir.NIRGraph``。直接传入单个映射层时返回对应的 NIR 节点。
+    :return: 网络或循环容器返回 ``nir.NIRGraph``。直接传入单个映射层时返回对应的 NIR 节点。
         写入文件时单个节点也会包装为带输入和输出的图。
     :rtype: nir.NIRNode
     :raises ImportError: 缺少可选依赖；使用 ``uv pip install 'spikingjelly[nir]'`` 安装
     :raises ValueError: ``dt`` 非有限或非正、换算后的时间参数非有限、NIR 推导的卷积输出形状与实际不符、
         PLIF 的 ``sigmoid(w)`` 不在开区间 (0, 1) 内、CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
-        ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量
+        ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量，或循环反馈形状不匹配。
     :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
-        展平批量维、使用额外输入或常量张量分支、产生多个输出或重复调用同一有状态层。
+        展平批量维、使用额外输入或常量张量分支、产生多个输出、重复调用同一有状态层，
+        或循环模式、初态、计算或补零投影大小超出上述范围。
+    :raises OSError: 无法写入或替换目标文件。
 
     ----
 
@@ -545,17 +760,38 @@ def export_to_nir(
     Each spatial output size must be positive and at most the input size.
     Dividing input by output size must leave a remainder of zero or one.
 
+    Experimental recurrent export requires ``eval()`` and ``step_mode="s"``.
+    Each container receives the current input on one edge. Its body is a
+    hard-reset ``IFNode`` or ``LIFNode``, optionally preceded by ``Linear`` layers
+    in ``nn.Sequential``. Shape inference uses temporary reset states and skips
+    leaf forward hooks. Use a built-in deterministic binary threshold function.
+    Reset values must be ``y=None`` (zero feedback) and scalar ``v=v_reset``.
+    Feedback reads the previous output each step.
+    The file excludes the source model's live ``y``.
+
+    * ``ElementWiseRecurrentContainer`` accepts ``torch.add``, ``operator.add`` or
+      a stateless module that FX traces as ``current + Linear(previous)``.
+      The feedback layer requires no bias and finite weights with
+      ``requires_grad=False``. Keep the weights fixed between steps because
+      the graph retains the projected output.
+    * ``LinearRecurrentContainer`` uses two zero-padding projections to form
+      ``[current, previous]``, then applies the original ``rc`` once. The extra
+      padding weights are limited to 1 MiB per container.
+
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
 
     :param example_input: an example input tensor used to infer the input and
         output shapes of each submodule in ``net``. Its dtype, device, batch
-        dimension, and optional time dimension must match the actual model input
+        dimension, and optional time dimension must match the actual model input.
+        Recurrent linear projections take ``[B, F]`` with batch size ``B`` and a
+        positive feature count ``F``.
     :type example_input: torch.Tensor
 
     :param save_path: the path to save the converted NIR graph. If not ``None``,
-        the NIR graph will be written to the specified HDF5 file. Defaults to
-        ``None``, which means the NIR graph will not be saved
+        the NIR graph will be written to the specified HDF5 file. The destination
+        directory must be writable. An existing file is replaced only after
+        successful serialization. The default ``None`` skips saving.
     :type save_path: Optional[Union[str, Path]]
 
     :param dt: finite positive step duration in seconds, default ``1e-4``. Neuron
@@ -570,8 +806,9 @@ def export_to_nir(
         including no support for ``BatchNorm`` after ``Linear``.
     :type fuse_bn: bool
 
-    :return: a ``nir.NIRGraph``, or the corresponding NIR node when given a single
-        mapped layer directly. Files always contain a graph with input and output nodes.
+    :return: a ``nir.NIRGraph`` for a network or recurrent container, or the
+        corresponding NIR node for a single mapped layer. Files always contain
+        a graph with input and output nodes.
     :rtype: nir.NIRNode
     :raises ImportError: If optional dependencies are unavailable; install them
         with ``uv pip install 'spikingjelly[nir]'``
@@ -580,11 +817,14 @@ def export_to_nir(
         incorrect convolution output shape, PLIF ``sigmoid(w)`` is outside the
         open interval (0, 1), CUBALIF decay parameters cannot
         be represented, or ``fuse_bn=True`` while ``net`` is still in training
-        mode or a matched ``BatchNorm`` does not track running statistics
+        mode or a matched ``BatchNorm`` does not track running statistics.
+        Also raised for inconsistent feedback shapes.
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
         unsupported layers, pooling or addition, flattens the batch axis, produces
         multiple outputs, uses extra inputs or constant tensor branches, or calls
-        the same stateful layer more than once.
+        the same stateful layer more than once. Also raised for unsupported
+        recurrent modes, initial states, operations or padding projection sizes.
+    :raises OSError: If writing or replacing the destination file fails.
     """
     if nir is None or nirtorch is None:
         raise ImportError(
@@ -617,13 +857,23 @@ def export_to_nir(
         )
         if len(graph.outputs) != 1:
             raise NotImplementedError("Unused branches create multiple NIR outputs.")
+        if tracer.recurrent:
+            mapper.close_recurrent_loops(gm, graph, tracer)
 
     if save_path is not None:
-        # nir.read expects a graph even for a single layer.
-        nir.write(
-            save_path,
-            graph if isinstance(graph, nir.NIRGraph) else nir.NIRGraph.from_list(graph),
-        )
+        # Stage on the same filesystem so failed serialization preserves the old file.
+        path = Path(save_path).resolve()
+        with TemporaryDirectory(dir=path.parent) as directory:
+            staged = Path(directory) / path.name
+            nir.write(
+                staged,
+                graph
+                if isinstance(graph, nir.NIRGraph)
+                else nir.NIRGraph.from_list(graph),
+            )
+            if path.is_file():
+                copymode(path, staged)
+            staged.replace(path)
     logger.info(
         "Export completed: model={} device={} dtype={} dt={} save_path={}",
         type(net).__name__,
