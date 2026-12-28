@@ -24,7 +24,7 @@ _STEPS = 6
 
 
 class _VGG11(nn.Module):
-    def __init__(self, rule: str, bf16: bool = False):
+    def __init__(self, rule: str, bf16: bool = False) -> None:
         super().__init__()
         self.bf16 = bf16
         blocks = []
@@ -76,7 +76,6 @@ def _cutout(image: torch.Tensor) -> torch.Tensor:
 
 def _loader(root: str, train: bool) -> DataLoader:
     normalize = transforms.Normalize((0.5071, 0.4867, 0.4408), (0.2675, 0.2565, 0.2761))
-    pipeline = [transforms.ToTensor(), normalize]
     if train:
         pipeline = [
             transforms.RandomCrop(32, padding=4),
@@ -86,6 +85,8 @@ def _loader(root: str, train: bool) -> DataLoader:
             _cutout,
             normalize,
         ]
+    else:
+        pipeline = [transforms.ToTensor(), normalize]
     data = CIFAR100(
         root, train=train, transform=transforms.Compose(pipeline), download=True
     )
@@ -106,9 +107,8 @@ def _clip_gradients(features: nn.Module) -> None:
         if p.grad is None:
             continue
         dims = tuple(range(1, p.ndim)) if p.ndim > 1 else (0,)
-        limit = 0.008 * torch.linalg.vector_norm(p, dim=dims, keepdim=True).clamp_min(
-            1e-3
-        )
+        weight_norm = torch.linalg.vector_norm(p, dim=dims, keepdim=True)
+        limit = 0.008 * weight_norm.clamp_min(1e-3)
         norm = torch.linalg.vector_norm(p.grad, dim=dims, keepdim=True)
         p.grad.mul_(torch.where(norm > limit, limit / norm.clamp_min(1e-3), 1.0))
 
@@ -117,6 +117,18 @@ def _tet_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     return 0.95 * F.cross_entropy(logits, target) + 0.05 * F.mse_loss(
         logits, torch.ones_like(logits)
     )
+
+
+@torch.no_grad()
+def _accuracy(net: nn.Module, test: DataLoader, device: torch.device) -> float:
+    net.eval()
+    correct = 0
+    for images, labels in test:
+        x = images.to(device)
+        functional.reset_net(net)
+        logits = sum(net(x).float() for _ in range(_STEPS))
+        correct += (logits.argmax(1) == labels.to(device)).sum()
+    return correct.item() / len(test.dataset)
 
 
 def _main() -> None:
@@ -207,15 +219,7 @@ def _main() -> None:
                 flush=True,
             )
 
-        net.eval()
-        correct = 0
-        with torch.no_grad():
-            for images, labels in test:
-                x = images.to(device)
-                functional.reset_net(net)
-                logits = sum(net(x).float() for _ in range(_STEPS))
-                correct += (logits.argmax(1) == labels.to(device)).sum()
-        accuracy = correct.item() / len(test.dataset)
+        accuracy = _accuracy(net, test, device)
         print(
             f"{args.rule} epoch={epoch} test_top1={accuracy:.2%} "
             f"seconds={time.monotonic() - begin:.1f}",
