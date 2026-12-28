@@ -125,11 +125,8 @@ def reset_net(net: nn.Module) -> None:
 
     * **中文**
 
-    重置 ``net`` 中所有可重置模块的状态。
-
-    该函数遍历 ``net.modules()``，其中包括 ``net`` 本身。若某个模块实现了
-    可调用的 ``reset``，则调用该方法，包括符合条件的 ``net`` 自身。
-    共享模块按 ``modules()`` 的规则去重。对于不是
+    遍历 ``net`` 本身及其所有子模块，对提供了 ``reset()`` 的模块各调用一次。
+    即使同一个模块出现在多条路径上，也只重置一次。对于不是
     :class:`~spikingjelly.activation_based.base.MemoryModule` 但实现了
     ``reset()`` 的模块，此函数仍会调用 ``reset()``，同时记录告警。
 
@@ -149,11 +146,9 @@ def reset_net(net: nn.Module) -> None:
 
     * **English**
 
-    Reset the states of all resettable modules in ``net``.
-
-    This function iterates over ``net.modules()`` and calls ``reset()`` on each
-    module with a callable ``reset``, including ``net`` itself when eligible.
-    Shared modules are deduplicated by ``modules()``. If a module is not an instance of
+    Visit ``net`` and all its descendants. Call ``reset()`` once on each
+    module that implements it, even if several paths lead to the same module.
+    If a module is not an instance of
     :class:`~spikingjelly.activation_based.base.MemoryModule` but still defines
     ``reset()``, the function will still call it and emit a warning.
 

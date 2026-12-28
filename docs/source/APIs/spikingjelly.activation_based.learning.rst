@@ -189,7 +189,8 @@ State and migration / 状态与迁移
 
 * ``step(on_grad=True)`` adds the negative scaled update to ``weight.grad`` and
   returns ``None``. ``on_grad=False`` returns the scaled update. Neither updates
-  weights directly. This optimizer channel is not a task-loss gradient.
+  weights directly. The value written to ``weight.grad`` comes from the local
+  learning rule, independently of the task loss.
 * ``step`` consumes records and keeps learning states; ``reset`` clears states
   and records without changing weights, gradients or recording enablement.
 * ``disable`` stops new records; it does not clear existing records. Evaluation
@@ -200,14 +201,16 @@ State and migration / 状态与迁移
   actual activity; reset before changing it. Call reward ``step`` immediately
   after every forward instead of accumulating multiple activity pairs.
 
-* ``step(on_grad=True)`` 向 ``weight.grad`` 累加负的缩放更新量，返回 ``None``；
-  ``on_grad=False`` 返回缩放更新量。两者均不直接改权重，这个优化器通道不是任务梯度。
+* ``step(on_grad=True)`` 从 ``weight.grad`` 中减去缩放后的更新量，返回 ``None``。
+  该更新量由局部学习规则计算，与任务损失无关。``on_grad=False`` 直接返回
+  缩放后的更新量。两种调用都不会直接修改权重。
 * ``step`` 成功后清空记录并保留更新后的迹。``reset`` 清空迹和记录，
   保留权重、梯度和监控器的启停状态。
 * ``disable`` 停止新增记录，不清已有记录。评估时需要显式停用；``net.eval()`` 不会停用学习器。
-* ``close`` 永久移除钩子并清空状态和记录；关闭后不能重新启用或推进。
-* 创建 ``MSTDPLearner`` 时删除 ``batch_size`` 参数，batch 从实际活动确定。
-  更换 batch 大小前 reset；每次前向后立即调用奖励 step，不积压多对活动。
+* ``close`` 永久移除钩子并清空状态和记录；关闭后再调用 ``enable()`` 或 ``step()`` 会报错。
+* 创建 ``MSTDPLearner`` 时省略 ``batch_size``，学习器从输入推断批次大小。
+  更改批次大小前请调用 ``reset()``。每次前向后立即调用 ``step(reward)``，
+  确保每个奖励对应一对活动记录。
 
 For runnable examples and the MNIST protocol, see :doc:`../tutorials/en/stdp`
 and :doc:`../tutorials/cn/stdp`.

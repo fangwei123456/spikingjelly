@@ -4,21 +4,21 @@ spikingjelly.activation_based.base module
 局部状态和整网状态 | Local and network state
 ------------------------------------------------
 
-``MemoryModule`` 可以嵌套。``register_memory``、``reset`` 和 ``detach`` 只处理本层。
-对整棵子树使用 ``functional.reset_net`` 和 ``functional.detach_net``。
-``module.functional_forward(inputs, states)`` 使用整棵子树的扁平状态元组，不改变
-已登记的状态。顺序是本层登记顺序，随后按子模块登记顺序深度优先遍历。
-每个队列占一项。自定义转移应返回新队列，避免原地修改输入。
-不要把同一个有状态实例登记在两条路径上，参数可以共享。
+一个 ``MemoryModule`` 可以包含其他 ``MemoryModule``。例如，下面的循环容器
+保存上一步的输出 ``y``，里面的 IF 神经元保存膜电位 ``v``。
 
-A ``MemoryModule`` can contain other memory modules. ``register_memory``,
-``reset`` and ``detach`` act locally. Use ``functional.reset_net`` and
-``functional.detach_net`` for the whole tree. The native transition
-``module.functional_forward(inputs, states)`` takes a flat tuple for the entire
-subtree and leaves registered memories unchanged. Local slots come first in
-registration order, followed by the children in depth-first registration order.
-A queue occupies one slot. Return a new history instead of mutating a supplied
-queue in place. Give each state owner one path. Parameters can be shared.
+* 调用 ``net(x)`` 时，容器和神经元各自更新自己的状态。
+* 调用 ``net.functional_forward((x,), states)`` 时，两个状态都由调用方传入。
+  函数返回输出和新状态，容器与神经元中保存的值不变。
+
+A ``MemoryModule`` can contain other memory modules. In the example below,
+the recurrent container stores the previous output ``y`` and the IF neuron
+stores its voltage ``v``.
+
+* With ``net(x)``, the container and neuron each update their own state.
+* With ``net.functional_forward((x,), states)``, the caller supplies both
+  states. The call returns outputs and new states without changing the values
+  stored in the container or neuron.
 
 .. code-block:: python
 
@@ -37,33 +37,65 @@ queue in place. Give each state owner one path. Parameters can be shared.
    assert second.item() == 1
    assert tuple(base.extract_memories(net)) == initial
 
-两次传入 ``initial`` 都得到 0。传入第一步返回的 ``state`` 时，
-传入的膜电位是 0.625，再加上本步的 0.625 就超过了阈值 1，因此神经元发放脉冲。
+两次从 ``initial`` 开始计算，输出都是 0。第一步返回的 ``state`` 中，膜电位为
+0.625。第二步沿用这个状态，再加上 0.625 就超过了阈值 1，因此神经元发放脉冲。
 整个过程中，``net.sub_module.v`` 一直是初始值 0。
 
 Both calls from ``initial`` return zero. The voltage in ``state`` is
 0.625. Adding another 0.625 crosses the threshold of 1, so the neuron
 fires. The voltage stored in ``net.sub_module.v`` stays at zero throughout.
 
-构建网络后，请保持状态的路径、名称和顺序固定。若旧快照缺少子层状态，请重置整网后
-重新提取。结构变化影响状态布局时，重新构造相关容器。自定义复合模块需要显式
-实现子层间的状态传递，初始化本层状态时原样保留子层状态。
+``net.memories()`` 只列出容器自己的 ``y``。要取得显式调用的全部状态，
+使用 ``tuple(base.extract_memories(net))``。先列出当前模块按注册顺序保存的
+状态，再按子模块的注册顺序深度优先遍历。每个队列占一项。
+用 ``base.named_memories(net)`` 可以查看每一项的名称。
 
-Keep state paths, names and order fixed after assembly. If an old snapshot
-omits child states, reset the network and extract fresh states. Rebuild
-affected containers after changing the layout. In a custom composite,
-pass each child its own states and leave them intact when preparing local
-states.
+同样，``net.reset()`` 和 ``net.detach()`` 只作用于 ``y``。要同时重置或分离
+膜电位，请用 ``functional.reset_net(net)`` 或 ``functional.detach_net(net)``。
+
+``net.memories()`` yields only the container's own ``y``. To get all states for
+the explicit call, use ``tuple(base.extract_memories(net))``. Each module's own
+states come first in registration order, followed by its children in depth-first
+registration order. Each queue occupies one entry. Inspect the names with
+``base.named_memories(net)``.
+
+Likewise, ``net.reset()`` and ``net.detach()`` affect only ``y``. Use
+``functional.reset_net(net)`` or ``functional.detach_net(net)`` to include the
+neuron's voltage.
+
+构建复合模块 | Building a composite module
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+每个模块用 ``register_memory`` 注册自己的状态。实现 ``functional_forward``
+时，把每个子模块需要的状态传给它，再按原顺序返回更新后的状态。准备本模块的
+初态时，保留子模块的状态。自定义计算不得原地修改传入的队列或张量。
+
+可以共享参数，但同一个有状态实例只能注册在一条路径下。构建网络后，保持状态
+的路径、名称和顺序固定。若结构变化影响了状态顺序或数量，请重新构造相关容器。
+若旧快照缺少子层状态，请重置整网后重新提取。
+
+Each module registers its own states with ``register_memory``. In an explicit
+transition, pass each child its states and return the updated values in the
+original order. Leave child states intact when preparing local states.
+Custom transitions must leave supplied queues and tensors unchanged.
+
+Parameters can be shared. Register each stateful instance under a single path.
+Keep state paths, names and order fixed after construction. Rebuild affected
+containers if a structural change alters the state layout. If an old snapshot
+omits child states, reset the network and extract fresh states.
+
+保留前向钩子 | Running forward hooks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 如果需要执行普通 ``forward`` 和前向钩子，请在模块外部使用
 :func:`~spikingjelly.activation_based.base.to_functional_forward`。
-它在调用结束或抛出异常时恢复已登记的状态和内置神经元轨迹。
+它在调用结束或抛出异常时恢复已注册的状态和 ``v_seq`` 等内置神经元轨迹。
 随机数、训练缓冲区和钩子的其他副作用不会回滚。改变模块结构后需重新转换。
 
 To run ordinary ``forward`` methods and hooks, wrap the network with
 :func:`~spikingjelly.activation_based.base.to_functional_forward`.
-It restores registered states and built-in neuron traces on return or
-exception. Random draws, training buffer updates and other hook effects
+It restores registered states and built-in traces such as ``v_seq`` on
+return or exception. Random draws, training buffer updates and other hook effects
 persist. Convert the network again after structural changes.
 
 步进模式 | Step modes
@@ -72,8 +104,8 @@ persist. Convert the network again after structural changes.
 只切换一个模块时，直接写 ``net.step_mode = "m"``。即使
 ``net.propagate_step_mode`` 为 ``True``，这行代码也不会改变子模块的模式。
 
-要把同一模式应用到整个网络，请调用 ``functional.set_step_mode(net, "m")``。
-这个函数每到一个模块，先设置该模块的 ``step_mode``（如果有），
+要为网络中的各层设置步进模式，请调用 ``functional.set_step_mode(net, "m")``。
+这个函数会先设置当前模块的 ``step_mode``（如果有），
 再看它的 ``propagate_step_mode``。默认情况下，函数会继续访问子模块。
 若该属性为 ``False``，函数保留子模块原有的模式，继续访问其他分支。
 

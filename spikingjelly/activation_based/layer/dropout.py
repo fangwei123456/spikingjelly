@@ -205,7 +205,7 @@ class DropConnectLinear(base.MemoryModule):
         每步输入为 ``[B, in_features]``，同一批次中各样本使用独立的掩码。
 
         评估时，按 `DropConnect 论文 <http://proceedings.mlr.press/v28/wan13.pdf>`_
-        的算法 2，从高斯分布采样，将 ``[samples_num, B, out_features]`` 传给
+        的算法 2，从高斯分布采样，将 ``[samples_num, ..., out_features]`` 传给
         激活层，再沿采样维取平均。若激活层有状态，在切换训练与评估模式时
         调用 ``functional.reset_net(module)``，以免复用形状不匹配的状态。
 
@@ -243,7 +243,7 @@ class DropConnectLinear(base.MemoryModule):
 
         Evaluation follows Algorithm 2 in the `DropConnect paper
         <http://proceedings.mlr.press/v28/wan13.pdf>`_. The activation receives
-        Gaussian samples of shape ``[samples_num, B, out_features]`` before the
+        Gaussian samples of shape ``[samples_num, ..., out_features]`` before the
         layer averages over the sample dimension. For a stateful activation, call
         ``functional.reset_net(module)`` when switching between training and
         evaluation to avoid reusing states with the wrong shape.

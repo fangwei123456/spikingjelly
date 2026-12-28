@@ -15,11 +15,14 @@ shows a spiking recurrent neural network from [#Effective]_.
 
 :class:`~spikingjelly.activation_based.layer.ElementWiseRecurrentContainer`
 calls ``element_wise_function(previous, current)`` before running the body.
-Inputs and outputs must have the same shape. At construction, the container
-requires stateful layers and feedback functions to support explicit state
-transitions, even if you only plan to call ``net(x)``. For a plain
-``nn.Sequential``, it checks and calls each single-input, single-output layer
-in turn.
+The input and output shapes must match at every step.
+
+The constructor checks that stateful layers and feedback functions provide
+an explicit forward interface. For a plain ``nn.Sequential``, it checks
+each layer. Test ``net.functional_forward`` as well. For example, if a
+``SimpleIFNode`` subclass overrides only ``neuronal_charge``, construction
+succeeds but the explicit call raises ``NotImplementedError``. Implement
+``single_step_functional_forward`` too, as shown in :doc:`neuron`.
 
 Let :math:`x[t]` denote the external input and :math:`i[t]` and :math:`y[t]`
 the input and output of the wrapped module at step :math:`t`.

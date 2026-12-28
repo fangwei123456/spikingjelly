@@ -219,13 +219,14 @@ The outputs are
     Load success!
 
 
-:class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` and :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>` support only multi-step mode and cannot switch to single-step mode.
+``MultiStepContainer`` and ``SeqToANNContainer`` accept sequences only.
+To run the same single-step layers on either a single step or a sequence,
+wrap those layers in :class:`~spikingjelly.activation_based.layer.StepModeContainer`.
 
-:class:`StepModeContainer <spikingjelly.activation_based.layer.StepModeContainer>` works like the merged version of :class:`MultiStepContainer <spikingjelly.activation_based.layer.MultiStepContainer>` and :class:`SeqToANNContainer <spikingjelly.activation_based.layer.SeqToANNContainer>`, which can be used to wrap stateless or stateful single-step modules.
-Specify whether the wrapped modules are stateless or stateful when creating this container. This container also supports switching step modes.
-
-Here is an example of wrapping a stateless layer:
-
+The ``stateful`` argument controls how the container processes sequences.
+With ``False``, it merges time and batch into one dimension and calls
+the layers once. During training, the batch normalization layer below
+computes statistics across all ``T × N`` samples.
 
 .. code-block:: python
 
@@ -255,7 +256,8 @@ Here is an example of wrapping a stateless layer:
         y = net(x_seq[0])
         # y.shape = [N, C, H, W]
 
-Here is an example of wrapping a stateful layer:
+The neuron's voltage depends on the previous step. Set ``stateful=True``
+so the container calls the neuron once per step in time order.
 
 
 .. code-block:: python
