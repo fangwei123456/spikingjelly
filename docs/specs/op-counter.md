@@ -38,6 +38,11 @@ depends-on: [neuron]
   when the projection type is ignored. Neuron operations
   remain counted. Scalar voltage detection follows BaseNode's `full_like`
   initialization and does not classify `zeros_like` scratch tensors as state.
+- Module ignore attribution uses the executed module hooks and the current
+  training mode. It does not track mode changes between forward and backward or
+  infer module ownership for direct native functional transitions. Initial-state
+  detection is heuristic, so custom `full_like` scratch allocations can be
+  mistaken for state. Custom neurons can override counts with `extra_state_rules`.
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
 

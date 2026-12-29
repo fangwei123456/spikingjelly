@@ -165,6 +165,9 @@ class NeuronStateCounter(BaseCounter):
 
         神经元内部状态计数器，用于统计 ``BaseNode`` 及其子类在运行时的状态读写和原语操作。
 
+        初始标量电压通过 ``full_like`` 分配推断。自定义前向中的同类临时分配可能被误计为
+        状态，必要时可用 ``extra_state_rules`` 覆盖该类神经元的统计。
+
         该计数器会输出两类结果：
 
         - ``metric_records``：细粒度状态统计，如 ``state_reads``、``state_writes``、
@@ -193,6 +196,10 @@ class NeuronStateCounter(BaseCounter):
 
         Counter for tracking runtime state reads/writes and primitive operations
         inside ``BaseNode`` and its subclasses.
+
+        Initial scalar voltages are inferred from ``full_like`` allocations.
+        Similar scratch allocations in custom forwards can be counted as state.
+        Use ``extra_state_rules`` to override counts for those neuron types.
 
         It exposes two result families:
 
