@@ -8,7 +8,11 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     CheckpointWrapper,
 )
 
-from spikingjelly.activation_based import base, layer, memopt
+from spikingjelly.activation_based import base, functional, layer, memopt
+from spikingjelly.activation_based.examples.memopt.models import (
+    VGGBlock,
+    _optimize_vgg_memory,
+)
 from spikingjelly.activation_based.memopt import pipeline
 
 
@@ -91,6 +95,19 @@ def test_level_one_selects_largest_observed_inputs(budget, wrapped):
         for name in ("small", "large", "medium")
         if isinstance(getattr(model, name), CheckpointWrapper)
     } == wrapped
+
+
+def test_can_compress_cannot_override_a_nonbinary_input():
+    model = nn.Sequential(Target())
+    frames = torch.tensor([0.5, 2.0])
+    memopt.optimize_memory(
+        model,
+        Target,
+        lambda current: current(frames),
+        level=1,
+        can_compress=lambda _: True,
+    )
+    torch.testing.assert_close(model(frames), frames)
 
 
 @pytest.mark.parametrize("level", [2, 3])
@@ -235,8 +252,41 @@ def _wrapper_count(model):
     return sum(isinstance(module, CheckpointWrapper) for module in model.modules())
 
 
-def test_level_two_replaces_outer_checkpoint_with_descendant_checkpoints(monkeypatch):
+@pytest.mark.parametrize("level, compress_x", [(1, True), (1, False), (2, True)])
+def test_cifar10_dvs_preserves_nonbinary_frames(monkeypatch, level, compress_x):
+    torch.manual_seed(2026)
+    model = nn.Sequential(VGGBlock(2, 4, 3, 1, 1), VGGBlock(4, 4, 3, 1, 1))
+    functional.set_step_mode(model, "m")
+    reference = copy.deepcopy(model)
+    frames = torch.rand(2, 3, 2, 8, 8) * 3
+    # Accept every spatial split so the search revisits both children on CPU.
+    monkeypatch.setattr(
+        pipeline,
+        "_measure_peak",
+        lambda current, example: 100 / _wrapper_count(current),
+    )
+    _optimize_vgg_memory(
+        model, T=2, device=frames.device, level=level, compress_x=compress_x
+    )
+    assert _wrapper_count(model) == (2 if level == 1 else 4)
+    if level == 1:
+        compressor = pipeline._checkpoint_options(model[1])["compressor"]
+        assert (compressor is not None) == compress_x
+
+    actual, expected = model(frames), reference(frames)
+    torch.testing.assert_close(actual, expected)
+    actual.sum().backward()
+    expected.sum().backward()
+    for param, ref in zip(model.parameters(), reference.parameters(), strict=True):
+        torch.testing.assert_close(param.grad, ref.grad)
+
+
+@pytest.mark.parametrize("excluded", [None, "block", "block.first"])
+def test_spatial_split_only_keeps_compression_on_eligible_first_child(
+    monkeypatch, excluded
+):
     model = SplitModel()
+    blocked = model.get_submodule(excluded) if excluded else None
     monkeypatch.setattr(
         pipeline,
         "_measure_peak",
@@ -248,12 +298,16 @@ def test_level_two_replaces_outer_checkpoint_with_descendant_checkpoints(monkeyp
         Splittable,
         lambda current: current(torch.ones(4, 3)).sum(),
         level=2,
+        can_compress=lambda module: module is not blocked,
         split_fn=_split,
     )
 
     assert isinstance(model.block, Splittable)
     assert isinstance(model.block.first, CheckpointWrapper)
     assert isinstance(model.block.second, CheckpointWrapper)
+    first = pipeline._checkpoint_options(model.block.first)["compressor"]
+    assert (first is not None) == (excluded is None)
+    assert pipeline._checkpoint_options(model.block.second)["compressor"] is None
 
 
 def test_level_three_checks_final_leaves_once_and_keeps_best_chunks(monkeypatch):
@@ -289,6 +343,8 @@ def test_level_three_checks_final_leaves_once_and_keeps_best_chunks(monkeypatch)
     assert len(checked) == 2
     assert pipeline._checkpoint_options(model.block.first)["chunks"] == 2
     assert pipeline._checkpoint_options(model.block.second)["chunks"] == 1
+    assert pipeline._checkpoint_options(model.block.first)["compressor"] is not None
+    assert pipeline._checkpoint_options(model.block.second)["compressor"] is None
 
 
 def test_spatial_oom_reverts_candidate(monkeypatch):

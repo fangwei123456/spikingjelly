@@ -53,6 +53,12 @@ spikingjelly.activation_based.ann2snn
 - Built-in multi-input ``TDModule`` subclasses store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
 - Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
 
+spikingjelly.activation_based.memopt
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``optimize_memory`` accepts ``can_compress`` to exclude individual modules from input compression.
+- After a spatial split, only the first module returned by ``split_fn`` can inherit the parent's compression.
+
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -219,6 +225,7 @@ spikingjelly.activation_based.layer
 spikingjelly.activation_based.examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- The CIFAR10-DVS memopt example preserves non-binary input frames during checkpointing and stops spatial splitting at each VGG block's children.
 - A2C and spiking A2C now weight each action by its own advantage in the policy loss.
 - Importing CartPole examples preserves the caller's random seeds and cuDNN settings.
 - ``SubprocVecEnv`` rejects mismatched action counts before any worker advances, preventing hangs.

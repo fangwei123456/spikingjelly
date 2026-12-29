@@ -33,6 +33,11 @@ parent: activation-based
   including lazy tensor slots, without writing to buffers saved for backward.
 - Levels are cumulative: 1 selective checkpointing, 2 spatial split, 3 temporal split,
   4 greedy unwrapping.
+- Automatic bit compression requires `compress=True`, a binary first positional
+  tensor on every observed call, and no veto from `can_compress(module)` on any
+  rank. Only the first part returned by `split_fn` can inherit compression from
+  its parent, and the part must qualify independently. Temporal splits preserve
+  the checkpoint's compressor.
 - Spatial splitting needs `split_fn`, and temporal splitting needs `can_chunk`. Without
   them, levels 2 and 3 stop after level 1 with no error.
 - A search measures CUDA peak memory, and raises without CUDA.
@@ -48,4 +53,5 @@ Only Vision and Megatron training integrate `memopt`. Inference and export build
 
 - `checkpointing.py` and `pipeline.py` use PyTorch's private `checkpoint_wrapper`, so
   Torch upgrades can break them.
-- The search measures one representative sample.
+- A single probe cannot prove future inputs are binary. Use `can_compress` to
+  exclude modules that can receive other values.
