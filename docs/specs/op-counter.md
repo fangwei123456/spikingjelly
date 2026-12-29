@@ -36,8 +36,10 @@ depends-on: [neuron]
 - Dispatch ignore rules also apply to a training pair's functional matrix or
   convolution operation, including batched matmul and convolution backward,
   when the projection type is ignored. Neuron operations
-  remain counted. Scalar voltage detection follows BaseNode's `full_like`
-  initialization and does not classify `zeros_like` scratch tensors as state.
+  remain counted. State initialization is recognized only inside an active
+  neuron's `materialize_states` call. The counter inspects the Python call stack
+  for `full_like` allocations so identical scratch operations outside that call
+  are excluded without changing the model's execution.
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
 
