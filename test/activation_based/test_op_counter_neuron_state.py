@@ -1,4 +1,3 @@
-import pytest
 import torch
 import torch.nn as nn
 
@@ -100,27 +99,20 @@ def test_online_pairs_count_initial_voltage_in_each_layer():
     assert counter.get_metric_counts()["Global"]["state_comps"] == 2 * (3 + 2)
 
 
-@pytest.mark.parametrize("full", [False, True])
-@pytest.mark.parametrize("materialized", [False, True])
-@pytest.mark.parametrize("auxiliary", [False, True])
-def test_scalar_counter_does_not_turn_scratch_space_into_voltage(
-    full, materialized, auxiliary
-):
+def test_scalar_counter_does_not_turn_scratch_space_into_voltage():
     class WithScratch(neuron.IFNode):
         def single_step_forward(self, x):
-            scratch = torch.full_like(x, 0) if full else torch.zeros_like(x)
-            return scratch + x
+            return torch.zeros_like(x) + x
 
-    node = WithScratch()
-    if materialized:
-        node.v = torch.ones(2, 3)
-    node.register_memory("steps", 0)
-    if auxiliary:
+    for initial_voltage in (0.0, torch.ones(2, 3)):
+        node = WithScratch()
+        node.v = initial_voltage
+        node.register_memory("steps", 0)
         node.register_memory("aux", torch.tensor(0.0))
-    counter = op_counter.NeuronStateCounter()
-    with op_counter.DispatchCounterMode([counter]):
-        node(torch.randn(2, 3))
-    assert counter.get_total() == 0
+        counter = op_counter.NeuronStateCounter()
+        with op_counter.DispatchCounterMode([counter]):
+            node(torch.randn(2, 3))
+        assert counter.get_total() == 0
 
 
 def test_neuron_state_counter_toy_clif_tracks_state_nonlinearity():

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 import warnings
 import weakref
 from collections import defaultdict
@@ -17,23 +16,6 @@ from .base import BaseCounter, _collect_tensors
 __all__ = ["NeuronStateCounter"]
 
 aten = torch.ops.aten
-
-
-def _in_state_materialization(active_nodes: list[BaseNode]) -> bool:
-    # The ATen signature alone cannot distinguish voltage from scratch tensors.
-    frame = sys._getframe(1)
-    try:
-        while frame is not None:
-            if (
-                frame.f_code.co_name == "materialize_states"
-                and frame.f_locals.get("self") in active_nodes
-            ):
-                return True
-            frame = frame.f_back
-        return False
-    finally:
-        del frame
-
 
 _IGNORED_OP_PREFIXES = (
     "aten.detach",
@@ -406,8 +388,10 @@ class NeuronStateCounter(BaseCounter):
         self._functional_state_refs = live_refs
         state_tensor_keys.update(_storage_key(tensor) for tensor in live_states)
 
-        if func is aten.full_like.default and _in_state_materialization(
-            active_base_nodes
+        # BaseNode initializes scalar voltages with full_like.
+        if func is aten.full_like.default and (
+            not state_tensor_keys
+            or any(isinstance(m._memories.get("v"), float) for m in active_base_nodes)
         ):
             materialized_state = _collect_tensors(out)[0]
             self._functional_state_refs.append(weakref.ref(materialized_state))
