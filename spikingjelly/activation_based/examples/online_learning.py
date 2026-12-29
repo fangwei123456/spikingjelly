@@ -146,7 +146,9 @@ def _fptt_updates(net, optimizer, criterion, x, y, regularizer):
         if replay is not None:
             optimizer.zero_grad()
             with replay:
-                criterion(net(x), y).backward()
+                auxiliary = criterion(net(x), y)
+                if auxiliary.requires_grad:
+                    auxiliary.backward()
             regularizer.update()
     return batch_loss
 
@@ -278,7 +280,7 @@ def _main() -> None:
             if regularizer is not None:
                 checkpoint["fptt"] = regularizer.state_dict()
             torch.save(checkpoint, temp)
-            del checkpoint  # Release the previous FPTT tensors before training resumes.
+            del checkpoint  # Avoid retaining old averages and gradients across epochs.
             temp.replace(args.checkpoint)
 
 

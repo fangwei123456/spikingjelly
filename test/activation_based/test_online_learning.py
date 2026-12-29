@@ -875,7 +875,8 @@ def test_fptt_snapshot_rejects_shared_state():
         FPTTRegularizer.snapshot(nn.Sequential(cell, cell))
 
 
-def test_fptt_example_steps_once_per_input_and_replays_only_nonfinal_steps():
+@pytest.mark.parametrize("delayed", [False, True])
+def test_fptt_example_steps_once_per_input_and_replays_only_nonfinal_steps(delayed):
     from spikingjelly.activation_based.examples.online_learning import (
         _STEPS,
         _fptt_updates,
@@ -887,6 +888,8 @@ def test_fptt_example_steps_once_per_input_and_replays_only_nonfinal_steps():
     net = nn.Sequential()
     net.add_module("features", nn.Sequential(nn.Linear(2, 4), cell, norm))
     net.add_module("classifier", nn.Linear(4, 2))
+    if delayed:
+        net.add_module("delay", layer.Delay(1))
     opt = torch.optim.Adam(net.parameters(), lr=0.01)
     reg = FPTTRegularizer(opt, alpha=0.1)
     output = _fptt_updates(
@@ -894,5 +897,7 @@ def test_fptt_example_steps_once_per_input_and_replays_only_nonfinal_steps():
     )
     assert torch.isfinite(output) and not output.requires_grad
     assert opt.state[net.classifier.weight]["step"] == _STEPS
+    if delayed:
+        assert all(g is None for g in reg.state_dict()["gradients"])
     assert norm.num_batches_tracked == 2 * _STEPS - 1
     assert len(cell.v_seq) == _STEPS and cell.v.grad_fn is None
