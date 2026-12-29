@@ -83,7 +83,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.nir_exchange
 
-- Experimental single-step NIR export supports recurrent IF and LIF networks with additive, frozen linear or size-limited concatenated feedback.
+- Experimental single-step NIR export supports recurrent IF and LIF networks. Splitting `LinearRecurrentContainer` weights into input and feedback projections can change spikes near threshold.
 - `export_to_nir(..., fuse_bn=True)` folds BatchNorm directly after Conv1d or Conv2d in evaluation mode.
 - NIR exchange supports uniform whole-step delays, sum pooling and elementwise scaling in both directions.
 - NIR export converts adaptive average pooling with uniform windows and strides and skips Identity and evaluation-mode dropout.
@@ -133,7 +133,6 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.nir_exchange
 
-- Recurrent NIR export rejects unsupported bodies before tracing and non-finite concatenation inputs or parameters before writing.
 - Imported feedback starts on the input device with the input dtype, including after `model.to()`.
 - NIR export follows symlinks and atomically replaces targets, including read-only files when POSIX directory permissions allow. Reopen the path because other hard links and open handles retain the original.
 - NIR export preserves registered memories and voltage traces and keeps FX tensor constants off the original model.

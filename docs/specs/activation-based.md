@@ -208,16 +208,13 @@ optimization through model builders.
   scalar `v=v_reset`.
   The imported model starts with zero feedback on the input device and dtype
   and carries history in its explicit state.
-  Element-wise addition feeds the last spike back directly. A frozen, finite,
-  bias-free linear projection can instead store the projected spike, since
-  its weights stay fixed and zero maps to zero. For the linear container,
-  two disjoint zero-padding projections reconstruct `cat(current, previous)`
-  at the input to the original `rc`, preserving one reduction and one bias.
-  Reject more than 1 MiB of padding weights per block before allocating them.
-  Concatenation requires finite current inputs at every step and finite `rc`
-  weights and bias. Zero times infinity in a padding projection produces NaN.
-  Check parameters and the observed example drive during export. Finite external
-  inputs do not rule out upstream overflow during replay.
+  Element-wise addition feeds the last spike back directly. A finite, bias-free
+  projection can store the projected spike because zero maps to zero and weights
+  stay fixed during replay. Parameters may require gradients at export.
+  For the linear container, split `rc.weight` at the input width and apply the
+  bias only to the current input projection. Sum the two projections at the
+  first body node. Separate reductions can change spikes near threshold and
+  affect later feedback.
   Resolve symbolic links and stage files in the writable target directory.
   Atomically replace the target after serialization. On POSIX this can replace
   a read-only file. Other hard links and open handles retain the original file.

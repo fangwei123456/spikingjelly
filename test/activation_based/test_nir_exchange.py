@@ -92,7 +92,7 @@ class _Feedback(nn.Module):
     def __init__(self, weight):
         super().__init__()
         self.project = layer.Linear(weight.shape[1], weight.shape[0], bias=False)
-        self.project.weight = nn.Parameter(weight.clone(), requires_grad=False)
+        self.project.weight = nn.Parameter(weight.clone())
 
     def forward(self, previous, current):
         return current + self.project(previous)
@@ -346,33 +346,27 @@ def test_recurrent_self_loop(tmp_path: Path, add):
 
 
 @torch.no_grad()
-def test_linear_recurrent_keeps_one_reduction(tmp_path: Path):
-    net = layer.LinearRecurrentContainer(neuron.IFNode(), 1, 1).eval()
-    net.rc.weight.copy_(torch.tensor([[1.0, 0.1]]))
-    net.rc.bias.fill_(0.79999995)
-    x = torch.tensor([2.0, 0.1, 0.0]).view(-1, 1, 1)
+def test_linear_recurrent_splits_weights_and_applies_bias_once(tmp_path: Path):
+    width = 800
+    net = layer.LinearRecurrentContainer(neuron.IFNode(), width, width).eval()
+    net.rc.weight.zero_()
+    net.rc.weight[:, :width].fill_diagonal_(1.0)
+    net.rc.weight[:, width:].fill_diagonal_(0.5)
+    net.rc.bias.fill_(0.25)
+    x = torch.full((1, width), 0.75)
     path = tmp_path / "linear.nir"
-    nir_exchange.export_to_nir(net, x[0], path)
+    nir_exchange.export_to_nir(net, x, path)
     graph = nir.read(path)
-    (rc,) = [n for n in graph.nodes.values() if isinstance(n, nir.Affine)]
-    np.testing.assert_array_equal(rc.weight, net.rc.weight.numpy())
-    np.testing.assert_array_equal(rc.bias, net.rc.bias.numpy())
-    (key,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.IF)]
+    (current,) = [n for n in graph.nodes.values() if isinstance(n, nir.Affine)]
+    (feedback,) = [n for n in graph.nodes.values() if isinstance(n, nir.Linear)]
+    np.testing.assert_array_equal(current.weight, net.rc.weight[:, :width].numpy())
+    np.testing.assert_array_equal(current.bias, net.rc.bias.numpy())
+    np.testing.assert_array_equal(feedback.weight, net.rc.weight[:, width:].numpy())
     restored = nir_exchange.import_from_nir(graph).eval()
-    split = neuron.IFNode().eval()
-    previous = torch.zeros_like(x[0])
-    actual, wrong = [], []
     state = None
-    for current in x:
-        expected = net(current)
-        y, state = restored(current, state)
-        torch.testing.assert_close(y, expected, rtol=0, atol=0)
-        torch.testing.assert_close(state[key][0], net.sub_module.v, rtol=0, atol=0)
-        actual.append(y.item())
-        # Adding the bias to the external projection first rounds step two up to 1.
-        previous = split((current + net.rc.bias) + 0.1 * previous)
-        wrong.append(previous.item())
-    assert actual == [1, 0, 1] and wrong == [1, 1, 0]
+    for step in (x, torch.zeros_like(x), torch.zeros_like(x)):
+        y, state = restored(step, state)
+        torch.testing.assert_close(y, net(step), rtol=0, atol=0)
 
 
 @torch.no_grad()
@@ -445,28 +439,6 @@ def test_recurrent_projection_requires_zero_initial_delivery(tmp_path: Path):
     assert path.read_bytes() == b"previous"
 
 
-@torch.no_grad()
-def test_recurrent_projection_keeps_previous_delivery():
-    combine = _Feedback(torch.ones(1, 1))
-    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), combine).eval()
-    x = torch.ones(1, 1)
-    combine.requires_grad_(True)
-    with pytest.raises(NotImplementedError, match="frozen"):
-        nir_exchange.export_to_nir(net, x)
-    combine.requires_grad_(False)
-    graph = nir_exchange.export_to_nir(net, x)
-    (back,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.Linear)]
-    model = nir_exchange.import_from_nir(graph).eval()
-    first, state = model(x)
-    assert first.item() == net(x).item() == 1
-    # SJ stores a spike. NIRTorch has already projected it with the old weight.
-    combine.project.weight.zero_()
-    model.get_submodule(back).weight.zero_()
-    assert net(torch.zeros_like(x)).item() == 0
-    assert model(torch.zeros_like(x), state)[0].item() == 1
-    assert graph.nodes[back].weight.item() == 1
-
-
 @pytest.mark.parametrize("fail", [False, True])
 @torch.no_grad()
 def test_recurrent_export_preserves_live_state_and_monitor(tmp_path: Path, fail: bool):
@@ -507,36 +479,12 @@ def test_recurrent_export_preserves_live_state_and_monitor(tmp_path: Path, fail:
     assert len(record.records) == 3 and record.records[-1] is loop.y
 
 
-def test_linear_recurrent_rejects_large_padding(tmp_path: Path):
-    net = layer.LinearRecurrentContainer(neuron.IFNode(), 800, 800).eval()
-    path = tmp_path / "large.nir"
-    with pytest.raises(NotImplementedError, match="dense.*projections"):
-        nir_exchange.export_to_nir(net, torch.ones(1, 800), path)
-    assert not path.exists()
-
-
-@pytest.mark.parametrize("source", ["input", "overflow", "weight", "bias"])
-@torch.no_grad()
-def test_linear_recurrent_rejects_nonfinite_example_or_parameters(tmp_path, source):
-    loop = layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2)
-    loop.rc.weight.copy_(torch.eye(2).repeat(1, 2))
-    loop.rc.bias.zero_()
-    net = nn.Sequential(loop)
-    x = torch.tensor([[1.0, 0.0]])
-    if source == "input":
-        x[0, 0] = torch.inf
-    elif source == "overflow":
-        scale = nn.Linear(2, 2, bias=False)
-        scale.weight.copy_(2 * torch.eye(2))
-        net = nn.Sequential(scale, loop)
-        x[0, 0] = torch.finfo(x.dtype).max
-    else:
-        getattr(loop.rc, source).fill_(torch.nan)
-    path = tmp_path / "nonfinite.nir"
-    path.write_bytes(b"previous")
+def test_linear_recurrent_rejects_nonfinite_weights():
+    net = layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2).eval()
+    with torch.no_grad():
+        net.rc.weight[0, 2] = torch.nan
     with pytest.raises(ValueError, match="finite"):
-        nir_exchange.export_to_nir(net.eval(), x, path)
-    assert path.read_bytes() == b"previous"
+        nir_exchange.export_to_nir(net, torch.ones(1, 2))
 
 
 def test_recurrent_rejects_unknown_or_stateful_combine(tmp_path: Path):

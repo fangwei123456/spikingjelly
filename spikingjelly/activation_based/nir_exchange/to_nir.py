@@ -116,14 +116,10 @@ def _feedback_projection(combine: Callable, path: str) -> Optional[nn.Linear]:
     if type(linear) not in _LINEAR:
         raise NotImplementedError(message)
     # NIRTorch stores the projected spike, starting with a zero delivery.
-    if (
-        linear.bias is not None
-        or linear.weight.requires_grad
-        or not torch.isfinite(linear.weight).all()
-    ):
+    if linear.bias is not None or not torch.isfinite(linear.weight).all():
         raise NotImplementedError(
-            f"'{path}.element_wise_function.{project.target}' requires a frozen, "
-            "finite, bias-free feedback projection so R(0) = 0."
+            f"'{path}.element_wise_function.{project.target}' requires a finite, "
+            "bias-free feedback projection so R(0) = 0."
         )
     return linear
 
@@ -248,8 +244,6 @@ class _ExportTracer(NIRTorchTracer):
         for child in layers:
             x = child(x)
             outputs.append(x.node)
-        if type(module) is layer.LinearRecurrentContainer:
-            outputs[0].meta["nir_linear_recurrent"] = name
         self.recurrent.append((name, module, outputs))
         return x
 
@@ -271,13 +265,6 @@ class _ExportTracer(NIRTorchTracer):
 
 
 class _RecurrentShapeProp(ShapeProp):
-    def run_node(self, n: fx.Node) -> Any:
-        # Zero-padding projections mix 0 * inf into otherwise finite slots.
-        if path := n.meta.get("nir_linear_recurrent"):
-            if not torch.isfinite(self.env[n.args[0]]).all():
-                raise ValueError(f"'{path}' requires finite current input.")
-        return super().run_node(n)
-
     def call_module(
         self, target: str, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> Any:
@@ -389,12 +376,12 @@ class _ModuleMapper:
                 )
             x = body[0].all_input_nodes[0].meta["tensor_meta"]
             y = body[-1].meta["tensor_meta"]
-            concatenate = type(module) is layer.LinearRecurrentContainer
-            if not concatenate and x.shape != y.shape:
+            split_rc = type(module) is layer.LinearRecurrentContainer
+            if not split_rc and x.shape != y.shape:
                 raise ValueError(f"'{path}' requires equal input and feedback shapes.")
             linear = (
                 module.rc
-                if concatenate
+                if split_rc
                 else _feedback_projection(module.element_wise_function, path)
             )
             if linear is None:
@@ -411,31 +398,25 @@ class _ModuleMapper:
                 prefix += "_"
             feedback = prefix + "feedback"
             n_in, n_out = x.shape[-1], y.shape[-1]
-            width = n_in + n_out if concatenate else n_out
+            width = n_in + n_out if split_rc else n_out
             if linear.weight.shape != (n_in, width) or (
-                concatenate and n_out != module.sub_module_out_features
+                split_rc and n_out != module.sub_module_out_features
             ):
                 raise ValueError(f"'{path}' has inconsistent input or feedback widths.")
-            if concatenate:
+            if split_rc:
                 if any(not torch.isfinite(p).all() for p in linear.parameters()):
                     raise ValueError(f"'{path}.rc' requires finite weights and bias.")
-                if width**2 * linear.weight.element_size() > 1024**2:
-                    raise NotImplementedError(
-                        f"'{path}' would need more than 1 MiB of dense NIR "
-                        "concatenation projections."
-                    )
-                # Pad into disjoint slots before one rc reduction. Splitting
-                # rc into two products changes rounding at spike thresholds.
-                current, joint = prefix + "current", prefix + "rc"
-                graph.nodes[joint] = self.map_linear(linear)
-                slots = np.eye(width, dtype=graph.nodes[joint].weight.dtype)
-                graph.nodes[current] = nir.Linear(slots[:, :n_in])
-                graph.nodes[feedback] = nir.Linear(slots[:, n_in:])
-                graph.edges.remove(incoming[0])
-                graph.edges.extend(
-                    [(incoming[0][0], current), (current, joint), (joint, target)]
+                # Separate reductions can round across the spike threshold.
+                current = prefix + "current"
+                wx, wy = np.split(_to_numpy(linear.weight), [n_in], axis=1)
+                graph.nodes[current] = (
+                    nir.Linear(wx)
+                    if linear.bias is None
+                    else nir.Affine(wx, _to_numpy(linear.bias))
                 )
-                target = joint
+                graph.nodes[feedback] = nir.Linear(wy)
+                graph.edges.remove(incoming[0])
+                graph.edges.extend([(incoming[0][0], current), (current, target)])
             else:
                 graph.nodes[feedback] = self.map_linear(linear)
             graph.edges.extend([(source, feedback), (feedback, target)])
@@ -700,11 +681,10 @@ def export_to_nir(
 
     * ``ElementWiseRecurrentContainer`` 支持 ``torch.add``、``operator.add`` 和
       FX 可追踪为 ``current + Linear(previous)`` 的无状态模块。反馈线性层须无偏置，
-      权重有限且 ``requires_grad=False``。图会保留已投影的输出，步间须保持权重不变。
-    * ``LinearRecurrentContainer`` 用两个补零投影按 ``[current, previous]`` 拼接，
-      再执行一次原有的 ``rc``。每个容器新增的补零权重最多为 1 MiB。
-      每步传入容器的当前输入和 ``rc`` 的权重、偏置须有限。导出只检查参数和
-      形状推导时观察到的输入。即使外部输入有限，上游计算仍可能溢出。
+      权重有限。图会保留已投影的输出，重放时须保持权重不变。导出无需关闭梯度。
+    * ``LinearRecurrentContainer`` 按列拆分 ``rc`` 的权重，分别投影当前输入和上一步
+      输出，再将两者相加。偏置只用于当前输入。``rc`` 参数须有限。
+      浮点运算顺序变化可能改变阈值附近的发放，进而影响后续反馈。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -737,10 +717,10 @@ def export_to_nir(
     :raises ValueError: ``dt`` 非有限或非正、换算后的时间参数非有限、NIR 推导的卷积输出形状与实际不符、
         PLIF 的 ``sigmoid(w)`` 不在开区间 (0, 1) 内、CUBALIF 衰减参数超出可转换范围，或 ``fuse_bn=True`` 时
         ``net`` 仍处于训练模式、匹配到的 ``BatchNorm`` 未跟踪运行统计量，或循环反馈形状不匹配、
-        线性拼接的示例输入或 ``rc`` 参数非有限。
+        ``rc`` 参数非有限。
     :raises NotImplementedError: 使用软重置、分组卷积、不支持的层、池化或加法，
         展平批量维、使用额外输入或常量张量分支、产生多个输出、重复调用同一有状态层，
-        或循环模式、初态、计算或补零投影大小超出上述范围。
+        或循环模式、初态或计算超出上述范围。
     :raises OSError: 无法写入或替换目标文件。
 
     ----
@@ -788,15 +768,13 @@ def export_to_nir(
 
     * ``ElementWiseRecurrentContainer`` accepts ``torch.add``, ``operator.add`` or
       a stateless module that FX traces as ``current + Linear(previous)``.
-      The feedback layer requires no bias and finite weights with
-      ``requires_grad=False``. Keep the weights fixed between steps because
-      the graph retains the projected output.
-    * ``LinearRecurrentContainer`` uses two zero-padding projections to form
-      ``[current, previous]``, then applies the original ``rc`` once. The extra
-      padding weights are limited to 1 MiB per container. The current input to
-      the container at every step and the ``rc`` weights and bias must be finite.
-      Export checks only the parameters and the input observed during shape
-      inference. Upstream operations can overflow even with finite external inputs.
+      The feedback layer requires no bias and finite weights. Keep the weights
+      fixed during replay because the graph retains the projected output.
+      Gradients can stay enabled at export.
+    * ``LinearRecurrentContainer`` splits the columns of ``rc.weight`` to project
+      the current input and previous output separately, then sums the results.
+      Only the current input receives the bias. The ``rc`` parameters must be
+      finite. Rounding near threshold can change spikes and subsequent feedback.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
@@ -841,13 +819,12 @@ def export_to_nir(
         open interval (0, 1), CUBALIF decay parameters cannot
         be represented, or ``fuse_bn=True`` while ``net`` is still in training
         mode or a matched ``BatchNorm`` does not track running statistics.
-        Also raised for inconsistent feedback shapes or non-finite example
-        inputs or ``rc`` parameters on the concatenation path.
+        Also raised for inconsistent feedback shapes or non-finite ``rc`` parameters.
     :raises NotImplementedError: If the model uses soft reset, grouped convolution,
         unsupported layers, pooling or addition, flattens the batch axis, produces
         multiple outputs, uses extra inputs or constant tensor branches, or calls
         the same stateful layer more than once. Also raised for unsupported
-        recurrent modes, initial states, operations or padding projection sizes.
+        recurrent modes, initial states or operations.
     :raises OSError: If writing or replacing the destination file fails.
     """
     if nir is None or nirtorch is None:

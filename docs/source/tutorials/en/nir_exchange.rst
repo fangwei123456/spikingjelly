@@ -235,8 +235,9 @@ input is then zero.
     class Feedback(nn.Module):
         def __init__(self):
             super().__init__()
-            self.project = nn.Linear(2, 2, bias=False).requires_grad_(False)
-            self.project.weight.copy_(torch.tensor([[0., 0.], [1., 0.]]))
+            self.project = nn.Linear(2, 2, bias=False)
+            with torch.no_grad():
+                self.project.weight.copy_(torch.tensor([[0., 0.], [1., 0.]]))
 
         def forward(self, previous, current):
             return current + self.project(previous)
@@ -258,25 +259,16 @@ in place. In inference under ``torch.no_grad()``, use ``copy.deepcopy(state)``
 before continuing to keep a snapshot. Pass ``None`` for a new sequence or batch.
 
 The source projects the previous spike with the current weights. The imported
-graph stores the projected spike for the next step. These agree when weights
-stay fixed and zero maps to zero. Use a square, bias-free ``nn.Linear`` or
-``layer.Linear`` with finite weights and ``requires_grad=False``. Keep the weights
-fixed during replay. Arbitrary callbacks and modules with state are rejected.
+graph stores the projected spike for the next step. Use a square, bias-free
+``nn.Linear`` or ``layer.Linear`` with finite weights. Parameters can still require
+gradients at export. Keep weights fixed during replay.
 
-``LinearRecurrentContainer`` can use different input and output widths. Both
-forms of linear feedback take ``[batch, features]``. To preserve the original
-floating-point reduction, two ``nir.Linear`` nodes pad the current input and the
-previous output into disjoint slots before a single ``rc`` operation, including
-its optional bias. For input width :math:`m` and output width :math:`n`, the
-extra matrices contain :math:`(m+n)^2` entries. Export rejects more than 1 MiB
-of padding weights per block before allocation. With FP32 this requires
-:math:`m+n \leq 512`. The limit applies only to this concatenation.
-
-Keep the current input to this container and the ``rc`` weights and bias finite
-at every step. A zero in a padding matrix multiplied by infinity produces NaN
-and can change which neurons fire. Export checks the parameters and the current
-input observed during shape inference. Finite external inputs can still overflow
-in an upstream layer. Replay does not check future inputs.
+Both linear feedback forms take ``[batch, features]``. ``LinearRecurrentContainer``
+can use different input and output widths. Export splits ``rc.weight`` at the
+input width and projects the current input and previous output separately.
+Only the current input receives the bias. The sum is mathematically equivalent
+to the original projection on concatenated inputs, but floating-point rounding
+can change spikes near threshold and affect later steps through feedback.
 
 From NIR to SpikingJelly
 ==========================

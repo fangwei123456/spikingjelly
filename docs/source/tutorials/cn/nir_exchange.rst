@@ -220,8 +220,9 @@ NIRTorch 在反馈边上已经读取上一步输出。为避免额外延迟，�
     class Feedback(nn.Module):
         def __init__(self):
             super().__init__()
-            self.project = nn.Linear(2, 2, bias=False).requires_grad_(False)
-            self.project.weight.copy_(torch.tensor([[0., 0.], [1., 0.]]))
+            self.project = nn.Linear(2, 2, bias=False)
+            with torch.no_grad():
+                self.project.weight.copy_(torch.tensor([[0., 0.], [1., 0.]]))
 
         def forward(self, previous, current):
             return current + self.project(previous)
@@ -241,21 +242,14 @@ NIRTorch 在反馈边上已经读取上一步输出。为避免额外延迟，�
 调用会原地更新状态字典。在 ``torch.no_grad()`` 下推理时，可在续跑前用
 ``copy.deepcopy(state)`` 保留快照。开始新序列或切换批量时传入 ``None``。
 
-原网络用当前权重投影上一步脉冲，导入的图会为下一步保存已投影的脉冲。
-当权重保持不变且零输入映射为零时，二者等价。反馈层应使用输入输出等宽、
-无偏置的 ``nn.Linear`` 或 ``layer.Linear``，权重须有限且 ``requires_grad=False``。
-重放时也要保持权重不变。导出会拒绝任意回调和有状态的组合模块。
+原网络用当前权重投影上一步脉冲，导入的图为下一步保存已投影的脉冲。
+反馈层应使用等宽、无偏置、权重有限的 ``nn.Linear`` 或 ``layer.Linear``。
+可以直接导出保留梯度的参数。重放时请保持权重不变。
 
-``LinearRecurrentContainer`` 的输入输出可以不等宽。两种线性反馈都接收
-``[批量大小, 特征数]``。为保持浮点规约顺序，线性容器用两个 ``nir.Linear`` 节点补零，
-将当前输入和上一步输出放在互不重叠的区间，再执行一次原有的 ``rc`` 并保留可选偏置。
-输入宽度为 :math:`m`、输出宽度为 :math:`n` 时，两个额外矩阵共含 :math:`(m+n)^2` 个元素。
-每个循环块的补零权重超过 1 MiB 时，导出会在分配前报错。使用 FP32 时要求
-:math:`m+n \leq 512`。此上限只适用于拼接。
-
-每步传入该容器的当前输入和 ``rc`` 的权重、偏置须有限。补零矩阵中的零乘以无穷大会
-产生 NaN，可能改变发放的神经元。导出只检查参数和形状推导时观察到的当前输入。
-即使外部输入有限，上游计算仍可能溢出。重放时不会逐步检查后续输入。
+两种线性反馈都接收 ``[批量大小, 特征数]``。``LinearRecurrentContainer`` 的输入输出
+可以不等宽。导出时按输入宽度将 ``rc.weight`` 分成两块，分别投影当前输入和上一步输出，
+偏置只加在当前输入一侧。两路相加与原拼接投影在数学上等价，但浮点舍入可能改变
+阈值附近的发放，并通过反馈影响后续时间步。
 
 从 NIR 到 SpikingJelly
 ==========================
