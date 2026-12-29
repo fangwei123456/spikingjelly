@@ -97,6 +97,19 @@ def test_level_one_selects_largest_observed_inputs(budget, wrapped):
     } == wrapped
 
 
+def test_can_compress_cannot_override_a_nonbinary_input():
+    model = nn.Sequential(Target())
+    frames = torch.tensor([0.5, 2.0])
+    memopt.optimize_memory(
+        model,
+        Target,
+        lambda current: current(frames),
+        level=1,
+        can_compress=lambda _: True,
+    )
+    torch.testing.assert_close(model(frames), frames)
+
+
 @pytest.mark.parametrize("level", [2, 3])
 def test_level_without_a_matching_rule_skips_profiling(level, monkeypatch):
     monkeypatch.setattr(
@@ -268,8 +281,12 @@ def test_cifar10_dvs_preserves_nonbinary_frames(monkeypatch, level, compress_x):
         torch.testing.assert_close(param.grad, ref.grad)
 
 
-def test_level_two_replaces_outer_checkpoint_with_descendant_checkpoints(monkeypatch):
+@pytest.mark.parametrize("excluded", [None, "block", "block.first"])
+def test_spatial_split_only_keeps_compression_on_eligible_first_child(
+    monkeypatch, excluded
+):
     model = SplitModel()
+    blocked = model.get_submodule(excluded) if excluded else None
     monkeypatch.setattr(
         pipeline,
         "_measure_peak",
@@ -281,12 +298,16 @@ def test_level_two_replaces_outer_checkpoint_with_descendant_checkpoints(monkeyp
         Splittable,
         lambda current: current(torch.ones(4, 3)).sum(),
         level=2,
+        can_compress=lambda module: module is not blocked,
         split_fn=_split,
     )
 
     assert isinstance(model.block, Splittable)
     assert isinstance(model.block.first, CheckpointWrapper)
     assert isinstance(model.block.second, CheckpointWrapper)
+    first = pipeline._checkpoint_options(model.block.first)["compressor"]
+    assert (first is not None) == (excluded is None)
+    assert pipeline._checkpoint_options(model.block.second)["compressor"] is None
 
 
 def test_level_three_checks_final_leaves_once_and_keeps_best_chunks(monkeypatch):
@@ -322,6 +343,8 @@ def test_level_three_checks_final_leaves_once_and_keeps_best_chunks(monkeypatch)
     assert len(checked) == 2
     assert pipeline._checkpoint_options(model.block.first)["chunks"] == 2
     assert pipeline._checkpoint_options(model.block.second)["chunks"] == 1
+    assert pipeline._checkpoint_options(model.block.first)["compressor"] is not None
+    assert pipeline._checkpoint_options(model.block.second)["compressor"] is None
 
 
 def test_spatial_oom_reverts_candidate(monkeypatch):

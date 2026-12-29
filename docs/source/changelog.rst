@@ -53,6 +53,12 @@ spikingjelly.activation_based.ann2snn
 - Built-in multi-input ``TDModule`` subclasses store cumulative inputs separately and expose ``x_cum`` as a read-only property. Unpack the old tuple before ``y_cum`` when restoring initialized explicit states.
 - Custom multi-input ``TDModule`` subclasses must now declare ``input_memory_names`` in positional input order, for example ``("a_cum", "b_cum")``.
 
+spikingjelly.activation_based.memopt
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``optimize_memory`` accepts ``can_compress`` to exclude individual modules from input compression.
+- After a spatial split, only the first module returned by ``split_fn`` can inherit the parent's compression.
+
 spikingjelly.activation_based.learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

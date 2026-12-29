@@ -261,16 +261,22 @@ tensor. The search only sees this run, so use a representative sample.
 respectively, rounding the selected count up. Candidates are ordered by input
 size, with model order breaking ties.
 
-When ``compress`` is enabled, which is the default, the preset uses bit compression only if every rank
-in the relevant process group observes a strictly binary input. ``split_fn`` must
-return at least two non-overlapping registered descendants, or an empty tuple when
-it does not apply. ``can_chunk`` should accept only modules that are safe to split along time.
+With ``compress=True`` (the default), every rank must observe strictly binary
+inputs during the probe. If you supply ``can_compress``, a ``False`` result on
+any rank rules out compression for that module's input.
 
-In the CIFAR10-DVS example, resized frames can contain fractions and values above
-one. A non-binary probe keeps the first VGG block's input uncompressed while
-allowing bit compression of spikes between blocks. Use ``--model.compress_x false``
-to disable compression while keeping checkpointing. The search revisits the
-children of a split block, so the example returns ``()`` for every non-``VGGBlock`` module.
+For example, the CIFAR10-DVS probe uses zeros, but resized frames can contain
+fractions and values above one. The example saves a reference to the first VGG
+block and passes ``can_compress=lambda m: m is not first_block`` to preserve
+those frames. Later blocks can still compress the spikes they receive.
+Use ``--model.compress_x false`` to keep checkpointing and disable compression.
+
+Return at least two non-overlapping registered descendants from ``split_fn``.
+The search revisits them after accepting a split, so return ``()`` for modules
+that cannot split further. Only the first module returned by ``split_fn`` can
+inherit its parent's compression, and it must also qualify on its own.
+Temporal splitting keeps the same compressor. ``can_chunk`` should only accept
+modules that can safely split along time.
 
 Levels 2-4 run forward and backward repeatedly. They are intended as a one-time
 search before training and require both the model and sample on CUDA. After each

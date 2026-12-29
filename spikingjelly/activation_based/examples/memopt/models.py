@@ -37,16 +37,15 @@ class VGGBlock(nn.Module):
 def _optimize_vgg_memory(
     net: nn.Module, T: int, device: torch.device, level: int, compress_x: bool
 ) -> None:
-    # Probe with non-binary frames without advancing the training RNG.
-    dummy = torch.rand(
-        32, T, 2, 48, 48, device=device, generator=torch.Generator(device=device)
-    )
+    dummy = torch.zeros(32, T, 2, 48, 48, device=device)
+    first_block = next((m for m in net.modules() if isinstance(m, VGGBlock)), None)
     memopt.optimize_memory(
         net,
         VGGBlock,
         lambda current: current(dummy),
         level=level,
         compress=compress_x,
+        can_compress=lambda module: module is not first_block,
         split_fn=lambda module: (
             (module.proj_bn, module.neuron) if isinstance(module, VGGBlock) else ()
         ),

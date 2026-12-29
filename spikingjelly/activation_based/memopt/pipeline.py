@@ -188,25 +188,31 @@ def _probe_inputs(
     model: nn.Module,
     example_forward: Callable[[nn.Module], object],
     process_group: Optional[ProcessGroup],
+    compress: bool,
+    can_compress: Optional[Callable[[nn.Module], bool]],
 ):
     modules = list(model.modules())
-    activation_bytes = {module: 0 for module in modules}
-    binary = {module: True for module in modules}
+    activation_bytes: dict[nn.Module, int] = {}
+    compressible = {
+        module
+        for module in modules
+        if compress and (can_compress is None or can_compress(module))
+    }
     sequence_lengths: dict[nn.Module, int] = {}
-    seen = set()
     hooks = []
 
     def hook(module: nn.Module, args: tuple[object, ...]) -> None:
         tensor = next((arg for arg in args if isinstance(arg, torch.Tensor)), None)
         if tensor is None:
             return
-        seen.add(module)
         activation_bytes[module] = max(
-            activation_bytes[module], tensor.numel() * tensor.element_size()
+            activation_bytes.get(module, 0), tensor.numel() * tensor.element_size()
         )
-        binary[module] = binary[module] and bool(
-            torch.all((tensor == 0) | (tensor == 1)).item()
-        )
+        if (
+            module in compressible
+            and not torch.all((tensor == 0) | (tensor == 1)).item()
+        ):
+            compressible.remove(module)
         if tensor.ndim:
             sequence_lengths[module] = tensor.shape[0]
 
@@ -221,12 +227,13 @@ def _probe_inputs(
         _restore_runtime(model, state)
 
     byte_values = _group_values(
-        [float(activation_bytes[module]) for module in modules],
+        [float(activation_bytes.get(module, 0)) for module in modules],
         dist.ReduceOp.MAX,
         process_group,
     )
-    binary_values = _group_values(
-        [1.0 if module in seen and binary[module] else 0.0 for module in modules],
+    compressible.intersection_update(activation_bytes)
+    compression_votes = _group_values(
+        [float(module in compressible) for module in modules],
         dist.ReduceOp.MIN,
         process_group,
     )
@@ -235,16 +242,17 @@ def _probe_inputs(
         dist.ReduceOp.MIN,
         process_group,
     )
-    for module, value, is_binary, length in zip(
-        modules, byte_values, binary_values, length_values
+    for module, value, allowed, length in zip(
+        modules, byte_values, compression_votes, length_values
     ):
         activation_bytes[module] = int(value)
-        binary[module] = bool(is_binary)
+        if not allowed:
+            compressible.discard(module)
         if length:
             sequence_lengths[module] = int(length)
         else:
             sequence_lengths.pop(module, None)
-    return activation_bytes, binary, sequence_lengths
+    return activation_bytes, compressible, sequence_lengths
 
 
 def _selected_paths(
@@ -267,10 +275,6 @@ def _selected_paths(
     order = {module: index for index, module in enumerate(candidates)}
     candidates.sort(key=lambda module: (-activation_bytes[module], order[module]))
     return [path_map[module] for module in candidates[:count]]
-
-
-def _compressor_for(module: nn.Module, binary: dict[nn.Module, bool], compress: bool):
-    return BitSpikeCompressor() if compress and binary.get(module, False) else None
 
 
 def _checkpoint_leaves(model: nn.Module) -> list[tuple[str, nn.Module]]:
@@ -303,15 +307,15 @@ def _replace_split(
     path: str,
     wrapper: nn.Module,
     parts: list[tuple[str, nn.Module]],
-    binary: dict[nn.Module, bool],
-    compress: bool,
+    compressible: set[nn.Module],
 ) -> None:
     original = _unwrap_checkpoint_module(wrapper)
     model.set_submodule(path, original)
-    for relative_path, part in parts:
+    parent_compressor = _checkpoint_options(wrapper).get("compressor")
+    for index, (relative_path, part) in enumerate(parts):
+        compressor = parent_compressor if index == 0 and part in compressible else None
         original.set_submodule(
-            relative_path,
-            checkpoint_module(part, compressor=_compressor_for(part, binary, compress)),
+            relative_path, checkpoint_module(part, compressor=compressor)
         )
 
 
@@ -332,8 +336,7 @@ def _spatial_split(
     example_forward,
     split_fn,
     activation_bytes,
-    binary,
-    compress: bool,
+    compressible,
     process_group,
 ) -> float:
     baseline = _run_trial(lambda: _measure_peak(model, example_forward), process_group)
@@ -353,7 +356,7 @@ def _spatial_split(
         candidates.sort(key=lambda item: (-item[0], item[1]))
         accepted = False
         for _, path, wrapper, parts in candidates:
-            _replace_split(model, path, wrapper, parts, binary, compress)
+            _replace_split(model, path, wrapper, parts, compressible)
             try:
                 peak = _run_trial(
                     lambda: _measure_peak(model, example_forward), process_group
@@ -512,6 +515,7 @@ def optimize_memory(
     level: Literal[0, 1, 2, 3, 4],
     checkpoint_budget: Literal["speed", "balanced", "memory"] = "memory",
     compress: bool = True,
+    can_compress: Optional[Callable[[nn.Module], bool]] = None,
     split_fn: Optional[Callable[[nn.Module], Sequence[nn.Module]]] = None,
     can_chunk: Optional[Callable[[nn.Module], bool]] = None,
     process_group: Optional[ProcessGroup] = None,
@@ -546,8 +550,14 @@ def optimize_memory(
     :param checkpoint_budget: ``"speed"``、``"balanced"`` 或 ``"memory"``，
         分别选择约 50%、75% 或 100% 的候选模块。
     :type checkpoint_budget: Literal["speed", "balanced", "memory"]
-    :param compress: 是否自动压缩探测结果为严格二值的首个 tensor 输入。
+    :param compress: 默认启用位压缩。设为 ``False`` 时禁用压缩并跳过 ``can_compress``。
     :type compress: bool
+    :param can_compress: 启用压缩时，在探测前对模型中的每个模块调用一次。
+        返回 ``False`` 禁止压缩该模块的输入。返回 ``True`` 或省略回调（默认
+        ``None``）时，仍要求所有 rank 在每次调用中观察到的首个位置张量仅含
+        0 和 1。空间切分时，只有 ``split_fn`` 返回的第一个子模块可继承父模块的
+        压缩，且自身也必须满足上述条件。时间切分保留原压缩设置。
+    :type can_compress: Optional[Callable[[nn.Module], bool]]
     :param split_fn: level 2 空间切分时，返回候选模块内有序且不重叠后代模块的回调。
     :type split_fn: Optional[Callable[[nn.Module], Sequence[nn.Module]]]
     :param can_chunk: 判断最终叶模块能否沿第 0 维独立计算的回调。
@@ -592,9 +602,17 @@ def optimize_memory(
     :param checkpoint_budget: ``"speed"``, ``"balanced"``, or ``"memory"``;
         selects about 50%, 75%, or 100% of candidate modules, respectively.
     :type checkpoint_budget: Literal["speed", "balanced", "memory"]
-    :param compress: Whether to compress first tensor inputs found to be strictly
-        binary during probing.
+    :param compress: Enable bit compression by default. Set to ``False`` to disable
+        compression and skip ``can_compress``.
     :type compress: bool
+    :param can_compress: Called once per module in the model before probing when
+        compression is enabled. Return ``False`` to exclude a module's input.
+        Returning ``True`` or omitting the callback (default ``None``) still requires
+        all ranks to observe only zeros and ones in the first positional tensor
+        on every call. Only the first child returned by ``split_fn`` can inherit
+        its parent's compression, subject to the same checks on the child.
+        Temporal splitting keeps the current compression setting.
+    :type can_compress: Optional[Callable[[nn.Module], bool]]
     :param split_fn: Level-2 callback returning ordered, non-overlapping descendants
         of a candidate module.
     :type split_fn: Optional[Callable[[nn.Module], Sequence[nn.Module]]]
@@ -630,18 +648,14 @@ def optimize_memory(
     if process_group is not None and not dist.is_initialized():
         raise RuntimeError("process_group requires initialized torch.distributed.")
 
-    activation_bytes, binary, sequence_lengths = _probe_inputs(
-        model, example_forward, process_group
+    activation_bytes, compressible, sequence_lengths = _probe_inputs(
+        model, example_forward, process_group, compress, can_compress
     )
     selected = _selected_paths(model, targets, activation_bytes, checkpoint_budget)
     for path in selected:
         module = model.get_submodule(path)
-        model.set_submodule(
-            path,
-            checkpoint_module(
-                module, compressor=_compressor_for(module, binary, compress)
-            ),
-        )
+        compressor = BitSpikeCompressor() if module in compressible else None
+        model.set_submodule(path, checkpoint_module(module, compressor=compressor))
     logger.info("memopt level 1 checkpointed {} modules", len(selected))
 
     if level == 1 or not selected:
@@ -653,8 +667,7 @@ def optimize_memory(
             example_forward,
             split_fn,
             activation_bytes,
-            binary,
-            compress,
+            compressible,
             process_group,
         )
     elif level == 4 or (level >= 3 and can_chunk is not None):
