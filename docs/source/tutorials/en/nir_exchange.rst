@@ -252,13 +252,6 @@ Pass ``None`` to start a new sequence.
 Both linear feedback forms take ``[batch, features]``. Use
 ``LinearRecurrentContainer`` for different input and output widths.
 
-``LinearRecurrentContainer`` concatenates the current input and previous output
-before applying a single linear projection. The exported graph adds two separate
-projections. The computations are mathematically equivalent, but the order of
-floating-point additions can differ. Near the threshold, rounding can change
-whether a neuron fires on a given step. Feed the same sequence to the original
-and reimported models and compare spikes and membrane voltages at each step.
-
 From NIR to SpikingJelly
 ==========================
 
