@@ -9,7 +9,7 @@ from .. import base, functional, neuron, surrogate
 from ..functional.neuron import _lif_step_with_charge
 from .stateless_wrapper import Conv1d, Conv2d, Conv3d, Linear, WSConv2d, WSLinear
 
-__all__ = ["OTTTLIF", "DPETLIF"]
+__all__ = ["OTTTProjLIF", "DPETProjLIF"]
 
 
 class _TraceProjection(torch.autograd.Function):
@@ -184,7 +184,7 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         )
 
 
-class OTTTLIF(_ProjectedLIF):
+class OTTTProjLIF(_ProjectedLIF):
     def __init__(
         self,
         projection: nn.Module,
@@ -199,11 +199,12 @@ class OTTTLIF(_ProjectedLIF):
         store_v_seq: bool = False,
     ) -> None:
         r"""
-        **API Language** - :ref:`中文 <layer-ottt-lif-cn>` | :ref:`English <layer-ottt-lif-en>`
+        **API Language** - :ref:`中文 <layer-ottt-proj-lif-cn>` |
+        :ref:`English <layer-ottt-proj-lif-en>`
 
         ----
 
-        .. _layer-ottt-lif-cn:
+        .. _layer-ottt-proj-lif-cn:
 
         * **中文**
 
@@ -242,7 +243,7 @@ class OTTTLIF(_ProjectedLIF):
 
         ----
 
-        .. _layer-ottt-lif-en:
+        .. _layer-ottt-proj-lif-en:
 
         * **English**
 
@@ -311,7 +312,7 @@ class OTTTLIF(_ProjectedLIF):
         return (spike,), (v, trace, *states[2:])
 
 
-class DPETLIF(_ProjectedLIF):
+class DPETProjLIF(_ProjectedLIF):
     def __init__(
         self,
         projection: nn.Module,
@@ -323,11 +324,12 @@ class DPETLIF(_ProjectedLIF):
         store_v_seq: bool = False,
     ) -> None:
         r"""
-        **API Language** - :ref:`中文 <layer-dpet-lif-cn>` | :ref:`English <layer-dpet-lif-en>`
+        **API Language** - :ref:`中文 <layer-dpet-proj-lif-cn>` |
+        :ref:`English <layer-dpet-proj-lif-en>`
 
         ----
 
-        .. _layer-dpet-lif-cn:
+        .. _layer-dpet-proj-lif-cn:
 
         * **中文**
 
@@ -364,7 +366,7 @@ class DPETLIF(_ProjectedLIF):
 
         ----
 
-        .. _layer-dpet-lif-en:
+        .. _layer-dpet-proj-lif-en:
 
         * **English**
 
@@ -426,9 +428,9 @@ class DPETLIF(_ProjectedLIF):
     def _check_surrogate(self):
         sg = self.surrogate_function
         if type(sg) is not surrogate.Sigmoid:
-            raise TypeError("DPETLIF requires a Sigmoid surrogate")
+            raise TypeError("DPETProjLIF requires a Sigmoid surrogate")
         if not sg.spiking:
-            raise ValueError("DPETLIF requires Sigmoid(spiking=True)")
+            raise ValueError("DPETProjLIF requires Sigmoid(spiking=True)")
         if not math.isfinite(sg.alpha) or sg.alpha <= 0:
             raise ValueError(
                 f"Sigmoid alpha must be finite and positive, got {sg.alpha}"
@@ -440,7 +442,7 @@ class DPETLIF(_ProjectedLIF):
         biased = "bias_trace" in self._memories
         if biased != (self.projection.bias is not None):
             raise ValueError(
-                "Rebuild DPETLIF after adding or removing a projection bias"
+                "Rebuild DPETProjLIF after adding or removing a projection bias"
             )
         bias_trace = states[3] if biased else None
         if trace is None:

@@ -18,7 +18,6 @@ from torchvision.datasets import CIFAR100
 from torchvision.transforms import v2
 
 from spikingjelly.activation_based import functional, layer, neuron
-from spikingjelly.activation_based.learning.online_learning import ottt_online_training
 
 _STEPS = 6
 
@@ -49,9 +48,9 @@ class _VGG11(nn.Module):
                         )
                     )
                 elif rule == "ottt":
-                    blocks.append(layer.OTTTLIF(conv, detach_reset=False))
+                    blocks.append(layer.OTTTProjLIF(conv, detach_reset=False))
                 else:
-                    blocks.append(layer.DPETLIF(conv))
+                    blocks.append(layer.DPETProjLIF(conv))
                 blocks.append(nn.BatchNorm2d(width))
                 inputs = width
             blocks.append(nn.AvgPool2d(pool))
@@ -156,7 +155,6 @@ def _main() -> None:
     net = _VGG11(args.rule, bf16).to(device)
     criterion = torch.autocast(device.type, torch.bfloat16, enabled=bf16)(_tet_loss)
     optimizer = torch.optim.SGD(net.parameters(), lr=0.1, momentum=0.9)
-    optimizer.register_step_pre_hook(lambda *_: _clip_gradients(net.features))
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs)
     train = _loader(args.data_dir, True)
     test = _loader(args.data_dir, False)
@@ -196,18 +194,19 @@ def _main() -> None:
                 images, labels = mix(images, labels)
                 x, y = images.to(device), labels.to(device)
                 functional.reset_net(net)
-                loss, _ = ottt_online_training(
-                    net,
-                    optimizer,
-                    x[:, None].expand(-1, _STEPS, -1, -1, -1),
-                    y[:, None].expand(-1, _STEPS, -1),
-                    criterion,
-                    online=False,
-                )
-                total += loss
+                optimizer.zero_grad()
+                batch_loss = 0.0
+                for _ in range(_STEPS):
+                    loss = criterion(net(x), y)
+                    loss.backward()
+                    functional.detach_net(net)
+                    batch_loss += loss.detach()
+                _clip_gradients(net.features)
+                optimizer.step()
+                total += batch_loss
                 if epoch == 1 and batch == 0:
                     print(
-                        f"first_batch_loss_per_step={loss.item() / _STEPS:.5f}",
+                        f"first_batch_loss_per_step={batch_loss.item() / _STEPS:.5f}",
                         flush=True,
                     )
             mean_loss = total.item() / (len(train) * _STEPS)

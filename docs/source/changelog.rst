@@ -39,8 +39,8 @@ spikingjelly.activation_based.layer
 - Recurrent containers reject mismatched feedback shapes from the first step. Use ``LinearRecurrentContainer`` for different input and output widths.
 - Recurrent containers and ``DropConnectLinear`` include child states in explicit calls and reject unsupported keyword arguments.
 - ``DropConnectLinear.reset()`` now clears only the masks. Use ``functional.reset_net(module)`` to reset the activation too.
-- **Breaking change** — Replace ``OTTTSequential``, ``OTTTLIFNode`` and spike/trace helpers with ``nn.Sequential`` and ``layer.OTTTLIF(projection)``. Each projection traces its own input, so BatchNorm and dropout run once per step.
-- Added ``layer.DPETLIF`` for soft-reset LIF projections with per-sample trace decay and a batch-shared bias trace.
+- **Breaking change** — Replace ``OTTTSequential``, ``OTTTLIFNode`` and spike/trace helpers with ``nn.Sequential`` and ``layer.OTTTProjLIF(projection)``. Each projection traces its own input, so BatchNorm and dropout run once per step.
+- Added ``layer.DPETProjLIF`` for soft-reset LIF projections with per-sample trace decay and a batch-shared bias trace.
 
 spikingjelly.activation_based.ann2snn
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -60,7 +60,7 @@ spikingjelly.activation_based.learning
 
 - Call ``functional_forward`` on STDP, MSTDP and MSTDPET learners to compute updates without clearing monitor records or writing weight gradients.
 - SLTT, OTTT and DPET support explicit state transitions inside recurrent containers. Pass the full subtree state from ``base.extract_memories``.
-- ``ottt_online_training`` requires matching batch and time dimensions, one model output tensor and a scalar loss per step. Select the training output explicitly for multi-output models.
+- **Breaking change** — Removed ``ottt_online_training``. Loop over time steps, call ``backward()`` and ``functional.detach_net(model)`` each step, and update weights per step or once per sequence.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

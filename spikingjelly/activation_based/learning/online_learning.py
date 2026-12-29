@@ -1,4 +1,4 @@
-from typing import Callable, Tuple
+from typing import Callable
 
 import torch
 import torch.nn as nn
@@ -12,7 +12,6 @@ from ..layer.dropout import DropConnectLinear, Dropout
 __all__ = [
     "fptt_online_training_init_w_ra",
     "fptt_online_training",
-    "ottt_online_training",
 ]
 
 
@@ -301,133 +300,3 @@ def fptt_online_training(
                 grad = parameter.grad.clone() if parameter.grad is not None else 0.0
                 previous_gradients[i] = grad
                 w_ra[i] = (w_ra[i] + parameter) / 2.0 - grad / (2.0 * alpha)
-
-
-def ottt_online_training(
-    model: nn.Module,
-    optimizer: torch.optim.Optimizer,
-    x_seq: torch.Tensor,
-    target_seq: torch.Tensor,
-    f_loss_t: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
-    online: bool,
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    r"""
-    **API Language** - :ref:`中文 <ottt_online_training-cn>` | :ref:`English <ottt_online_training-en>`
-
-    ----
-
-    .. _ottt_online_training-cn:
-
-    * **中文**
-
-    沿时间维逐步计算损失、反传并调用 ``detach_net`` 截断时间梯度。模型中的层决定
-    学习规则。每步更新或序列末更新都不会自动重置网络。独立序列间由调用方执行
-    ``reset_net``。异常会直接传出，已完成的更新不会回滚。
-
-    :param model: 单步网络，每步返回一个张量。多输出模型须显式选择训练输出。
-    :type model: torch.nn.Module
-    :param optimizer: 优化器，本函数在每次梯度累积开始前清除梯度。
-    :type optimizer: torch.optim.Optimizer
-    :param x_seq: 输入，形状 ``[B, T, ...]``，T 为正的时间步数。
-    :type x_seq: torch.Tensor
-    :param target_seq: 目标，前两维须与输入的批量和时间步数一致。
-    :type target_seq: torch.Tensor
-    :param f_loss_t: 以当前输出和目标为参数，返回标量损失。求时间平均时在此除以 T。
-    :type f_loss_t: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
-    :param online: True 表示每步更新参数，False 表示逐步累积梯度并在序列末更新一次。
-    :type online: bool
-    :return: 断图后的损失之和及按第 1 维堆叠的输出 ``[B, T, ...]``。
-    :rtype: tuple[torch.Tensor, torch.Tensor]
-    :raises ValueError: 批量或时间维缺失、不匹配、序列为空或损失不是标量。
-    :raises TypeError: 模型或损失函数未返回张量。
-
-    ----
-
-    .. _ottt_online_training-en:
-
-    * **English**
-
-    Compute the loss, backpropagate and call ``detach_net`` at each step to cut
-    temporal gradients. Layers in the model determine the learning rule. Neither
-    update schedule resets the network. Call ``reset_net`` between independent
-    sequences. Exceptions propagate without rolling back completed updates.
-
-    :param model: Single-step network returning one tensor per step. Select the
-        training output explicitly for a multi-output model.
-    :type model: torch.nn.Module
-    :param optimizer: Optimizer. Gradients are cleared before each accumulation.
-    :type optimizer: torch.optim.Optimizer
-    :param x_seq: Input of shape ``[B, T, ...]`` with T positive time steps.
-    :type x_seq: torch.Tensor
-    :param target_seq: Targets with the same batch and time dimensions as the input.
-    :type target_seq: torch.Tensor
-    :param f_loss_t: Return a scalar loss given the current output and target.
-        Divide by T here for a time average.
-    :type f_loss_t: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
-    :param online: True updates parameters at every step. False accumulates
-        gradients step by step and updates once at the end of the sequence.
-    :type online: bool
-    :return: Detached sum of losses and detached outputs stacked along dimension 1
-        with shape ``[B, T, ...]``.
-    :rtype: tuple[torch.Tensor, torch.Tensor]
-    :raises ValueError: Missing or mismatched batch or time dimensions, an empty
-        sequence or a non-scalar loss.
-    :raises TypeError: The model or loss function does not return a tensor.
-
-    ----
-
-    * **代码示例 | Example**
-
-    .. code-block:: python
-
-        import torch
-        from torch import nn
-        from spikingjelly.activation_based import functional, layer
-        from spikingjelly.activation_based.learning import online_learning
-
-        net = nn.Sequential(layer.OTTTLIF(nn.Linear(8, 4)), nn.Linear(4, 2))
-        optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
-        x = torch.rand(3, 4, 8)
-        target = torch.rand(3, 4, 2)
-        loss, outputs = online_learning.ottt_online_training(
-            net,
-            optimizer,
-            x,
-            target,
-            lambda y, t: nn.functional.mse_loss(y, t) / x.size(1),
-            online=False,
-        )
-        functional.reset_net(net)
-    """
-    if x_seq.ndim < 2 or x_seq.shape[:2] != target_seq.shape[:2] or x_seq.size(1) == 0:
-        raise ValueError(
-            "x_seq and target_seq must share [B, T, ...] dimensions with T > 0, "
-            f"got {tuple(x_seq.shape)} and {tuple(target_seq.shape)}"
-        )
-
-    batch_loss = 0.0
-    outputs = []
-    if not online:
-        optimizer.zero_grad()
-    for x, target in zip(x_seq.transpose(0, 1), target_seq.transpose(0, 1)):
-        if online:
-            optimizer.zero_grad()
-        y = model(x)
-        if not isinstance(y, torch.Tensor):
-            raise TypeError("model must return one tensor per step")
-        loss = f_loss_t(y, target.contiguous())
-        if not isinstance(loss, torch.Tensor):
-            raise TypeError("f_loss_t must return a tensor")
-        if loss.ndim != 0:
-            raise ValueError(f"f_loss_t must return a scalar, got {tuple(loss.shape)}")
-        loss.backward()
-        if online:
-            optimizer.step()
-        # Other stateful layers in a mixed network may still carry a graph.
-        detach_net(model)
-        batch_loss += loss.detach()
-        outputs.append(y.detach())
-
-    if not online:
-        optimizer.step()
-    return batch_loss, torch.stack(outputs, dim=1)

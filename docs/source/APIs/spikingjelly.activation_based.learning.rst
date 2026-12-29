@@ -5,10 +5,10 @@ Learning method organization / 学习方法组织
 --------------------------------------------------------------------------------
 
 Import STDP, MSTDP and MSTDPET learners from ``learning``. Tensor rules live in
-``functional.learning``, gradient-based training in ``learning.online_learning``.
+``functional.learning``, FPTT in ``learning.online_learning``.
 
 从 ``learning`` 导入 STDP、MSTDP 和 MSTDPET 学习器。
-纯张量规则见 ``functional.learning``，梯度训练流程见 ``learning.online_learning``。
+纯张量规则见 ``functional.learning``，FPTT 见 ``learning.online_learning``。
 
 **Explicit updates / 显式更新**
 
@@ -25,17 +25,13 @@ and pass through unchanged.
 
 **Migration / 迁移**
 
-Import ``online_learning`` with ``from spikingjelly.activation_based.learning import online_learning``.
-Call ``online_learning.ottt_online_training(...)`` and
-``online_learning.fptt_online_training(...)`` in place of the former ``functional`` calls.
-Move direct imports from ``functional.online_learning`` to
-``learning.online_learning``. The old module and functional exports are removed;
-there are no forwarding modules. ``fptt_online_training_init_w_ra`` moves likewise.
+Import ``fptt_online_training`` and ``fptt_online_training_init_w_ra`` from
+``spikingjelly.activation_based.learning.online_learning`` instead of ``functional``.
+Replace ``ottt_online_training`` with an :ref:`explicit loop <online-learning-loop>`.
 
-将原来的 ``functional.ottt_online_training(...)``、``functional.fptt_online_training(...)``
-改为 ``from spikingjelly.activation_based.learning import online_learning`` 后调用该模块；
-直接导入路径从 ``functional.online_learning`` 改为 ``learning.online_learning``。
-旧模块和 functional 导出已移除，不保留转发；``fptt_online_training_init_w_ra`` 同样迁移。
+从 ``spikingjelly.activation_based.learning.online_learning`` 导入原 ``functional`` 中的
+``fptt_online_training`` 和 ``fptt_online_training_init_w_ra``。
+用 :ref:`显式循环 <online-learning-loop>` 替换 ``ottt_online_training``。
 
 Removed layer-object helpers / 移除层对象 helper
 --------------------------------------------------------------------------------
@@ -223,14 +219,8 @@ and :doc:`../tutorials/cn/stdp`.
    :exclude-members: online_learning, plasticity
    :undoc-members:
 
-Online learning pipelines
+FPTT
 +++++++++++++++++++++++++++++++
-
-基于梯度的在线训练函数，执行前向、反传和优化器更新。
-
-----
-
-Gradient-based online training functions that run forward, backward and optimizer updates.
 
 .. list-table::
 
@@ -238,8 +228,6 @@ Gradient-based online training functions that run forward, backward and optimize
      - Initialize weight for FPTT.
    * - :func:`fptt_online_training <spikingjelly.activation_based.learning.online_learning.fptt_online_training>`
      - Online training with FPTT.
-   * - :func:`ottt_online_training <spikingjelly.activation_based.learning.online_learning.ottt_online_training>`
-     - Stepwise backpropagation with SLTT, OTTT or DPET.
 
 .. toctree::
    :hidden:

@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..layer.online_learning import DPETLIF, OTTTLIF
+from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..neuron.base_node import BaseNode
 from .base import ModuleCounter, is_binary_tensor
 
@@ -195,7 +195,7 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
         # Training pairs bypass the projection's module hook.
         if (
             module.training
-            and isinstance(module, (OTTTLIF, DPETLIF))
+            and isinstance(module, (OTTTProjLIF, DPETProjLIF))
             and not isinstance(module.projection, tuple(self.ignore_modules))
         ):
             self._count_synaptic(module.projection, inputs, kwargs, output)

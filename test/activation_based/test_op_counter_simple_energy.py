@@ -264,7 +264,7 @@ def test_simple_energy_profiler_rejects_rebinding_while_active(model):
         profiler.bind_model(nn.Linear(4, 3))
 
 
-@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+@pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
 @pytest.mark.parametrize("training", [True, False])
 def test_online_pair_counts_projection_reads_once(pair, training):
     model = pair(nn.Linear(2, 3)).train(training)

@@ -87,8 +87,8 @@ def test_neuron_state_counter_lif_projection_tracks_potential_access():
 
 def test_online_pairs_count_initial_voltage_in_each_layer():
     net = nn.Sequential(
-        layer.OTTTLIF(nn.Linear(4, 3)),
-        layer.DPETLIF(nn.Linear(3, 2)),
+        layer.OTTTProjLIF(nn.Linear(4, 3)),
+        layer.DPETProjLIF(nn.Linear(3, 2)),
     )
     net[0].register_memory("aux", torch.tensor(0.0))
     counter = op_counter.NeuronStateCounter()

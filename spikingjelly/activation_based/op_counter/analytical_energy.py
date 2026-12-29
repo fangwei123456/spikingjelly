@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 
 from ..layer.dropout import Dropout, Dropout2d
-from ..layer.online_learning import DPETLIF, OTTTLIF
+from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..layer.stateless_wrapper import Flatten
 from ..neuron.base_node import BaseNode
 from ..neuron.integrate_and_fire import IFNode
@@ -52,7 +52,7 @@ _SUPPORTED_LEMAIRE_MEMORY_MODULES = (
     nn.Conv2d,
     nn.Conv3d,
 )
-_LEMAIRE_LIF_NEURONS = (LIFNode, OTTTLIF, DPETLIF)
+_LEMAIRE_LIF_NEURONS = (LIFNode, OTTTProjLIF, DPETProjLIF)
 _SUPPORTED_LEMAIRE_NEURONS = (IFNode, *_LEMAIRE_LIF_NEURONS)
 # Leaves without arithmetic: they add no Lemaire energy and need no warning.
 # Exact types only, so a user subclass that adds arithmetic still fails validation.
@@ -567,7 +567,7 @@ class _LemaireCounter(ModuleCounter):
                 module_type in _EVAL_IDENTITY_LEMAIRE_MODULES and not module.training
             ):
                 continue
-            if isinstance(module, (OTTTLIF, DPETLIF)) and module.training:
+            if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
                 self._warn_or_raise_unsupported(
                     module,
                     f"Lemaire requires {module_type.__name__} in eval mode. "

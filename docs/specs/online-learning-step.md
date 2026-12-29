@@ -15,7 +15,7 @@ references: [neuron, memopt, op-counter]
 
 ## 入口与支持范围
 
-`layer.OTTTLIF` 和 `layer.DPETLIF` 都接受一个现有投影 `projection`，
+`layer.OTTTProjLIF` 和 `layer.DPETProjLIF` 都接受一个现有投影 `projection`，
 其他参数为关键字参数。`forward(x)` 在训练和评估时都只返回一个脉冲张量。
 
 | 参数 | OTTT | DPET |

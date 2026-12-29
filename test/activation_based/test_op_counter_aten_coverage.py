@@ -241,7 +241,7 @@ def _bytes(*tensors):
 
 
 def test_dpet_training_counts_trace_updates_in_strict_mode():
-    pair = layer.DPETLIF(nn.Conv2d(2, 4, 3))
+    pair = layer.DPETProjLIF(nn.Conv2d(2, 4, 3))
     x = torch.randn(3, 2, 6, 6)
     flops = op_counter.FlopCounter()
     memory = op_counter.MemoryAccessCounter()

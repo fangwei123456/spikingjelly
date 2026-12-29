@@ -69,7 +69,7 @@ uv run --no-sync pytest -q \
 | 旧入口或用法 | 迁移方式 |
 | --- | --- |
 | `layer.OTTTSequential` | `nn.Sequential` 或原生 `nn.Module.forward`。删除沿途的列表判断和 `[0]` 解包 |
-| `projection → neuron.OTTTLIFNode` | 合为 `layer.OTTTLIF(projection, ...)`，传入该目标神经元的参数 |
+| `projection → neuron.OTTTLIFNode` | 合为 `layer.OTTTProjLIF(projection, ...)`，传入该目标神经元的参数 |
 | 独立的 `OTTTLIFNode` | 改用 `SLTTLIFNode`，显式传入旧默认值 `decay_input=False, v_reset=None` |
 | `GradwithTrace`、`ReplaceforGrad`、`SpikeTraceOp` | 移除。选中的权重层在本地处理反向，池化、归一化和随机层只调用一次 |
 | `node.trace`、手工传入的可求导迹 | 新 `trace` 对应权重层输入，含义与形状都可能改变。不再提供外部迹输入及其梯度 |
@@ -83,27 +83,24 @@ uv run --no-sync pytest -q \
 需要记录电压时，在配对层前向结束后读取 `v.detach().clone()`。监视器由调用方
 关闭和清空，`reset_net` 不清它的记录。重计算时按逻辑步记录，避免重复采样。
 
-## 训练函数
+## 训练循环
 
-保留 [`learning.online_learning.ottt_online_training`][training] 的调用参数。
-它只负责时间循环和更新时机。学习规则由模型构造决定，可混用 SLTT、OTTT 和 DPET。
+删除 `ottt_online_training`。SLTT、OTTT 和 DPET 由各层实现，可在同一网络混用。
+调用方直接控制损失、时间权重和更新时机。固定图像无需扩展成时间序列，
+不使用逐步输出时也无需堆叠它们。FPTT 需要更新参数后重放当前步，保留[专用入口][training]。
 
-- 输入和目标为 `[B, T, ...]`，批量和时间长度相同且 `T > 0`。每步调用一次模型，
-  将一个输出张量和对应目标交给 `f_loss_t`，得到标量损失。移除自动选取列表或元组
-  首项的行为。模型返回非张量时在计算损失前报 `TypeError`，多输出模型应显式选择训练输出。
-- `online=True` 每步清梯度、前向、反向、更新，再对整网执行 `detach_net`。
-  `online=False` 在序列开始清一次梯度，每步前向、反向、断图，序列末尾更新一次。
-  [#593 的修复][detach]对两种模式都要保留，包括混用普通 LIF 的网络。
-- 返回 `(batch_loss, y_all)`，两者均断图。损失为各步之和，输出沿第 1 维堆叠。
-  时间权重由损失函数指定。求时间平均时将每步损失除以 `T`，CIFAR-100 VGG11
-  的每步权重为 1。跨独立序列由调用方执行 `reset_net`。
-- 若某步失败，异常原样传播。已经提交的参数更新和其他层状态不会自动回滚。
-  需要重试时恢复已保存的训练状态并从序列边界开始。
+- 旧的 `online=False` 对应序列开始前调用 `optimizer.zero_grad()`，末尾调用一次
+  `optimizer.step()`。旧的 `online=True` 将这两个调用移入每一步。
+- 两种方式都应逐步反传，随后[对整网断图][detach]，尤其是混用普通 LIF 时。
+  独立序列间调用 `functional.reset_net(model)`。
+- 对原来的 `[B, T, ...]` 输入和目标，在第 1 维取步。需要旧返回值时，累加
+  `loss.detach()`，用 `torch.stack(outputs, dim=1)` 堆叠断图后的逐步输出。
+  旧函数按步求和，求时间平均时由调用方将每步损失除以 `T`。
 
 ## VGG 与检查点
 
 保留 [`OTTTSpikingVGG` 及九个工厂][vgg] 的名称。省略 `spiking_neuron` 时使用
-OTTT 配对，原来显式传 `neuron.OTTTLIFNode` 的调用改为省略。仅 `layer.OTTTLIF` 和 `layer.DPETLIF` 接收投影作为第一个参数。
+OTTT 配对，原来显式传 `neuron.OTTTLIFNode` 的调用改为省略。仅 `layer.OTTTProjLIF` 和 `layer.DPETProjLIF` 接收投影作为第一个参数。
 显式提供普通神经元工厂时，
 仍按原有顺序创建普通投影与该神经元。保留 WS、Scale、池化、Dropout 和两种分类头设置。
 
@@ -164,7 +161,7 @@ OTTT 配对，原来显式传 `neuron.OTTTLIFNode` 的调用改为省略。仅 `
 [训练示例](../../spikingjelly/activation_based/examples/online_learning.py) 对三种规则
 使用相同初始化、数据顺序和增强。VGG11 的八个卷积块均采用卷积、软重置 LIF、
 BN 的顺序，读出为普通线性层。每批 128 张图像，六步复用相同输入及 Dropout 掩码。
-各步反传 `0.95 CE + 0.05 MSE(logits, 1)`，用 `online=False` 在序列末更新。
+各步反传 `0.95 CE + 0.05 MSE(logits, 1)`，在序列末更新一次。
 特征层使用阈值 0.008 的自适应梯度裁剪，读出层不裁剪。SGD 动量 0.9，
 初始学习率 0.1，以余弦调度训练 300 轮。
 
@@ -190,7 +187,7 @@ BN 的顺序，读出为普通线性层。每批 128 张图像，六步复用相
    使用相同合成输入，预热 5 个序列后交替测量各 20 个序列。每个序列起点重置网络，
    GPU 在计时边界同步，每次测量前重置峰值统计。
    报告每步训练时间中位数与四分位距、每序列峰值分配字节及设备信息。
-4. 将逐步释放计算图的循环与返回完整 `y_all` 的训练函数分开测量。迹的存储与
+4. 分别测量直接丢弃逐步输出和堆叠全部输出的循环。迹的存储与
    `T` 无关。输出堆叠、监控历史及保留多个反向图都会随 `T` 增长。
    没有同条件实测前不承诺加速或显存降幅。
 

@@ -33,7 +33,7 @@ class Scale(nn.Module):
 
 def _projection_layers(projection, neuron, kwargs):
     kwargs = deepcopy(kwargs)
-    if neuron is layer.OTTTLIF or neuron is layer.DPETLIF:
+    if neuron is layer.OTTTProjLIF or neuron is layer.DPETProjLIF:
         return [neuron(projection, **kwargs)]
     return [projection, neuron(**kwargs)]
 
@@ -45,7 +45,7 @@ class OTTTSpikingVGG(nn.Module):
         weight_standardization: bool = True,
         num_classes: int = 1000,
         init_weights: bool = True,
-        spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF,
+        spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF,
         light_classifier: bool = True,
         drop_rate: float = 0.0,
         **kwargs: object,
@@ -70,7 +70,7 @@ class OTTTSpikingVGG(nn.Module):
         :type num_classes: int
         :param init_weights: 是否初始化权重
         :type init_weights: bool
-        :param spiking_neuron: ``layer.OTTTLIF`` （默认）和 ``layer.DPETLIF`` 接收投影。
+        :param spiking_neuron: ``layer.OTTTProjLIF`` （默认）和 ``layer.DPETProjLIF`` 接收投影。
             普通工厂只接收关键字参数。
         :type spiking_neuron: Callable[..., torch.nn.Module]
         :param light_classifier: 是否使用轻量分类器
@@ -100,8 +100,8 @@ class OTTTSpikingVGG(nn.Module):
         :type num_classes: int
         :param init_weights: Whether to initialize weights
         :type init_weights: bool
-        :param spiking_neuron: ``layer.OTTTLIF`` (default) and ``layer.DPETLIF`` receive
-            the projection. Plain factories receive keyword arguments only.
+        :param spiking_neuron: ``layer.OTTTProjLIF`` (default) and ``layer.DPETProjLIF``
+            receive the projection. Plain factories receive keyword arguments only.
         :type spiking_neuron: Callable[..., torch.nn.Module]
         :param light_classifier: Whether to use a lightweight classifier
         :type light_classifier: bool
@@ -201,7 +201,7 @@ class OTTTSpikingVGG(nn.Module):
     def make_layers(
         cfg: list[int | str],
         weight_standardization: bool = True,
-        neuron: Callable[..., nn.Module] = layer.OTTTLIF,
+        neuron: Callable[..., nn.Module] = layer.OTTTProjLIF,
         drop_rate: float = 0.0,
         **kwargs: object,
     ) -> nn.Sequential:
@@ -220,7 +220,7 @@ class OTTTSpikingVGG(nn.Module):
         :type cfg: list[int | str]
         :param weight_standardization: 默认启用权重标准化和脉冲缩放。
         :type weight_standardization: bool
-        :param neuron: 用 ``layer.OTTTLIF`` （默认）或 ``layer.DPETLIF`` 配对。
+        :param neuron: 用 ``layer.OTTTProjLIF`` （默认）或 ``layer.DPETProjLIF`` 配对。
             普通工厂单独创建神经元。
         :type neuron: Callable[..., torch.nn.Module]
         :param drop_rate: 每个卷积块后的丢弃概率，默认 0。
@@ -242,8 +242,8 @@ class OTTTSpikingVGG(nn.Module):
         :type cfg: list[int | str]
         :param weight_standardization: Standardize weights and scale spikes by default.
         :type weight_standardization: bool
-        :param neuron: Pair with ``layer.OTTTLIF`` (default) or ``layer.DPETLIF``.
-            Plain factories build a separate neuron after each convolution.
+        :param neuron: Use ``layer.OTTTProjLIF`` (default) or ``layer.DPETProjLIF`` to
+            pair each convolution. Plain factories build a separate neuron.
         :type neuron: Callable[..., torch.nn.Module]
         :param drop_rate: Dropout probability after each convolution block. Default 0.
         :type drop_rate: float
@@ -331,7 +331,7 @@ def _spiking_vgg(cfg, weight_standardization, spiking_neuron, **kwargs):
 
 
 def ottt_spiking_vggws(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vggws-cn>` | :ref:`English <ottt_spiking_vggws-en>`
@@ -344,7 +344,7 @@ def ottt_spiking_vggws(
 
     构造用于 OTTT 训练的带权重标准化 Spiking VGG。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数，包括轻量分类头的 ``fc_hw``。
     :type kwargs: dict
@@ -359,7 +359,7 @@ def ottt_spiking_vggws(
 
     Construct a weight-standardized Spiking VGG for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options, including ``fc_hw`` for the light head.
     :type kwargs: dict
@@ -371,7 +371,7 @@ def ottt_spiking_vggws(
 
 
 def ottt_spiking_vgg11(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg11-cn>` | :ref:`English <ottt_spiking_vgg11-en>`
@@ -384,7 +384,7 @@ def ottt_spiking_vgg11(
 
     构造用于 OTTT 训练的 Spiking VGG-11。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -399,7 +399,7 @@ def ottt_spiking_vgg11(
 
     Construct Spiking VGG-11 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict
@@ -411,7 +411,7 @@ def ottt_spiking_vgg11(
 
 
 def ottt_spiking_vgg11_ws(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg11_ws-cn>` | :ref:`English <ottt_spiking_vgg11_ws-en>`
@@ -424,7 +424,7 @@ def ottt_spiking_vgg11_ws(
 
     构造用于 OTTT 训练的带权重标准化 Spiking VGG-11。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -439,7 +439,7 @@ def ottt_spiking_vgg11_ws(
 
     Construct a weight-standardized Spiking VGG-11 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict
@@ -451,7 +451,7 @@ def ottt_spiking_vgg11_ws(
 
 
 def ottt_spiking_vgg13(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg13-cn>` | :ref:`English <ottt_spiking_vgg13-en>`
@@ -464,7 +464,7 @@ def ottt_spiking_vgg13(
 
     构造用于 OTTT 训练的 Spiking VGG-13。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -479,7 +479,7 @@ def ottt_spiking_vgg13(
 
     Construct Spiking VGG-13 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict
@@ -491,7 +491,7 @@ def ottt_spiking_vgg13(
 
 
 def ottt_spiking_vgg13_ws(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg13_ws-cn>` | :ref:`English <ottt_spiking_vgg13_ws-en>`
@@ -504,7 +504,7 @@ def ottt_spiking_vgg13_ws(
 
     构造用于 OTTT 训练的带权重标准化 Spiking VGG-13。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -519,7 +519,7 @@ def ottt_spiking_vgg13_ws(
 
     Construct a weight-standardized Spiking VGG-13 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict
@@ -531,7 +531,7 @@ def ottt_spiking_vgg13_ws(
 
 
 def ottt_spiking_vgg16(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg16-cn>` | :ref:`English <ottt_spiking_vgg16-en>`
@@ -544,7 +544,7 @@ def ottt_spiking_vgg16(
 
     构造用于 OTTT 训练的 Spiking VGG-16。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -559,7 +559,7 @@ def ottt_spiking_vgg16(
 
     Construct Spiking VGG-16 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict
@@ -571,7 +571,7 @@ def ottt_spiking_vgg16(
 
 
 def ottt_spiking_vgg16_ws(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg16_ws-cn>` | :ref:`English <ottt_spiking_vgg16_ws-en>`
@@ -584,7 +584,7 @@ def ottt_spiking_vgg16_ws(
 
     构造用于 OTTT 训练的带权重标准化 Spiking VGG-16。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -599,7 +599,7 @@ def ottt_spiking_vgg16_ws(
 
     Construct a weight-standardized Spiking VGG-16 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict
@@ -611,7 +611,7 @@ def ottt_spiking_vgg16_ws(
 
 
 def ottt_spiking_vgg19(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg19-cn>` | :ref:`English <ottt_spiking_vgg19-en>`
@@ -624,7 +624,7 @@ def ottt_spiking_vgg19(
 
     构造用于 OTTT 训练的 Spiking VGG-19。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -639,7 +639,7 @@ def ottt_spiking_vgg19(
 
     Construct Spiking VGG-19 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict
@@ -651,7 +651,7 @@ def ottt_spiking_vgg19(
 
 
 def ottt_spiking_vgg19_ws(
-    spiking_neuron: Callable[..., nn.Module] = layer.OTTTLIF, **kwargs: object
+    spiking_neuron: Callable[..., nn.Module] = layer.OTTTProjLIF, **kwargs: object
 ) -> OTTTSpikingVGG:
     r"""
     **API Language** - :ref:`中文 <ottt_spiking_vgg19_ws-cn>` | :ref:`English <ottt_spiking_vgg19_ws-en>`
@@ -664,7 +664,7 @@ def ottt_spiking_vgg19_ws(
 
     构造用于 OTTT 训练的带权重标准化 Spiking VGG-19。
 
-    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTLIF``。
+    :param spiking_neuron: 同 :class:`OTTTSpikingVGG`，默认使用 ``layer.OTTTProjLIF``。
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: 模型和神经元参数。完整分类头不接受非空 ``fc_hw``。
     :type kwargs: dict
@@ -679,7 +679,7 @@ def ottt_spiking_vgg19_ws(
 
     Construct a weight-standardized Spiking VGG-19 for OTTT training.
 
-    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTLIF``.
+    :param spiking_neuron: As in :class:`OTTTSpikingVGG`. Default ``layer.OTTTProjLIF``.
     :type spiking_neuron: Callable[..., torch.nn.Module]
     :param kwargs: Model and neuron options. The full head requires ``fc_hw=None``.
     :type kwargs: dict

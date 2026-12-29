@@ -41,8 +41,8 @@ from torch import nn
 from spikingjelly.activation_based import layer, neuron
 
 net = nn.Sequential(
-    layer.OTTTLIF(nn.Linear(8, 4), tau=2.0),
-    layer.DPETLIF(nn.Linear(4, 4), tau=4.0),
+    layer.OTTTProjLIF(nn.Linear(8, 4), tau=2.0),
+    layer.DPETProjLIF(nn.Linear(4, 4), tau=4.0),
     nn.Linear(4, 2),
     neuron.SLTTLIFNode(decay_input=False, v_reset=None),
     nn.Linear(2, 1),
@@ -52,8 +52,8 @@ net = nn.Sequential(
 | 选择 | 单步计算 | 适用位置 |
 | --- | --- | --- |
 | SLTT | 普通投影、`neuron.SLTTLIFNode`，不分配迹 | 任意可做空间反传的组合，包括 Conv → BN → LIF |
-| OTTT | `layer.OTTTLIF(projection, ...)`，固定衰减 | 直接驱动 LIF 的 Linear 和卷积 |
-| DPET | `layer.DPETLIF(projection, ...)`，每样本、每层一个动态衰减 | 直接驱动软重置 LIF 的 Linear 和卷积 |
+| OTTT | `layer.OTTTProjLIF(projection, ...)`，固定衰减 | 直接驱动 LIF 的 Linear 和卷积 |
+| DPET | `layer.DPETProjLIF(projection, ...)`，每样本、每层一个动态衰减 | 直接驱动软重置 LIF 的 Linear 和卷积 |
 
 训练态 BN 的雅可比依赖当前批次的卷积输出，破坏了权重雅可比对输入的线性。
 保留 Conv → BN → LIF 时可在该处用 SLTT。若模型本身允许，可显式选用
@@ -96,7 +96,8 @@ FPTT 辅助计算需要上一时刻的状态和主前向刚采样的序列掩码
 | [layer.online_learning](../../spikingjelly/activation_based/layer/online_learning.py) | 持有投影、输入迹、LIF 电压及衰减状态，执行投影反向 |
 | [neuron.online_learning](../../spikingjelly/activation_based/neuron/online_learning.py) | 独立的单步 SLTT 神经元，无权重迹 |
 | [functional.neuron](../../spikingjelly/activation_based/functional/neuron.py)、[surrogate](../../spikingjelly/activation_based/surrogate.py) | 无状态的充电、放电、重置和替代梯度 |
-| [learning.online_learning](../../spikingjelly/activation_based/learning/online_learning.py) | 时间循环、损失、反传、断图和优化器调度 |
+| [learning.online_learning](../../spikingjelly/activation_based/learning/online_learning.py) | FPTT 的动态正则、参数更新和辅助重放 |
+| [examples.online_learning](../../spikingjelly/activation_based/examples/online_learning.py) | CIFAR-100 上三种规则的逐步反传、断图和序列末更新 |
 | [model.spiking_vggws_ottt](../../spikingjelly/activation_based/model/spiking_vggws_ottt.py) | 配对位置、池化、缩放、Dropout 和读出 |
 
 采用 *Dynamics-Projected Eligibility Traces for Online Training of Spiking Neural

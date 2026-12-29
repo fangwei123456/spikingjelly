@@ -7,7 +7,7 @@ import torch.nn as nn
 from spikingjelly.activation_based import functional, layer, neuron, op_counter
 
 
-@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+@pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
 def test_online_pair_has_the_inference_cost_of_its_projection_and_lif(pair):
     conv = nn.Conv2d(2, 4, 3, padding=1)
     paired = pair(conv).eval()
@@ -28,7 +28,7 @@ def test_online_pair_has_the_inference_cost_of_its_projection_and_lif(pair):
     )
 
 
-@pytest.mark.parametrize("pair", [layer.OTTTLIF, layer.DPETLIF])
+@pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
 def test_lemaire_reports_omitted_training_projection(pair):
     model = nn.Sequential(pair(nn.Linear(3, 2))).eval()
     model[0].train()
