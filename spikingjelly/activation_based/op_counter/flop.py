@@ -274,6 +274,10 @@ def _flop_add(args, kwargs, out):
         return nb + out.numel()
 
 
+def _flop_addcmul(args, kwargs, out):
+    return out.numel() * (2 if kwargs.get("value", 1) == 1 else 3)
+
+
 def _flop_element_wise(args, kwargs, out):
     return out.numel()
 
@@ -404,7 +408,7 @@ class FlopCounter(BaseCounter):
         self,
         extra_rules: dict[Any, Callable] | None = None,
         extra_ignore_modules: list[type[nn.Module]] | None = None,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <FlopCounter.__init__-cn>` | :ref:`English <FlopCounter.__init__-en>`
 
@@ -535,6 +539,7 @@ class FlopCounter(BaseCounter):
             aten.var.correction: _flop_var,
             aten.max.dim: _flop_max_dim,
             aten.add.Tensor: _flop_add,
+            aten.addcmul.default: _flop_addcmul,
             aten.add_.Tensor: _flop_add,
             aten.add.Scalar: _flop_add,
             aten.add_.Scalar: _flop_add,
@@ -574,6 +579,7 @@ class FlopCounter(BaseCounter):
             aten.sigmoid_.default: _flop_sigmoid,
             aten.sigmoid_backward.default: _flop_sigmoid_backward,
             aten.abs.default: _flop_element_wise,
+            aten.abs_.default: _flop_element_wise,
             aten.relu.default: _flop_element_wise,
             aten.threshold_backward.default: _flop_element_wise,
             aten.pow.Tensor_Scalar: _flop_element_wise,
@@ -597,6 +603,7 @@ class FlopCounter(BaseCounter):
             aten.empty_like.default: _flop_null,
             aten.zeros.default: _flop_null,
             aten.new_zeros.default: _flop_null,
+            aten.new_ones.default: _flop_null,
             aten.new_empty_strided.default: _flop_null,
             aten.bernoulli_.float: _flop_null,
             aten.view.default: _flop_null,

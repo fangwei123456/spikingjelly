@@ -7,6 +7,43 @@ import torch.nn as nn
 from spikingjelly.activation_based import functional, layer, neuron, op_counter
 
 
+@pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
+def test_online_pair_has_the_inference_cost_of_its_projection_and_lif(pair):
+    conv = nn.Conv2d(2, 4, 3, padding=1)
+    paired = pair(conv).eval()
+    plain = nn.Sequential(
+        conv, neuron.SLTTLIFNode(decay_input=False, v_reset=None)
+    ).eval()
+    x = torch.randint(2, (2, 2, 6, 6)).float()
+    assert (
+        op_counter.estimate_lemaire_energy(paired, x).counts
+        == op_counter.estimate_lemaire_energy(plain, x).counts
+    )
+    functional.reset_net(paired)
+    functional.reset_net(plain)
+    assert op_counter.estimate_spikesim_energy(
+        paired, x
+    ).energy_total_pj == pytest.approx(
+        op_counter.estimate_spikesim_energy(plain, x).energy_total_pj
+    )
+
+
+@pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
+def test_lemaire_reports_omitted_training_projection(pair):
+    model = nn.Sequential(pair(nn.Linear(3, 2))).eval()
+    model[0].train()
+    x = torch.ones(2, 3)
+    with pytest.raises(ValueError, match=rf"{pair.__name__}.*eval"):
+        op_counter.estimate_lemaire_energy(model, x)
+    assert model[0].trace is None
+
+    with pytest.warns(RuntimeWarning, match="projection") as caught:
+        report = op_counter.estimate_lemaire_energy(
+            model, x, config=op_counter.LemaireEnergyConfig(strict=False)
+        )
+    assert report.warnings == [str(caught[0].message)]
+
+
 def test_lemaire_energy_report_uses_single_authoritative_total():
     model = nn.Sequential(nn.Linear(8, 8, bias=False), neuron.IFNode())
     x = torch.rand(4, 8)

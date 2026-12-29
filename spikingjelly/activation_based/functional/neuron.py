@@ -2484,15 +2484,20 @@ def lif_multi_step(
         )
         return _normalize_multi_step_output(spikes, voltage, store_v_seq)
 
-    from ..._ops.lif import _forward, _selection
-
-    if spec is None or not _supports_kernel_inputs(x_seq, v, _selection):
+    result = _lif_kernel_forward(
+        x_seq,
+        v,
+        tau,
+        decay_input,
+        v_threshold,
+        v_reset,
+        detach_reset,
+        spec,
+        store_v_seq,
+    )
+    if result is None:
         from ..._ops.lif.reference import multi_step
-        from ..._ops.selection import _require_automatic_torch
 
-        _require_automatic_torch(
-            _selection, x_seq.device, "Torch reference implementation required"
-        )
         if surrogate_function is None:
             from ..surrogate import Sigmoid
 
@@ -2510,8 +2515,25 @@ def lif_multi_step(
             store_v_seq,
         )
 
+    spikes, voltage, _ = result
+    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
+
+
+def _lif_kernel_forward(
+    x_seq, v, tau, decay_input, v_threshold, v_reset, detach_reset, spec, store_v_seq
+):
+    from ..._ops.lif import _forward, _selection
+
+    if spec is None or not _supports_kernel_inputs(x_seq, v, _selection):
+        from ..._ops.selection import _require_automatic_torch
+
+        _require_automatic_torch(
+            _selection, x_seq.device, "Torch reference implementation required"
+        )
+        return None
+
     surrogate_id, alpha = spec
-    spikes, voltage, _ = _forward(
+    return _forward(
         x_seq,
         v.float(),
         tau,
@@ -2523,7 +2545,28 @@ def lif_multi_step(
         store_v_seq,
         surrogate_id,
     )
-    return _normalize_multi_step_output(spikes, voltage.to(v.dtype), store_v_seq)
+
+
+def _lif_step_with_charge(x, v, tau, v_threshold, surrogate_function):
+    # DPET needs the voltage that was compared to the threshold, before rounding.
+    result = _lif_kernel_forward(
+        x.unsqueeze(0),
+        v,
+        tau,
+        decay_input=False,
+        v_threshold=v_threshold,
+        v_reset=None,
+        detach_reset=False,
+        spec=_surrogate_spec(surrogate_function),
+        store_v_seq=False,
+    )
+    if result is None:
+        from ..._ops.lif.reference import step
+
+        return step(x, v, tau, False, v_threshold, None, surrogate_function, False)
+
+    spikes, voltage, charged = result
+    return spikes[0], voltage.to(v.dtype), charged[0]
 
 
 def if_multi_step(

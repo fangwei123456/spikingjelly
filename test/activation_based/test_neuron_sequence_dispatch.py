@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from spikingjelly.activation_based import base, neuron
+from spikingjelly.activation_based import base, layer, neuron
 from spikingjelly.activation_based.model.spike_dhs import save_v_LIFNode
 
 
@@ -117,11 +117,14 @@ def test_sequence_dynamics_are_independent_of_single_step(
             torch.testing.assert_close(gradients, expected_grads)
 
 
-@pytest.mark.parametrize("node_type", [neuron.SLTTLIFNode, neuron.OTTTLIFNode])
+@pytest.mark.parametrize(
+    "node_type", [neuron.SLTTLIFNode, layer.OTTTProjLIF, layer.DPETProjLIF]
+)
 def test_online_lif_rejects_sequence_entry_points(node_type):
+    args = () if node_type is neuron.SLTTLIFNode else (torch.nn.Linear(1, 1),)
     with pytest.raises(ValueError):
-        node_type(step_mode="m")
-    node = node_type()
+        node_type(*args, step_mode="m")
+    node = node_type(*args)
     with pytest.raises(ValueError):
         node.step_mode = "m"
     x = torch.ones(2, 1)

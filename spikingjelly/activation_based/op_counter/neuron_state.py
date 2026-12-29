@@ -104,11 +104,6 @@ _STATE_COPY_OPS = {
     aten._to_copy.default,
 }
 
-_STATE_MATERIALIZATION_OPS = {
-    aten.full_like.default,
-    aten.zeros_like.default,
-}
-
 _REGISTERED_NEURON_STATES = {
     "sj_if": (1,),
     "sj_lif": (1,),
@@ -170,6 +165,9 @@ class NeuronStateCounter(BaseCounter):
 
         神经元内部状态计数器，用于统计 ``BaseNode`` 及其子类在运行时的状态读写和原语操作。
 
+        初始标量电压通过 ``full_like`` 分配推断。自定义前向中的同类临时分配可能被误计为
+        状态，必要时可用 ``extra_state_rules`` 覆盖该类神经元的统计。
+
         该计数器会输出两类结果：
 
         - ``metric_records``：细粒度状态统计，如 ``state_reads``、``state_writes``、
@@ -198,6 +196,10 @@ class NeuronStateCounter(BaseCounter):
 
         Counter for tracking runtime state reads/writes and primitive operations
         inside ``BaseNode`` and its subclasses.
+
+        Initial scalar voltages are inferred from ``full_like`` allocations.
+        Similar scratch allocations in custom forwards can be counted as state.
+        Use ``extra_state_rules`` to override counts for those neuron types.
 
         It exposes two result families:
 
@@ -393,7 +395,11 @@ class NeuronStateCounter(BaseCounter):
         self._functional_state_refs = live_refs
         state_tensor_keys.update(_storage_key(tensor) for tensor in live_states)
 
-        if not state_tensor_keys and func in _STATE_MATERIALIZATION_OPS:
+        # BaseNode initializes scalar voltages with full_like.
+        if func is aten.full_like.default and (
+            not state_tensor_keys
+            or any(isinstance(m._memories.get("v"), float) for m in active_base_nodes)
+        ):
             materialized_state = _collect_tensors(out)[0]
             self._functional_state_refs.append(weakref.ref(materialized_state))
             state_tensor_keys.add(_storage_key(materialized_state))
@@ -494,7 +500,13 @@ class NeuronStateCounter(BaseCounter):
         }
 
         writes_state = False
-        if func in _ADD_OPS:
+        if func is aten.addcmul.default:
+            metrics["state_adds"] += out_numel
+            metrics["state_muls"] += out_numel * (
+                1 if kwargs.get("value", 1) == 1 else 2
+            )
+            writes_state = True
+        elif func in _ADD_OPS:
             metrics["state_adds"] += out_numel
             writes_state = True
         elif func in _MUL_OPS:

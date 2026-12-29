@@ -29,6 +29,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Recurrent containers reject mismatched feedback shapes from the first step. Use `LinearRecurrentContainer` for different input and output widths.
 - Recurrent containers and `DropConnectLinear` include child states in explicit calls and reject unsupported keyword arguments.
 - `DropConnectLinear.reset()` now clears only the masks. Use `functional.reset_net(module)` to reset the activation too.
+- **Breaking change** — Replace `OTTTSequential`, `OTTTLIFNode` and spike/trace helpers with `nn.Sequential` and `layer.OTTTProjLIF(projection)`. Each projection traces its own input, so BatchNorm and dropout run once per step.
+- Added `layer.DPETProjLIF` for soft-reset LIF projections with per-sample trace decay and a batch-shared bias trace.
 
 #### spikingjelly.activation_based.ann2snn
 
@@ -50,6 +52,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.learning
 
 - Call `functional_forward` on STDP, MSTDP and MSTDPET learners to compute updates without clearing monitor records or writing weight gradients.
+- SLTT, OTTT and DPET support explicit state transitions inside recurrent containers. Pass the full subtree state from `base.extract_memories`.
+- **Breaking change** — `learning.FPTTRegularizer` replaces `fptt_online_training_init_w_ra` and `fptt_online_training`. Run both backward passes in your training loop and checkpoint the regularizer with the optimizer.
+- **Breaking change** — Removed `ottt_online_training`. Loop over time steps, call `backward()` and `functional.detach_net(model)` each step, and update weights per step or once per sequence.
 
 #### spikingjelly.activation_based.neuron
 
@@ -66,6 +71,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.examples
 
+- The online learning example trains SLTT, OTTT, DPET and FPTT on CIFAR-100 with VGG11 and supports resuming from an epoch checkpoint.
 - The `rl` extra installs Gymnasium and the dependencies for CartPole, Atari, MuJoCo and Box2D examples. Use MuJoCo v5 environment IDs for SAN training and evaluation.
 - Reinforcement learning examples bootstrap from the final observation on timeouts and stop bootstrapping on termination.
 - The `speech` extra installs audio decoders for the Google Speech Commands example, which now computes its confusion matrix with NumPy.
@@ -85,6 +91,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - **Breaking change** — `Spikformer` now returns time-averaged logits shaped
   `[N, num_classes]` for images and sequences. Replace `model(x).mean(0)` with
   `model(x)` to preserve the batch dimension.
+- Default OTTT VGGs pair hidden projections with LIF neurons and use ordinary readout gradients. Convert legacy parameter keys before loading weights.
 
 #### spikingjelly.activation_based.nir_exchange
 
@@ -117,8 +124,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.learning
 
-- `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
-- `fptt_online_training` now sums squared differences across all parameter elements, removing the dependence of each element's regularization strength on tensor size. Retune `alpha` if you used the previous per-tensor mean.
+- FPTT replay starts from the step's incoming memories and restores registered state and voltage history even on failure.
+- FPTT clears stored auxiliary gradients for frozen parameters so they cannot affect updates after unfreezing.
+- FPTT copies auxiliary gradients before in-place clearing and sums the penalty across parameter elements. Retune `alpha` if you used the per-tensor mean.
 
 #### spikingjelly.activation_based.functional
 
@@ -157,6 +165,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 - NeuroMC counts module and functional convolutions and linear products once through ATen, including their gradients. Use ATen names and the effective batch size in reports.
 - NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
 - Lemaire energy estimation accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
+- Lemaire requires OTTT and DPET pairs in evaluation mode and warns about omitted projection energy when `strict=False` encounters a training pair.
+- Corrected first-step neuron state counts across layers and included training-mode OTTT and DPET projection reads in Simple Energy.
+- Ignoring an online projection now also excludes its training arithmetic, and neuron state counts exclude temporary zero tensors.
 
 #### spikingjelly.activation_based.neuron
 

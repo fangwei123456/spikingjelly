@@ -7,6 +7,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..neuron.base_node import BaseNode
 from .base import ModuleCounter, is_binary_tensor
 
@@ -99,7 +100,8 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
 
         神经形态推理逻辑访存计数器。它统计线性层和卷积层实际使用权重及
         bias 时产生的参数读取，以及 :class:`BaseNode` 注册的 tensor 状态在
-        每个时间步的一次读取和一次写回。
+        每个时间步的一次读取和一次写回。训练态 OTTT 和 DPET 的投影参数
+        由配对层计数，评估时由投影本身计数。
 
         二元输入按实际 spike-triggered fanout 统计权重读取；非二元输入按
         稠密运算统计。计数使用运行时 dtype 换算字节，不包含输入电流、输出
@@ -117,7 +119,8 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
         Logical memory-access counter for neuromorphic inference. It counts
         parameter reads when linear and convolutional layers use weights and
         biases, plus one read and one write per timestep for tensor states
-        registered by :class:`BaseNode`.
+        registered by :class:`BaseNode`. For OTTT and DPET, projection parameter
+        reads are counted on the pair during training and on the projection in eval.
 
         Binary inputs use the actual spike-triggered fanout, while non-binary
         inputs use dense operation counts. Runtime dtypes determine byte counts.
@@ -189,10 +192,15 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
             if torch.is_tensor(state)
         )
         state_bytes *= time_steps
-        self._pending_metrics = {
-            "neuron_state_read_bytes": state_bytes,
-            "neuron_state_write_bytes": state_bytes,
-        }
+        # Training pairs bypass the projection's module hook.
+        if (
+            module.training
+            and isinstance(module, (OTTTProjLIF, DPETProjLIF))
+            and not isinstance(module.projection, tuple(self.ignore_modules))
+        ):
+            self._count_synaptic(module.projection, inputs, kwargs, output)
+        self._pending_metrics["neuron_state_read_bytes"] = state_bytes
+        self._pending_metrics["neuron_state_write_bytes"] = state_bytes
         return sum(self._pending_metrics.values())
 
     def record(self, scope: str, func: Any, value: int) -> None:

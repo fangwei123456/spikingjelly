@@ -99,9 +99,7 @@ FAMILIES = {
     ),
     "spiking_vgg": (_spiking_vgg_bn, (T, 1, 3, 16, 16)),
     "spiking_vggws_ottt": (
-        lambda: OTTTSpikingVGG(
-            cfg=[8, "M", 512], num_classes=5, spiking_neuron=neuron.OTTTLIFNode
-        ),
+        lambda: OTTTSpikingVGG(cfg=[8, "M", 512], num_classes=5),
         (1, 3, 8, 8),
     ),
     "parametric_lif_net": (
@@ -240,6 +238,60 @@ def _count_flops_and_memory(fn, *args):
 
 def _bytes(*tensors):
     return sum(t.numel() * t.element_size() for t in tensors)
+
+
+def test_dpet_training_counts_trace_updates_in_strict_mode():
+    pair = layer.DPETProjLIF(nn.Conv2d(2, 4, 3))
+    x = torch.randn(3, 2, 6, 6)
+    flops = op_counter.FlopCounter()
+    memory = op_counter.MemoryAccessCounter()
+    with op_counter.DispatchCounterMode([flops, memory], strict=True):
+        pair(x)
+        pair(x).sum().backward()
+    decay = torch.randn(3, 1, 1, 1)
+    operations, accesses, _ = _count_flops_and_memory(torch.addcmul, x, x, decay)
+    assert operations == 2 * x.numel()
+    assert accesses == _bytes(x, x, decay, x)
+
+
+@pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
+@pytest.mark.parametrize(
+    "counter_type", [op_counter.FlopCounter, op_counter.MemoryAccessCounter]
+)
+@pytest.mark.parametrize("projection_kind", ["linear", "batched", "conv"])
+def test_online_projection_ignore_covers_forward_and_backward(
+    pair, counter_type, projection_kind, monkeypatch
+):
+    if projection_kind == "conv":
+        projection = nn.Conv2d(2, 3, 1)
+        x = torch.randn(2, 2, 3, 3)
+    else:
+        projection = nn.Linear(2, 3)
+        x = torch.randn(2, 2, 4).transpose(1, 2)
+        if projection_kind == "batched":
+            # Some Torch versions lower non-contiguous Linear inputs to bmm.
+            def batched_linear(x, weight, bias):
+                result = torch.bmm(x, weight.T.expand(x.size(0), -1, -1))
+                return result if bias is None else result + bias
+
+            monkeypatch.setattr(F, "linear", batched_linear)
+    model = pair(projection)
+    included = counter_type()
+    ignored = counter_type(extra_ignore_modules=[type(projection)])
+    with op_counter.DispatchCounterMode([included, ignored], strict=True):
+        model(x.requires_grad_()).sum().backward()
+    projection_ops = (
+        torch.ops.aten.mm.default,
+        torch.ops.aten.addmm.default,
+        torch.ops.aten.bmm.default,
+        torch.ops.aten.convolution.default,
+        torch.ops.aten.convolution_backward.default,
+    )
+    full = included.get_counts()["Global"]
+    reduced = ignored.get_counts()["Global"]
+    assert sum(full.get(op, 0) for op in projection_ops) > 0
+    assert sum(reduced.get(op, 0) for op in projection_ops) == 0
+    assert reduced[torch.ops.aten.ge.Scalar] == full[torch.ops.aten.ge.Scalar] > 0
 
 
 DEVICES = [

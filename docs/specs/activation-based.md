@@ -36,14 +36,14 @@ neurons, layers, and every capability built on them.
 | Module | Depends on |
 | --- | --- |
 | `neuron` | `base`, `functional`, `surrogate`, `ops` |
-| `layer` | `base`, `functional`, `neuron` |
+| `layer` | `base`, `functional`, `neuron`, `surrogate` |
 | `model` | `functional`, `layer`, `neuron`, `surrogate`, `memopt`; `distributed` is debt, see `architecture` |
 | `ann2snn` | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate` |
-| `learning` | `base`, `functional`, `monitor` |
+| `learning` | `base`, `functional`, `monitor`, `layer.dropout` |
 | `memopt` | `base` |
 | `precision` | `functional`, `layer`, `neuron`, `ops` |
 | `distributed` | `base`, `functional`, `neuron`, `surrogate`, `precision`, `_cuda_graph` |
-| `op_counter` | `neuron` |
+| `op_counter` | `neuron`, `layer` |
 | exchange modules | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate`, `ann2snn.modules` (NIR voltage scalers) |
 
 `memopt` and `precision` do not import `distributed`. `distributed` gets memory
@@ -172,13 +172,14 @@ optimization through model builders.
 
 ## Other modules
 
-- **`learning`** holds local plasticity learners and gradient-based online training
-  (FPTT, OTTT, SLTT). Plasticity transitions take activity, optional reward
+- **`learning`** holds local plasticity learners and the FPTT regularizer.
+  Callers schedule the parameter updates. Plasticity transitions take activity, optional reward
   and explicit traces. They preserve any synapse states following the local
   traces because the recorded activities already include the synapse output.
   The three learners share monitor setup, reset and cleanup. Only `step`
   consumes records and optionally subtracts the update from the weight
-  gradient. OTTT layers stay in `layer`.
+  gradient. [Online layers](online-learning.md) own voltage and eligibility
+  traces for one projection.
 - **`monitor`** records values through hooks, and `profiler` measures memory and CUDA
   time.
 - **`rnn`, `encoding`, `quantize`** hold spiking RNNs, input encoders and quantization

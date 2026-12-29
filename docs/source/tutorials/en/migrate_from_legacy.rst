@@ -8,6 +8,28 @@ Author: `fangwei123456 <https://github.com/fangwei123456>`_
 Check the section for your installed version before upgrading. Minor versions may
 require migration; pin ``spikingjelly>=2.0,<2.1`` to retain the 2.0 interfaces.
 
+Migrating 2.1.0 online learning models
+-------------------------------------------
+
+* Replace ``layer.OTTTSequential`` with ``nn.Sequential`` and combine
+  ``projection, neuron.OTTTLIFNode(...)`` into ``layer.OTTTProjLIF(projection, ...)``.
+  For a standalone neuron, use ``neuron.SLTTLIFNode(decay_input=False, v_reset=None)``
+  to retain the old default dynamics. Remove ``GradwithTrace``, ``ReplaceforGrad``,
+  ``SpikeTraceOp`` and list unpacking.
+* Each projection owns its input trace. The first layer can trace real inputs.
+  An ordinary readout no longer receives traces. BN and random layers run once per
+  step, so training results can change. Place training BN after a pair or use SLTT
+  where you need to retain Conv → BN → LIF.
+* Replace ``fptt_online_training_init_w_ra`` and ``fptt_online_training`` with
+  :ref:`FPTTRegularizer <fptt-loop>`. Run the main update and auxiliary replay
+  in your training loop.
+* Replace ``ottt_online_training`` with a :ref:`training loop <online-learning-loop>`.
+  Call ``backward()`` and ``functional.detach_net(model)`` each step. Update every step
+  for the former ``online=True`` or once per sequence for ``online=False``.
+  Reset the model between independent sequences.
+* Omit ``spiking_neuron=neuron.OTTTLIFNode`` for legacy OTTT VGGs. Access weights via
+  ``model.features[0].projection.weight``. See :ref:`online-learning-vgg-weights`.
+
 2.0.0 to 2.1.0: neuron interfaces
 -------------------------------------------
 
@@ -95,9 +117,8 @@ checkpoint keys against the linked APIs.
       - Delete them
     * - ``MSTDPLearner(..., batch_size=...)``
       - Delete ``batch_size``; call ``reset()`` before the batch size changes
-    * - FPTT/OTTT/SLTT imports and old STDP example paths
-      - ``spikingjelly.activation_based.learning.online_learning``
-        (``ottt_online_training`` also covers SLTT); examples live in
+    * - Old STDP example paths
+      - Use
         ``spikingjelly.activation_based.examples.plasticity.{stdp_trace,mstdp,mstdpet,stdp_mnist}``
     * - Tempotron ``T``/``ret_type``, dense-spike forward, ``mse_loss`` and the
         checkpoint key ``model.summation_layer.weight``

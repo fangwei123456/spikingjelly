@@ -585,8 +585,13 @@ def test_temporal_wrappers_reject_extra_arguments(mode):
 
 
 def test_recurrent_body_reports_multiple_outputs():
-    net = layer.ElementWiseRecurrentContainer(neuron.OTTTLIFNode(), torch.add)
-    with pytest.raises(ValueError, match="OTTTLIFNode.*one output"):
+    class TwoOutputs(base.MemoryModule):
+        def single_step_functional_forward(self, inputs, states):
+            (x,) = inputs
+            return (x, x), states
+
+    net = layer.ElementWiseRecurrentContainer(TwoOutputs(), torch.add)
+    with pytest.raises(ValueError, match="TwoOutputs.*one output"):
         net.functional_forward((torch.ones(1, 2),), tuple(base.extract_memories(net)))
 
 

@@ -62,8 +62,8 @@ Every explicit-state transition has the form
   from the Triton runtime's type table use Torch/HOP before any kernel is built.
 
 Sequence-native models retain their sequence semantics (for example, MaskedPSN
-does not advance its streaming queue in sequence mode). OTTT and SLTT support
-only single-step execution.
+does not advance its streaming queue in sequence mode). The standalone SLTT neuron and the
+[OTTT and DPET projection pairs](online-learning.md) support single steps only.
 
 In neuron `MemoryModule` classes, surrogate functions and the LIAF activation
 are tensor-only callbacks.

@@ -137,4 +137,4 @@ def test_ottt_vgg_family_factory_runs_forward_and_backward():
     output.sum().backward()
 
     assert output.shape == (1, 5)
-    assert model.features[0].weight.grad is not None
+    assert model.features[0].projection.weight.grad is not None

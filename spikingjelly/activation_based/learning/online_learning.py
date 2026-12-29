@@ -1,529 +1,298 @@
-import collections
-import copy
-from typing import Callable, Tuple
+import math
+from contextlib import AbstractContextManager, contextmanager
+from typing import Iterator, Optional
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from .. import base
-from ..functional.net_config import detach_net
+from ..layer.dropout import DropConnectLinear, Dropout
 
+__all__ = ["FPTTRegularizer"]
 
-__all__ = [
-    "fptt_online_training_init_w_ra",
-    "fptt_online_training",
-    "ottt_online_training",
-]
 
+class FPTTRegularizer:
+    def __init__(self, optimizer: torch.optim.Optimizer, alpha: float) -> None:
+        r"""
+        **API Language** - :ref:`中文 <fptt-reg-cn>` | :ref:`English <fptt-reg-en>`
 
-def fptt_online_training_init_w_ra(optimizer: torch.optim.Optimizer) -> list:
-    """
-    **API Language** - :ref:`中文 <fptt_online_training_init_w_ra-cn>` | :ref:`English <fptt_online_training_init_w_ra-en>`
+        ----
 
-    ----
+        .. _fptt-reg-cn:
 
-    .. _fptt_online_training_init_w_ra-cn:
+        * **中文**
 
-    * **中文**
+        管理前向时间传播（FPTT，Kag 与 Saligrama 算法 2）的动态正则项。
+        按优化器顺序复制参数初值作为运行平均值，初始辅助梯度为零。
+        调用方控制反传、优化器更新和模型状态重置。参见 :ref:`fptt-loop`。
 
-    初始化 :func:`fptt_online_training` 使用的 ``w_ra`` 列表。返回列表中的元素顺序与
-    ``optimizer.param_groups`` 中参数的遍历顺序一致，列表元素是各参数当前值的独立 detached snapshot。
+        :param optimizer: 主更新的优化器。构造前完成模型设备与类型转换，
+            此后保持参数对象和顺序不变。支持冻结参数。
+        :type optimizer: torch.optim.Optimizer
+        :param alpha: 有限正数，控制正则项强度和平均值更新。
+        :type alpha: float
+        :raises ValueError: 系数非正或非有限。
 
-    :param optimizer: 网络使用的优化器
-    :type optimizer: torch.optim.Optimizer
+        ----
 
-    :return: 与优化器参数顺序对齐的运行平均列表，列表元素为各参数当前值的独立 detached snapshot
-    :rtype: list[torch.Tensor]
+        .. _fptt-reg-en:
 
-    ----
+        * **English**
 
-    .. _fptt_online_training_init_w_ra-en:
+        Track the dynamic regularizer for Forward Propagation Through Time
+        (FPTT, Kag and Saligrama, Algorithm 2). The running averages start as
+        independent parameter copies in optimizer order. Auxiliary gradients
+        start at zero. The caller runs backward, steps the optimizer and resets
+        the model. See :ref:`fptt-loop`.
 
-    * **English**
-
-    Initialize the ``w_ra`` list used by :func:`fptt_online_training`. The
-    returned list follows the traversal order of parameters in
-    ``optimizer.param_groups`` and stores an independent detached snapshot of
-    each parameter's current value.
-
-    :param optimizer: the optimizer for the network
-    :type optimizer: torch.optim.Optimizer
-
-    :return: a list aligned with optimizer parameter order whose elements are
-        independent detached snapshots of the current parameter values
-    :rtype: list[torch.Tensor]
-    """
-    return [
-        w.detach().clone() for group in optimizer.param_groups for w in group["params"]
-    ]
-
-
-# Dropout and DropConnect masks sampled once for the whole sequence: the auxiliary forward
-# must reuse the main forward's mask instead of drawing a new subnetwork.
-_SEQUENCE_MASKS = ("mask", "weight_mask", "bias_mask")
-
-
-def _detached_copy(value):
-    """Deep copy of a memory value whose tensors are detached clones.
-
-    ``copy.deepcopy`` keeps every container type (dict subclasses, namedtuples, custom
-    objects) but refuses tensors that are still part of an autograd graph, so each tensor
-    reachable from ``value`` is entered in the memo as its detached clone first.
-    """
-    memo: dict = {}
-    seen: set = set()
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
-        if isinstance(item, torch.Tensor):
-            memo[id(item)] = item.detach().clone()
-            continue
-        if isinstance(item, type):
-            continue
-        if isinstance(item, dict):
-            stack.extend(item.values())
-        elif isinstance(item, (list, tuple, set, frozenset, collections.deque)):
-            stack.extend(item)
-        # Instance attributes, also of dict and list subclasses.
-        if hasattr(item, "__dict__"):
-            stack.extend(vars(item).values())
-        for klass in type(item).__mro__:
-            for slot in getattr(klass, "__slots__", ()):
-                if isinstance(slot, str) and hasattr(item, slot):
-                    stack.append(getattr(item, slot))
-    return copy.deepcopy(value, memo)
-
-
-def _replay_state(module: nn.Module, incoming: dict, after_main: dict) -> dict:
-    from ..layer.dropout import DropConnectLinear, Dropout
-
-    if not isinstance(module, (Dropout, DropConnectLinear)):
-        return incoming
-    state = dict(incoming)
-    for name in _SEQUENCE_MASKS:
-        if state.get(name) is None and after_main.get(name) is not None:
-            state[name] = after_main[name]
-    return state
-
-
-def fptt_online_training(
-    model: nn.Module,
-    optimizer: torch.optim.Optimizer,
-    x_seq: torch.Tensor,
-    target_seq: torch.Tensor,
-    f_loss_t: Callable,
-    alpha: float,
-    w_ra: list,
-) -> None:
-    r"""
-    **API Language** - :ref:`中文 <fptt_online_training-cn>` | :ref:`English <fptt_online_training-en>`
-
-    ----
-
-    .. _fptt_online_training-cn:
-
-    * **中文**
-
-    使用 FPTT 在线训练方法沿 ``x_seq.shape[0]`` 对应的时间维逐步训练网络。每个时间步都会执行一次
-    前向、损失计算、参数更新与 ``detach_net``，并对
-    :class:`spikingjelly.activation_based.base.MemoryModule` 的内部状态进行保存和恢复。
-
-    该函数要求 ``x_seq`` 与 ``target_seq`` 的时间维均位于第 0 维，且长度一致。
-    ``w_ra`` 应由 :func:`fptt_online_training_init_w_ra` 初始化，并与 ``optimizer``
-    当前参数顺序保持一致。优化器中冻结的参数保留其 ``w_ra`` 槽位，
-    不更新对应的运行平均值。
-
-    除最后一步外，每个时间步在主前向之后还会用该步开始时的入站状态重放一次辅助前向，
-    用于计算本步的 FPTT 梯度，并在重放结束后恢复主前向的出站状态。
-    状态快照中的张量是 detached 副本，因此仍挂在调用方计算图上的记忆不会使快照失败。
-
-    重放会复用主前向采样得到的序列掩码，该行为仅对
-    :class:`spikingjelly.activation_based.layer.Dropout` （含
-    :class:`spikingjelly.activation_based.layer.Dropout2d`）和 ``invariant=True`` 的
-    :class:`spikingjelly.activation_based.layer.DropConnectLinear` 生效；
-    普通 ``nn.Dropout`` 与 ``invariant=False`` 的 ``DropConnectLinear`` 在重放时仍重新采样。
-
-    辅助前向的梯度以副本保存，``optimizer.zero_grad(set_to_none=False)``
-    的就地清零不会改变后续更新。重放步未使用某个参数时，该参数的梯度按零处理；
-    重放输出不依赖任何参数时，重放损失没有计算图，此时跳过 ``backward``，
-    所有参数的梯度都按零处理。
-
-    :param model: 神经网络
-    :type model: nn.Module
-
-    :param optimizer: 网络使用的优化器
-    :type optimizer: torch.optim.Optimizer
-
-    :param x_seq: 输入序列
-    :type x_seq: torch.Tensor
-
-    :param target_seq: 目标序列
-    :type target_seq: torch.Tensor
-
-    :param f_loss_t: 单个时间步的损失函数，调用形式应为 ``f_loss_t(y_t, target_t) -> torch.Tensor``
-    :type f_loss_t: Callable
-
-    :param alpha: Kag 和 Saligrama 算法 2 中动态正则项的正系数。每步将
-        ``w - w_ra - g / (2 * alpha)`` 在所有参数元素上的平方和乘以
-        ``alpha / 2`` 后加入损失。 ``g`` 为上一步重放得到的梯度，每次调用的首步取零。
-        若曾按旧版的逐张量均值调节 ``alpha``，请重新调参。
-    :type alpha: float
-
-    :param w_ra: 由 :func:`fptt_online_training_init_w_ra` 初始化的运行平均列表，
-        其中每个元素与一个优化器参数对应。每次重放后更新可训练参数的对应项，
-        最后一个时间步不更新此列表。
-    :type w_ra: list[torch.Tensor]
-
-
-    :raises IndexError: 若 ``target_seq`` 短于 ``x_seq``，或 ``w_ra`` 短于优化器参数列表
-    :raises Exception: 任何模型前向、损失计算、反向传播或优化器更新异常都会原样向上传播
-
-    ----
-
-    .. _fptt_online_training-en:
-
-    * **English**
-
-    The FPTT online learning method proposed by `Training Recurrent Neural Networks via Forward Propagation Through Time <https://proceedings.mlr.press/v139/kag21a.html>`_ and used for SNN in `Accurate online training of dynamical spiking neural networks through Forward Propagation Through Time <https://arxiv.org/abs/2112.11231>`_ .
-    This function iterates over the time dimension ``x_seq.shape[0]`` and
-    performs forward, loss computation, parameter update, and ``detach_net`` at
-    every time step. It also stores and restores the internal states of
-    :class:`spikingjelly.activation_based.base.MemoryModule`.
-
-    The function expects both ``x_seq`` and ``target_seq`` to place the time
-    axis at dimension 0 and to share the same temporal length. ``w_ra`` should
-    be initialized by :func:`fptt_online_training_init_w_ra` and remain aligned
-    with the current parameter order of ``optimizer``. Frozen parameters retained
-    in the optimizer keep their slots and their running averages unchanged.
-
-    Except for the last step, each time step replays an auxiliary forward from
-    the step's incoming state after the main forward to compute that step's FPTT
-    gradient, and restores the main forward's outgoing state afterwards. Tensors
-    in a state snapshot are detached copies, so a memory still attached to a
-    caller's graph does not make the snapshot fail.
-
-    The replay reuses the sequence mask sampled by the main forward, which
-    applies only to :class:`spikingjelly.activation_based.layer.Dropout`
-    (including :class:`spikingjelly.activation_based.layer.Dropout2d`) and
-    :class:`spikingjelly.activation_based.layer.DropConnectLinear` with
-    ``invariant=True``; plain ``nn.Dropout`` and ``DropConnectLinear`` with
-    ``invariant=False`` still sample fresh masks during the replay.
-
-    The gradient of the auxiliary forward is stored as a copy, so clearing it in
-    place with ``optimizer.zero_grad(set_to_none=False)`` does not change later
-    updates. A parameter that the replayed step does not use contributes a zero
-    gradient; when the replayed output does not depend on any parameter, the
-    replayed loss has no graph, ``backward`` is skipped and every parameter
-    contributes a zero gradient.
-
-    :param model: the neural network
-    :type model: nn.Module
-
-    :param optimizer: the optimizer for the network
-    :type optimizer: torch.optim.Optimizer
-
-    :param x_seq: the input sequence
-    :type x_seq: torch.Tensor
-
-    :param target_seq: the target sequence
-    :type target_seq: torch.Tensor
-
-    :param f_loss_t: the loss function, which should have the formulation of
-        ``def f_loss_t(y_t, target_t) -> torch.Tensor``
-    :type f_loss_t: Callable
-
-    :param alpha: positive coefficient of the dynamic regularizer in Algorithm 2
-        of Kag and Saligrama. Each step adds ``alpha / 2`` times the sum of squares
-        of ``w - w_ra - g / (2 * alpha)`` over all parameter elements to the loss.
-        ``g`` is the previous step's replay gradient, initially zero on each call.
-        Retune ``alpha`` if you used the previous per-tensor mean.
-    :type alpha: float
-
-    :param w_ra: the running-average list initialized by
-        :func:`fptt_online_training_init_w_ra`, where each element corresponds
-        to one optimizer parameter. Each replay updates the entries for trainable
-        parameters. The last time step leaves the list unchanged.
-    :type w_ra: list[torch.Tensor]
-
-
-    :raises IndexError: Raised when ``target_seq`` is shorter than ``x_seq`` or
-        ``w_ra`` is shorter than the optimizer parameter list
-    :raises Exception: Any exception raised during model forward, loss computation, backward pass, or optimizer update is propagated unchanged
-
-    ----
-
-    * **代码示例 | Example**
-
-    .. code-block:: python
-
-        import torch
-        from torch import nn
-        from torch.nn import functional as F
-        from spikingjelly.activation_based import functional, neuron
-        from spikingjelly.activation_based.learning.online_learning import (
-            fptt_online_training,
-            fptt_online_training_init_w_ra,
+        :param optimizer: Optimizer for the main update. Move and cast the model
+            before construction. Keep parameter identities and order fixed.
+            Parameters can be frozen.
+        :type optimizer: torch.optim.Optimizer
+        :param alpha: Finite positive coefficient for the penalty and average update.
+        :type alpha: float
+        :raises ValueError: The coefficient is nonpositive or nonfinite.
+        """
+        if not math.isfinite(alpha) or alpha <= 0:
+            raise ValueError("alpha must be finite and positive")
+        self.alpha = alpha
+        self._params = tuple(
+            p for group in optimizer.param_groups for p in group["params"]
         )
+        self._averages = [p.detach().clone() for p in self._params]
+        self.start_sequence()
 
-        net = nn.Sequential(
-            nn.Linear(8, 4), neuron.IFNode(), nn.Linear(4, 2), neuron.IFNode()
-        )
+    def start_sequence(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <fptt-start-cn>` | :ref:`English <fptt-start-en>`
 
-        optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+        ----
 
-        T = 4
-        N = 2
-        w_ra = fptt_online_training_init_w_ra(optimizer)
-        for epoch in range(2):
-            x_seq = torch.rand([T, N, 8])
-            target_seq = torch.rand([T, N, 2])
+        .. _fptt-start-cn:
 
-            fptt_online_training(
-                model=net,
-                optimizer=optimizer,
-                x_seq=x_seq,
-                target_seq=target_seq,
-                f_loss_t=F.mse_loss,
-                alpha=0.1,
-                w_ra=w_ra,
-            )
-            functional.reset_net(net)
-    """
-    parameters = [
-        parameter for group in optimizer.param_groups for parameter in group["params"]
-    ]
-    previous_gradients = [0.0] * len(parameters)
-    memory_modules = tuple(
-        module for module in model.modules() if isinstance(module, base.MemoryModule)
-    )
+        * **中文**
 
-    for t, x_t in enumerate(x_seq):
-        target_t = target_seq[t]
-        optimizer.zero_grad()
+        独立序列开始时清除上一步的辅助梯度，保留运行平均值。
+        模型记忆和参数的 ``.grad`` 不变。
 
-        # Detached copies: the incoming state may still be part of a caller's graph.
-        incoming_states = [
-            _detached_copy(module._memories) for module in memory_modules
-        ]
-        y_t = model(x_t)
-        loss = f_loss_t(y_t, target_t)
-        loss += (alpha / 2.0) * sum(
+        ----
+
+        .. _fptt-start-en:
+
+        * **English**
+
+        Clear the previous auxiliary gradients for a new sequence. Keep the
+        running averages, model memories and parameter ``.grad`` fields intact.
+        """
+        self._gradients: list[Optional[torch.Tensor]] = [None] * len(self._params)
+
+    def penalty(self) -> torch.Tensor:
+        r"""
+        **API Language** - :ref:`中文 <fptt-loss-cn>` | :ref:`English <fptt-loss-en>`
+
+        ----
+
+        .. _fptt-loss-cn:
+
+        * **中文**
+
+        主更新前，按当前参数、运行平均和上一步辅助梯度计算动态正则项。
+        对全部参数元素求和。此调用不修改状态。
+
+        :return: 与逐步任务损失相加的标量，梯度只流向当前可训练参数。
+        :rtype: torch.Tensor
+
+        ----
+
+        .. _fptt-loss-en:
+
+        * **English**
+
+        Before the main update, sum the dynamic penalty over all parameter
+        elements using the running averages and previous auxiliary gradients.
+        This leaves state unchanged.
+
+        :return: Scalar to add to the step loss. Only current trainable
+            parameters receive gradients.
+        :rtype: torch.Tensor
+        """
+        return (self.alpha / 2) * sum(
             F.mse_loss(
-                parameter,
-                w_ra[i] + previous_gradients[i] / (2.0 * alpha),
-                reduction="sum",
+                p, avg if g is None else avg + g / (2 * self.alpha), reduction="sum"
             )
-            for i, parameter in enumerate(parameters)
-        )
-        loss.backward()
-
-        optimizer.step()
-        detach_net(model)
-
-        states = [_detached_copy(module._memories) for module in memory_modules]
-
-        optimizer.zero_grad()
-        if t < x_seq.shape[0] - 1:
-            for module, state, after_main in zip(
-                memory_modules, incoming_states, states
-            ):
-                module._memories = _replay_state(module, state, after_main)
-            y_t = model(x_t)
-            loss_t = f_loss_t(y_t, target_t)
-            # A replayed step whose output does not depend on the parameters has no graph:
-            # every parameter then gets the zero gradient below.
-            if loss_t.requires_grad:
-                loss_t.backward()
-            with torch.no_grad():
-                for i, parameter in enumerate(parameters):
-                    if not parameter.requires_grad:
-                        continue
-                    # A parameter the replayed step does not use has no gradient: it is zero.
-                    grad = (
-                        parameter.grad
-                        if parameter.grad is not None
-                        else torch.zeros_like(parameter)
-                    )
-                    previous_gradients[i] = grad.clone()
-                    w_ra[i] = (w_ra[i] + parameter) / 2.0 - grad / (2.0 * alpha)
-        optimizer.zero_grad()
-
-        for module, state in zip(memory_modules, states):
-            module._memories = state
-
-
-def ottt_online_training(
-    model: nn.Module,
-    optimizer: torch.optim.Optimizer,
-    x_seq: torch.Tensor,
-    target_seq: torch.Tensor,
-    f_loss_t: Callable,
-    online: bool,
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    """
-    **API Language** - :ref:`中文 <ottt_online_training-cn>` | :ref:`English <ottt_online_training-en>`
-
-    ----
-
-    .. _ottt_online_training-cn:
-
-    * **中文**
-
-    使用 OTTT 在线训练方法训练网络，也可用于文献中提到的 SLTT 训练。函数会先将
-    ``x_seq`` 和 ``target_seq`` 从 ``[B, T, ...]`` 转置为 ``[T, B, ...]``，然后沿时间维逐步执行
-    前向与反向传播。每个时间步在 ``backward`` 之后都会调用 ``detach_net``，将神经元状态从当
-    前计算图中分离，避免下一步再次 ``backward`` 时触发二次反传。若 ``online`` 为 ``True``，
-    则每个时间步都会执行一次参数更新；否则先累积整段序列的梯度，再在最后统一更新。
-
-    该函数要求 ``x_seq`` 与 ``target_seq`` 的前两维分别表示 batch 和 time，且
-    两者在这两维上的长度一致。
-
-    :param model: 神经网络
-    :type model: nn.Module
-
-    :param optimizer: 网络使用的优化器
-    :type optimizer: torch.optim.Optimizer
-
-    :param x_seq: 输入序列，形状为 ``[B, T, ...]``
-    :type x_seq: torch.Tensor
-
-    :param target_seq: 目标序列，形状为 ``[B, T, ...]``
-    :type target_seq: torch.Tensor
-
-    :param f_loss_t: 单个时间步的损失函数，调用形式应为 ``f_loss_t(y_t, target_t) -> torch.Tensor``
-    :type f_loss_t: Callable
-
-    :param online: 是否在每个时间步在线更新参数；若为 ``False``，则仅在整段序列结束后更新一次
-    :type online: bool
-
-    :return: ``(batch_loss, y_all)``，其中 ``batch_loss`` 是各时间步损失之和，
-        ``y_all`` 是形状为 ``[B, T, ...]`` 的按时间堆叠且已 detach 的输出
-    :rtype: tuple[torch.Tensor, torch.Tensor]
-
-    :raises IndexError: 若 ``target_seq`` 与 ``x_seq`` 在时间维长度不一致，则按时间步索引时会抛出异常
-    :raises Exception: 任何模型前向、损失计算、反向传播或优化器更新异常都会原样向上传播
-
-    ----
-
-    .. _ottt_online_training-en:
-
-    * **English**
-
-    The OTTT online training method is proposed by `Online Training Through Time for Spiking Neural Networks <https://openreview.net/forum?id=Siv3nHYHheI>`_.
-    This function can also be used for SLTT training method proposed by `Towards Memory- and Time-Efficient Backpropagation for Training Spiking Neural Networks <https://openaccess.thecvf.com/content/ICCV2023/html/Meng_Towards_Memory-_and_Time-Efficient_Backpropagation_for_Training_Spiking_Neural_Networks_ICCV_2023_paper.html>`_ .
-    It first transposes ``x_seq`` and ``target_seq`` from ``[B, T, ...]`` to
-    ``[T, B, ...]`` and then runs forward and backward passes step by step along
-    the time dimension. After each ``backward``, ``detach_net`` is called so that
-    neuron states are disconnected from the current graph; otherwise the next
-    time step raises ``RuntimeError`` for a second backward through the same
-    graph. If ``online`` is ``True``, the optimizer updates
-    parameters at every time step; otherwise, gradients are accumulated through
-    the whole sequence and applied once at the end.
-
-    The function expects ``x_seq`` and ``target_seq`` to use batch and time as
-    the first two dimensions and to share the same sizes on those dimensions.
-
-    :param model: the neural network
-    :type model: nn.Module
-
-    :param optimizer: the optimizer for the network
-    :type optimizer: torch.optim.Optimizer
-
-    :param x_seq: the input sequence with ``shape=[B, T, ...]``
-    :type x_seq: torch.Tensor
-
-    :param target_seq: the target sequence with ``shape=[B, T, ...]``
-    :type target_seq: torch.Tensor
-
-    :param f_loss_t: the loss function, which should have the formulation of
-        ``def f_loss_t(y_t, target_t) -> torch.Tensor``
-    :type f_loss_t: Callable
-
-    :param online: whether to update parameters online at each time step or to
-        accumulate gradients through time steps
-    :type online: bool
-
-    :return: ``(batch_loss, y_all)``, where ``batch_loss`` is the sum of per-step
-        losses and ``y_all`` is the detached stacked output with
-        ``shape=[B, T, ...]``
-    :rtype: tuple[torch.Tensor, torch.Tensor]
-
-    :raises IndexError: Raised when ``target_seq`` and ``x_seq`` do not match on the time dimension
-    :raises Exception: Any exception raised during model forward, loss computation, backward pass, or optimizer update is propagated unchanged
-
-    ----
-
-    * **代码示例 | Example**
-
-    .. code-block:: python
-
-        import torch
-        from torch import nn
-        from torch.nn import functional as F
-        from spikingjelly.activation_based import functional, neuron, layer
-        from spikingjelly.activation_based.learning import online_learning
-
-        net = layer.OTTTSequential(
-            nn.Linear(8, 4), neuron.OTTTLIFNode(), nn.Linear(4, 2), neuron.LIFNode()
+            for p, avg, g in zip(self._params, self._averages, self._gradients)
         )
 
-        optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
+    @torch.no_grad()
+    def update(self) -> None:
+        r"""
+        **API Language** - :ref:`中文 <fptt-update-cn>` | :ref:`English <fptt-update-en>`
 
-        T = 4
-        N = 2
-        online = True
-        for epoch in range(2):
-            x_seq = torch.rand([N, T, 8])
-            target_seq = torch.rand([N, T, 2])
+        ----
 
-            online_learning.ottt_online_training(
-                model=net,
-                optimizer=optimizer,
-                x_seq=x_seq,
-                target_seq=target_seq,
-                f_loss_t=F.mse_loss,
-                online=online,
-            )
-            functional.reset_net(net)
-    """
+        .. _fptt-update-cn:
 
-    x_seq = x_seq.transpose(0, 1)
-    target_seq = target_seq.transpose(0, 1)
+        * **中文**
 
-    batch_loss = 0.0
-    y_all = []
-    if not online:
-        optimizer.zero_grad()
-    for t, x_t in enumerate(x_seq):
-        target_t = target_seq[t]
-        if online:
-            optimizer.zero_grad()
+        非末步主更新后，先清梯度，再重放同一步并仅反传任务损失。
+        本方法从 ``.grad`` 复制未缩放、未裁剪的辅助梯度并更新运行平均值。
+        缺失梯度按零处理。冻结期间平均值不变，清除旧辅助梯度。不修改参数或其梯度。
 
-        y_t = model(x_t)
-        if isinstance(y_t, (list, tuple)):
-            y_t = y_t[0]
-        loss = f_loss_t(y_t, target_t.contiguous())
+        ----
 
-        loss.backward()
+        .. _fptt-update-en:
 
-        if online:
-            optimizer.step()
+        * **English**
 
-        # OTTT/SLTT only use the current-step graph. Hidden states (membrane,
-        # traces) must be detached, or the next time step's backward tries to
-        # traverse an already-freed graph (issue #593).
-        detach_net(model)
+        After each nonfinal main update, clear gradients and backpropagate
+        only the replayed task loss. This method copies unscaled, unclipped
+        auxiliary gradients from ``.grad`` and updates the running averages.
+        Missing gradients count as zero. For frozen parameters, keep the
+        averages and clear the stored gradient. Parameters and their
+        ``.grad`` fields remain unchanged.
+        """
+        for i, p in enumerate(self._params):
+            if not p.requires_grad:
+                self._gradients[i] = None
+                continue
+            g = p.grad.detach().clone() if p.grad is not None else None
+            self._gradients[i] = g
+            avg = (self._averages[i] + p) / 2
+            self._averages[i] = avg if g is None else avg - g / (2 * self.alpha)
 
-        batch_loss += loss.detach()
-        y_all.append(y_t.detach())
+    @staticmethod
+    def snapshot(model: nn.Module) -> AbstractContextManager[None]:
+        r"""
+        **API Language** - :ref:`中文 <fptt-snap-cn>` | :ref:`English <fptt-snap-en>`
 
-    if not online:
-        optimizer.step()
+        ----
 
-    y_all = torch.stack(y_all, dim=1)
+        .. _fptt-snap-cn:
 
-    return batch_loss, y_all
+        * **中文**
+
+        在主前向前复制步前记忆并断图。主更新后进入返回的上下文，重放同一步。
+        复用 SpikingJelly Dropout、Dropout2d 和不变 DropConnectLinear 的序列掩码。
+        即使重放抛出异常，也恢复主前向的登记记忆和电压记录。
+        参数、梯度、BN 缓冲区、随机数和自定义钩子副作用不回滚。
+
+        :param model: 单步模型。从快照到重放结束须独占模型并保持记忆布局不变。
+        :type model: torch.nn.Module
+        :return: 仅使用一次的辅助重放上下文。
+        :rtype: contextlib.AbstractContextManager
+        :raises ValueError: 同一有状态模块出现在多个路径下。
+
+        ----
+
+        .. _fptt-snap-en:
+
+        * **English**
+
+        Copy and detach the incoming memories before the main forward.
+        Enter the returned context after the main update to replay that step.
+        SpikingJelly Dropout, Dropout2d and invariant DropConnectLinear reuse
+        their sequence masks. Even on failure, exit restores the main forward's
+        registered memories and voltage history. Parameters, gradients, BN
+        buffers, RNG and custom hook effects are outside this guarantee.
+
+        :param model: Single-step model. Keep its memory layout fixed and use
+            it exclusively from capture through replay.
+        :type model: torch.nn.Module
+        :return: Single-use context for auxiliary replay.
+        :rtype: contextlib.AbstractContextManager
+        :raises ValueError: A stateful module occurs at multiple paths.
+        """
+        owners = tuple(base._memory_owners(model))
+        incoming = base._clone_memories(
+            base._snapshot_memories(owners), preserve_grad=False
+        )
+        return _replay(base._MemoryBinding(owners, incoming))
+
+    def state_dict(self) -> dict:
+        r"""
+        **API Language** - :ref:`中文 <fptt-save-cn>` | :ref:`English <fptt-save-en>`
+
+        ----
+
+        .. _fptt-save-cn:
+
+        * **中文**
+
+        :return: 包含 ``alpha``、运行平均和辅助梯度的浅拷贝字典。张量按优化器参数
+            顺序排列，未使用的梯度为 ``None``。另存模型和优化器状态。
+        :rtype: dict
+
+        ----
+
+        .. _fptt-save-en:
+
+        * **English**
+
+        :return: Shallow dictionary of ``alpha``, running averages and auxiliary
+            gradients in optimizer order. Missing gradients are ``None``.
+            Save the model and optimizer separately.
+        :rtype: dict
+        """
+        return {
+            "alpha": self.alpha,
+            "averages": tuple(self._averages),
+            "gradients": tuple(self._gradients),
+        }
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        r"""
+        **API Language** - :ref:`中文 <fptt-load-cn>` | :ref:`English <fptt-load-en>`
+
+        ----
+
+        .. _fptt-load-cn:
+
+        * **中文**
+
+        :param state_dict: 相同 ``alpha`` 和参数顺序下保存的正则器状态。按当前参数的
+            设备和类型复制并替换运行平均和辅助梯度。
+        :type state_dict: dict
+        :raises ValueError: 系数、参数数量或形状不匹配，或平均值及非空梯度中含非张量。
+        :raises KeyError: 缺少必需字段。
+
+        ----
+
+        .. _fptt-load-en:
+
+        * **English**
+
+        :param state_dict: Regularizer state saved with the same ``alpha`` and
+            parameter order. Replace averages and gradients with copies on
+            the device and dtype of each current parameter.
+        :type state_dict: dict
+        :raises ValueError: Coefficient, parameter count or shape mismatch,
+            or an average or non-None gradient is not a tensor.
+        :raises KeyError: A required field is missing.
+        """
+        if state_dict["alpha"] != self.alpha:
+            raise ValueError("FPTT alpha differs from the checkpoint")
+        averages, gradients = [], []
+        for p, avg, g in zip(
+            self._params, state_dict["averages"], state_dict["gradients"], strict=True
+        ):
+            if not torch.is_tensor(avg) or (g is not None and not torch.is_tensor(g)):
+                raise ValueError("FPTT averages and non-None gradients must be tensors")
+            if avg.shape != p.shape or (g is not None and g.shape != p.shape):
+                raise ValueError("FPTT state shape differs from the parameter shape")
+            averages.append(avg.detach().to(p, copy=True))
+            gradients.append(None if g is None else g.detach().to(p, copy=True))
+        self._averages, self._gradients = averages, gradients
+
+
+@contextmanager
+def _replay(binding: base._MemoryBinding) -> Iterator[None]:
+    # A sequence mask may first appear during the main forward.
+    for owner, state in zip(binding.owners, binding.values):
+        if not isinstance(owner, (Dropout, DropConnectLinear)):
+            continue
+        for name in ("mask", "weight_mask", "bias_mask"):
+            if name in state and state[name] is None:
+                state[name] = getattr(owner, name)
+    with binding:
+        yield

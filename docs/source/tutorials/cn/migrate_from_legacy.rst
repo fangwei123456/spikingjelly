@@ -8,6 +8,24 @@ English version: :doc:`../en/migrate_from_legacy`
 升级前请查阅所用版本对应的章节。次版本可能需要迁移；保留 2.0 接口时可固定
 ``spikingjelly>=2.0,<2.1``。
 
+迁移 2.1.0 版在线学习模型
+-------------------------------------------
+
+* 用 ``nn.Sequential`` 替换 ``layer.OTTTSequential``，将
+  ``projection, neuron.OTTTLIFNode(...)`` 合并为 ``layer.OTTTProjLIF(projection, ...)``。
+  独立神经元用 ``neuron.SLTTLIFNode(decay_input=False, v_reset=None)`` 保留旧默认动力学。
+  删除 ``GradwithTrace``、``ReplaceforGrad``、``SpikeTraceOp`` 以及列表解包。
+* 输入迹现在属于投影。首层可积累实值输入，普通读出不再接收迹。BN 和随机层每步只
+  执行一次，训练结果可能变化。训练态 BN 可放在配对层之后。保留原有
+  Conv → BN → LIF 顺序时请在该处使用 SLTT。
+* 用 :ref:`FPTTRegularizer <fptt-loop>` 替换 ``fptt_online_training_init_w_ra``
+  和 ``fptt_online_training``，在训练循环中显式执行主更新和辅助重放。
+* 用 :ref:`逐步训练循环 <online-learning-loop>` 替换 ``ottt_online_training``。
+  每步调用 ``backward()`` 和 ``functional.detach_net(model)``。原 ``online=True``
+  每步更新，``online=False`` 在序列末更新。独立序列间重置网络。
+* 旧版 VGG 调用省略 ``spiking_neuron=neuron.OTTTLIFNode``。访问权重改用
+  ``model.features[0].projection.weight``。参见 :ref:`online-learning-vgg-weights`。
+
 2.0.0 到 2.1.0：神经元接口
 -------------------------------------------
 
@@ -87,9 +105,8 @@ functional API 新增 ``liaf_multi_step``、``raf_multi_step``、``klif_multi_st
       - 删除
     * - ``MSTDPLearner(..., batch_size=...)``
       - 删除 ``batch_size``；改变 batch 前先调用 ``reset()``
-    * - FPTT/OTTT/SLTT 导入路径和旧 STDP 示例路径
-      - ``spikingjelly.activation_based.learning.online_learning``
-        （``ottt_online_training`` 同样覆盖 SLTT）；示例位于
+    * - 旧 STDP 示例路径
+      - 使用
         ``spikingjelly.activation_based.examples.plasticity.{stdp_trace,mstdp,mstdpet,stdp_mnist}``
     * - Tempotron 的 ``T``/``ret_type``、稠密脉冲 forward、``mse_loss`` 及
         checkpoint 键 ``model.summation_layer.weight``

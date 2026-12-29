@@ -193,8 +193,6 @@ Neurons for Online Learning
 
 .. list-table::
 
-   * - :class:`OTTTLIFNode <spikingjelly.activation_based.neuron.online_learning.OTTTLIFNode>`
-     - LIF neuron for online training through time (OTTT).
    * - :class:`SLTTLIFNode <spikingjelly.activation_based.neuron.online_learning.SLTTLIFNode>`
      - LIF neuron for spatial learning through time (SLTT).
 
