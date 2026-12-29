@@ -678,8 +678,10 @@ def export_to_nir(
     * ``ElementWiseRecurrentContainer`` 支持 ``torch.add``、``operator.add`` 或
       可由 FX 追踪为 ``current + Linear(previous)`` 的无状态模块。投影须无偏置，
       权重有限且在重放期间固定。
-    * ``LinearRecurrentContainer`` 分别投影当前输入和上一步输出，仅对当前输入加偏置。
-      ``rc`` 参数须有限。
+    * 导出 ``LinearRecurrentContainer`` 时，分别投影当前输入和上一步输出，
+      仅对当前输入加偏置。``rc`` 参数须有限。拆分投影与先拼接再投影在数学上等价，
+      但浮点求和顺序可能改变。膜电位接近阈值时，舍入差异可能改变发放时刻。
+      请用相同的输入序列逐步比较原模型和导回模型的脉冲与膜电位。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -758,9 +760,13 @@ def export_to_nir(
     * ``ElementWiseRecurrentContainer`` accepts ``torch.add``, ``operator.add`` or a
       stateless module that FX traces as ``current + Linear(previous)``. Use a
       bias-free projection with finite weights held fixed during replay.
-    * ``LinearRecurrentContainer`` projects the current input and previous output
-      separately. Only the input projection uses the bias. All ``rc`` parameters
-      must be finite.
+    * For ``LinearRecurrentContainer``, the exporter projects the current input
+      and previous output separately. Only the input projection uses the bias.
+      All ``rc`` parameters must be finite. Splitting the projection is mathematically
+      equivalent to projecting the concatenated inputs, but it can change the
+      order of floating-point additions. Near the threshold, rounding can change
+      spike timing. Compare spikes and membrane voltages at each step in the
+      original and reimported models using the same input sequence.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
