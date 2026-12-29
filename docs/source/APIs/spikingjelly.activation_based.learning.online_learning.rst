@@ -6,11 +6,15 @@ Forward Propagation Through Time (FPTT)
 训练循环 | Training loop
 ------------------------
 
-``learning.FPTTRegularizer`` 替换原来的两个 FPTT 函数。正则器只构造一次。
+``learning.FPTTRegularizer`` 管理平均参数和辅助梯度，训练循环负责两次反传与参数更新。
+正则器状态与网络记忆分开保存，``reset_net`` 不会清除它们。为每个优化器构造一次正则器。
 每段独立序列开始时重置网络并调用 ``start_sequence()``，清除上一步的辅助梯度
 :math:`g`，保留跨序列的平均参数 :math:`\bar W`。主损失加上以下正则项。
 
-Construct ``learning.FPTTRegularizer`` once in place of the former FPTT functions.
+``learning.FPTTRegularizer`` owns the running averages and auxiliary gradients.
+The training loop runs both backward passes and steps the optimizer. Save the
+regularizer state separately from network memories. ``reset_net`` leaves it
+intact. Construct the regularizer once per optimizer.
 For each independent sequence, reset the network and call ``start_sequence()``.
 This clears the previous auxiliary gradient :math:`g` and keeps the running
 averages :math:`\bar W`. Add the following penalty to the main task loss.

@@ -1,12 +1,13 @@
 Online Learning Modules
 +++++++++++++++++++++++
 
-一个配对层保留传入投影的参数。选择需要历史输入的投影，其余层用普通
+将需要输入资格迹的投影与其驱动的 LIF 配对，保留原有参数。其余层用普通
 PyTorch 模块或 :class:`~spikingjelly.activation_based.neuron.online_learning.SLTTLIFNode`。
 无状态读出只用当前脉冲。
 
-A pair keeps the parameters of the supplied projection. Use traces only where
-needed. Other layers can use ordinary PyTorch operations and
+Pair each projection that needs an input eligibility trace with the LIF it drives.
+The pair retains the supplied parameters. Other layers can use ordinary PyTorch
+operations and
 :class:`~spikingjelly.activation_based.neuron.online_learning.SLTTLIFNode`.
 A stateless readout uses only current spikes.
 
@@ -94,14 +95,19 @@ and detach state at each step, then update once. To update every step, move
     logits = torch.stack(outputs, dim=1)
     assert logits.shape == (4, 3, 10)
 
-查看 ``net[3].projection.weight.grad`` 获取第二个卷积的梯度。训练时投影的
-前向钩子不会触发。监控脉冲时把钩子挂在配对层上，电压从 ``v`` 读取。
+查看 ``net[3].projection.weight.grad`` 获取第二个卷积的梯度。训练时自定义反向
+直接使用投影参数，内部投影的前向钩子不会触发；评估时正常调用投影模块及其钩子。
+配对层自身继承 ``BaseNode``，内部不嵌套 ``LIFNode``。
+监控脉冲时把钩子挂在配对层上，电压从 ``v`` 读取。
 模型训练时即使跳过反传也会推进迹。评估前应重置网络，避免沿用训练样本的电压。
 保存的输入迹不随序列长度增长，堆叠的 ``logits`` 和可选的电压历史则会增长。
 
 Inspect ``net[3].projection.weight.grad`` for the second convolution's gradient.
-Training bypasses the inner projection's forward hooks. Monitor spikes on the
-pair and read its voltage from ``v``. Training advances traces even on steps
+During training, the custom backward uses projection parameters directly and
+bypasses the inner projection's forward hooks. Evaluation calls the projection
+module and its hooks. The pair inherits from ``BaseNode`` and has no nested
+``LIFNode``. Monitor spikes on the pair and read its voltage from ``v``.
+Training advances traces even on steps
 without backward. Reset before evaluation to avoid carrying training voltages
 into new samples. The input trace has a fixed size as the sequence grows.
 The stacked ``logits`` and optional voltage history grow with sequence length.
