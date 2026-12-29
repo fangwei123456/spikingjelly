@@ -743,6 +743,13 @@ def test_fptt_freeze_unused_and_sequence_boundary():
     assert torch.autograd.grad(reg.penalty(), second)[0].item() == 1
     assert first.grad is None
 
+    second.grad.fill_(1)
+    reg.update()
+    second.requires_grad_(False)
+    reg.update()
+    second.requires_grad_(True)
+    assert torch.autograd.grad(reg.penalty(), second)[0].item() == 1
+
 
 def test_fptt_checkpoint_restores_both_terms_and_checks_layout():
     model = nn.Linear(2, 1)
@@ -756,6 +763,8 @@ def test_fptt_checkpoint_restores_both_terms_and_checks_layout():
     state = reg.state_dict()
     restored = FPTTRegularizer(opt, alpha=0.3)
     restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="alpha"):
+        restored.load_state_dict({**state, "alpha": 1.0})
     torch.testing.assert_close(restored.penalty(), reg.penalty())
     restored.start_sequence()
     reg.start_sequence()

@@ -137,7 +137,7 @@ class FPTTRegularizer:
 
         非末步主更新后，先清梯度，再重放同一步并仅反传任务损失。
         本方法从 ``.grad`` 复制未缩放、未裁剪的辅助梯度并更新运行平均值。
-        缺失梯度按零处理。冻结参数的平均值不变。不修改参数或其梯度。
+        缺失梯度按零处理。冻结期间平均值不变，清除旧辅助梯度。不修改参数或其梯度。
 
         ----
 
@@ -148,11 +148,13 @@ class FPTTRegularizer:
         After each nonfinal main update, clear gradients and backpropagate
         only the replayed task loss. This method copies unscaled, unclipped
         auxiliary gradients from ``.grad`` and updates the running averages.
-        Missing gradients count as zero. Frozen averages, parameters and
-        their gradient fields remain unchanged.
+        Missing gradients count as zero. For frozen parameters, keep the
+        averages and clear the stored gradient. Parameters and their
+        ``.grad`` fields remain unchanged.
         """
         for i, p in enumerate(self._params):
             if not p.requires_grad:
+                self._gradients[i] = None
                 continue
             g = p.grad.detach().clone() if p.grad is not None else None
             self._gradients[i] = g
@@ -205,24 +207,7 @@ class FPTTRegularizer:
         incoming = base._clone_memories(
             base._snapshot_memories(owners), preserve_grad=False
         )
-        binding = base._MemoryBinding(owners, incoming)
-
-        @contextmanager
-        def replay() -> Iterator[None]:
-            # A sequence mask may first appear during the main forward.
-            for owner, state in zip(owners, binding.values):
-                if isinstance(owner, (Dropout, DropConnectLinear)):
-                    for name in state:
-                        if state[name] is None and name in (
-                            "mask",
-                            "weight_mask",
-                            "bias_mask",
-                        ):
-                            state[name] = getattr(owner, name)
-            with binding:
-                yield
-
-        return replay()
+        return _replay(base._MemoryBinding(owners, incoming))
 
     def state_dict(self) -> dict:
         r"""
@@ -295,3 +280,16 @@ class FPTTRegularizer:
             averages.append(avg.detach().to(p, copy=True))
             gradients.append(None if g is None else g.detach().to(p, copy=True))
         self._averages, self._gradients = averages, gradients
+
+
+@contextmanager
+def _replay(binding: base._MemoryBinding) -> Iterator[None]:
+    # A sequence mask may first appear during the main forward.
+    for owner, state in zip(binding.owners, binding.values):
+        if not isinstance(owner, (Dropout, DropConnectLinear)):
+            continue
+        for name in ("mask", "weight_mask", "bias_mask"):
+            if name in state and state[name] is None:
+                state[name] = getattr(owner, name)
+    with binding:
+        yield

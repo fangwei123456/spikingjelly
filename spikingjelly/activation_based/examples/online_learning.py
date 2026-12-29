@@ -278,6 +278,7 @@ def _main() -> None:
             if regularizer is not None:
                 checkpoint["fptt"] = regularizer.state_dict()
             torch.save(checkpoint, temp)
+            del checkpoint  # Release the previous FPTT tensors before training resumes.
             temp.replace(args.checkpoint)
 
 
