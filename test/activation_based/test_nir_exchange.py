@@ -409,6 +409,33 @@ def test_recurrent_blocks_with_different_widths_and_delay(tmp_path: Path):
 
 
 @torch.no_grad()
+def test_import_two_feedback_inputs_without_current_edge():
+    # The first Linear sees only the previous outputs of b and c.
+    graph = nir.NIRGraph(
+        nodes={
+            "input": nir.Input(np.array([1])),
+            "a": nir.Linear(np.ones((1, 1))),
+            "b": nir.Linear(np.ones((1, 1))),
+            "c": nir.Linear(np.ones((1, 1))),
+            "output": nir.Output(np.array([1])),
+        },
+        edges=[
+            ("input", "b"),
+            ("a", "b"),
+            ("b", "a"),
+            ("a", "c"),
+            ("c", "a"),
+            ("b", "output"),
+        ],
+    )
+    model = nir_exchange.import_from_nir(graph).double()
+    state = None
+    for current, expected in [(1.0, 1.0), (0.0, 1.0), (0.0, 2.0)]:
+        y, state = model(torch.tensor([[current]], dtype=torch.float64), state)
+        assert y.item() == expected
+
+
+@torch.no_grad()
 def test_recurrent_first_step_uses_input_dtype():
     net = layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2, bias=False).eval()
     net.rc.weight.copy_(torch.eye(2).repeat(1, 2))

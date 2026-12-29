@@ -406,16 +406,18 @@ def import_from_nir(
     mapper = _NodeMapper(dt=dt)
 
     gm = nirtorch.nir_to_torch(graph, mapper.map_dict, device=device, dtype=dtype)
-    # NIRTorch 2.6 defaults to a CPU tensor. Scalar zero follows the input.
+    # Keep NIRTorch's (1,) feedback shape even when all inputs are feedback.
     for module in gm.modules():
         if not isinstance(module, fx.GraphModule):
             continue
+        x = next(n for n in module.graph.nodes if n.op == "placeholder")
         changed = False
         for lookup in module.graph.find_nodes(op="call_method", target="get"):
-            state, key, default = lookup.args
+            default = lookup.args[2]
             if isinstance(default, fx.Node) and default.target is torch.zeros:
-                lookup.args = (state, key, 0)
-                module.graph.erase_node(default)
+                default.op = "call_method"
+                default.target = "new_zeros"
+                default.args = (x, default.args)
                 changed = True
         if changed:
             module.recompile()
