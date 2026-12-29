@@ -292,19 +292,16 @@ def import_from_nir(
 
     * **中文**
 
-    将 `NIR（Neuromorphic Intermediate Representation） <https://neuroir.org/docs/index.html>`_ 图
-    转换为 SpikingJelly 神经网络模型。函数会根据 NIR 节点类型自动映射为对应的
-    SpikingJelly 模块（如 Linear、Conv、IF/LIF/CubaLIF 神经元等），并返回可直接运行的
-    ``fx.GraphModule`` 对象。模型前向返回 ``(output, state)``；传入 ``state=None``
-    会从初始状态运行。逐步循环必须将上一次返回的 ``state`` 传回模型，否则每一步都会
-    从初始状态重新运行。:func:`functional.reset_net <spikingjelly.activation_based.functional.reset_net>`
-    不会重置已经返回的显式状态；传入 ``state=None`` 可重新开始。
+    将 NIR 图导入为 ``fx.GraphModule``。前向返回 ``(output, state)``，
+    原地更新传入的状态字典。续跑时传回 ``state``，重新开始时传 ``None``。
+    :func:`functional.reset_net <spikingjelly.activation_based.functional.reset_net>`
+    不影响已返回的状态。
 
     ``nir.Delay`` 映射为初始队列为空、缺失输入补零的 ``layer.Delay``。
     每个延迟 D 步的节点在返回的 ``state`` 中最多保留 D 个单步输入张量的引用。
     张量出队前请勿原地修改其底层存储。若需复用输入缓冲区，请传入 ``x.clone()``。
     导入不会检查运行时内存预算。
-    反馈边已读取上一步输出，因此不支持在反馈路径上再放置 ``nir.Delay``。
+    循环图每次调用推进一步。反馈初值为零，之后读取上一步输出，环内不支持 ``nir.Delay``。
     ``nir.SumPool2d`` 映射为 ``layer.AvgPool2d(divisor_override=1)``。
     ``nir.Scale`` 对每个特征乘以固定系数。导入模型的权重与原图独立。
 
@@ -340,24 +337,20 @@ def import_from_nir(
 
     * **English**
 
-    Convert a `NIR（Neuromorphic Intermediate Representation） <https://neuroir.org/docs/index.html>`_
-    graph to a SpikingJelly model. The function automatically maps NIR nodes to
-    corresponding SpikingJelly modules (e.g., Linear, convolution, and
-    IF/LIF/CubaLIF neurons) and returns a runnable
-    `fx.GraphModule <https://docs.pytorch.org/docs/stable/fx.html#torch.fx.GraphModule>`_.
-    Its forward pass returns ``(output, state)``. Passing ``state=None`` starts
-    from the initial state. A step-by-step loop must pass the previously returned
-    ``state`` to continue; otherwise every step restarts from the initial state.
+    Import an NIR graph as an ``fx.GraphModule``. Each call returns
+    ``(output, state)`` and updates the supplied state dictionary in place.
+    Pass ``state`` to continue or ``None`` to restart.
     :func:`functional.reset_net <spikingjelly.activation_based.functional.reset_net>`
-    does not reset a previously returned explicit state; pass ``state=None`` to restart.
+    leaves returned states intact.
 
     ``nir.Delay`` maps to ``layer.Delay`` with an initially empty queue and zero
     padding for missing inputs. Across calls or chunks, each D-step delay retains
     references to up to D single-step input tensors in the returned ``state``.
     Keep their storage unchanged until they leave the queue. Pass ``x.clone()``
     if you need to refill the input buffer in place. Import does not
-    check the runtime memory budget. Feedback edges already read
-    the previous output, so ``nir.Delay`` on a feedback path is unsupported.
+    check the runtime memory budget. Recurrent graphs advance one step per call.
+    Feedback starts at zero and reads the previous output thereafter.
+    Feedback loops cannot contain ``nir.Delay``.
     ``nir.SumPool2d`` maps to ``layer.AvgPool2d(divisor_override=1)``.
     ``nir.Scale`` multiplies each feature by a fixed factor. Imported weights
     are independent of the original graph.
@@ -413,6 +406,21 @@ def import_from_nir(
     mapper = _NodeMapper(dt=dt)
 
     gm = nirtorch.nir_to_torch(graph, mapper.map_dict, device=device, dtype=dtype)
+    # Keep NIRTorch's (1,) feedback shape even when all inputs are feedback.
+    for module in gm.modules():
+        if not isinstance(module, fx.GraphModule):
+            continue
+        x = next(n for n in module.graph.nodes if n.op == "placeholder")
+        changed = False
+        for lookup in module.graph.find_nodes(op="call_method", target="get"):
+            default = lookup.args[2]
+            if isinstance(default, fx.Node) and default.target is torch.zeros:
+                default.op = "call_method"
+                default.target = "new_zeros"
+                default.args = (x, default.args)
+                changed = True
+        if changed:
+            module.recompile()
     functional.set_step_mode(gm, step_mode)
     logger.info(
         "Import completed: source={} device={} dtype={} step_mode={} modules={}",

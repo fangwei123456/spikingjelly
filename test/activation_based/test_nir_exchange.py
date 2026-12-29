@@ -1,4 +1,6 @@
 import copy
+import operator
+import os
 import re
 from pathlib import Path
 
@@ -11,7 +13,15 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import base, functional, layer, neuron, nir_exchange
+from spikingjelly.activation_based import (
+    base,
+    functional,
+    layer,
+    monitor,
+    neuron,
+    nir_exchange,
+    surrogate,
+)
 from spikingjelly.activation_based.ann2snn.modules import (
     ChannelVoltageScaler,
     VoltageScaler,
@@ -78,6 +88,16 @@ def test_linear_lif_100_steps(tmp_path: Path, delay_steps: int):
     np.testing.assert_array_equal(torch.stack(voltages).numpy(), trace)
 
 
+class _Feedback(nn.Module):
+    def __init__(self, weight):
+        super().__init__()
+        self.project = layer.Linear(weight.shape[1], weight.shape[0], bias=False)
+        self.project.weight = nn.Parameter(weight.clone())
+
+    def forward(self, previous, current):
+        return current + self.project(previous)
+
+
 # Fixed-weight connectivity from CRAFT-THU/ActiveN, doc/workloads.md at 0a5d9b1d.
 # These tests exercise SJ LIF dynamics, without hardware-specific learning rules.
 @torch.no_grad()
@@ -89,16 +109,31 @@ def _check_recurrent_population(
     dt: float,
 ) -> torch.Tensor:
     size = feedback.shape[0]
-    # FX exports one step with [external input, previous spikes] as its input.
-    linear = layer.Linear(inputs.shape[-1] + size, size, bias=False)
-    linear.weight.copy_(torch.cat([projection, feedback], dim=1))
+    linear = layer.Linear(inputs.shape[-1], size, bias=False)
+    linear.weight.copy_(projection)
     lif = neuron.LIFNode(tau=2.0, decay_input=False)
-    step = nn.Sequential(linear, lif).eval()
-    previous = torch.zeros(1, size)
-    example = torch.cat([inputs[0], previous], dim=1)
-    graph = nir_exchange.export_to_nir(step, example, tmp_path / "step.nir", dt=dt)
+    loop = layer.ElementWiseRecurrentContainer(lif, _Feedback(feedback))
+    step = nn.Sequential(linear, loop).eval()
+    path = tmp_path / "step.nir"
+    nir_exchange.export_to_nir(step, inputs[0], path, dt=dt)
+    graph = nir.read(path)
+    (source,) = graph.inputs
+    (sink,) = graph.outputs
     (key,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.LIF)]
-    restored = nir_exchange.import_from_nir(tmp_path / "step.nir", dt=dt).eval()
+    (project,) = [b for a, b in graph.edges if a == source]
+    (back,) = [b for a, b in graph.edges if a == key and b != sink]
+    assert set(graph.edges) == {
+        (source, project),
+        (project, key),
+        (key, back),
+        (back, key),
+        (key, sink),
+    }
+    np.testing.assert_array_equal(graph.input_type[source], [inputs.shape[-1]])
+    np.testing.assert_array_equal(graph.nodes[project].weight, projection.numpy())
+    np.testing.assert_array_equal(graph.nodes[back].weight, feedback.numpy())
+    np.testing.assert_array_equal(graph.nodes[key].tau, np.full(size, 2 * dt))
+    restored = nir_exchange.import_from_nir(graph, dt=dt).eval()
 
     # Independently import the same topology with the feedback edge inside NIR.
     recurrent = nir.NIRGraph(
@@ -124,16 +159,28 @@ def _check_recurrent_population(
     )
     nir.write(tmp_path / "recurrent.nir", recurrent)
     cyclic = nir_exchange.import_from_nir(tmp_path / "recurrent.nir", dt=dt).eval()
-    replay = previous
+    v = np.zeros((1, size), dtype=np.float32)
+    delivered = np.zeros_like(v)
     state = cyclic_state = None
     spikes = []
-    for x in inputs:
-        previous = step(torch.cat([x, previous], dim=1))
-        replay, state = restored(torch.cat([x, replay], dim=1), state)
+    for t, x in enumerate(inputs):
+        v = v / 2 + (x.numpy() @ projection.numpy().T + delivered)
+        fired = (v >= 1).astype(np.float32)
+        v[fired == 1] = 0
+        delivered = fired @ feedback.numpy().T
+        previous = step(x)
+        replay, state = restored(x, state)
         output, cyclic_state = cyclic(x, cyclic_state)
-        for y, v in ((replay, state[key][0]), (output, cyclic_state["population"][0])):
-            torch.testing.assert_close(y, previous, rtol=0, atol=0)
-            torch.testing.assert_close(v, lif.v, rtol=0, atol=0)
+        for y, voltage in (
+            (previous, lif.v),
+            (replay, state[key][0]),
+            (output, cyclic_state["population"][0]),
+        ):
+            np.testing.assert_array_equal(y.numpy(), fired, err_msg=f"spikes t={t}")
+            np.testing.assert_array_equal(voltage.numpy(), v, err_msg=f"voltage t={t}")
+        np.testing.assert_array_equal(
+            state[f"{back}_prev_output"].numpy(), delivered, err_msg=f"feedback t={t}"
+        )
         spikes.append(previous)
     return torch.stack(spikes).squeeze(1)
 
@@ -271,6 +318,346 @@ def test_activen_morrison_parallel_synapses(tmp_path: Path):
     actual, _ = model(x)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     torch.testing.assert_close(net(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("add", [torch.add, operator.add])
+@torch.no_grad()
+def test_recurrent_self_loop(tmp_path: Path, add):
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), add).eval()
+    x = torch.tensor([[1.0, 0.0, -1.0, 0.0], [0.25, 0.75, 0.0, 0.0]]).T.unsqueeze(-1)
+    path = tmp_path / "self.nir"
+    nir_exchange.export_to_nir(net, x[0], path)
+    graph = nir.read(path)
+    (key,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.IF)]
+    assert (key, key) in graph.edges and len(graph.nodes) == 3
+    restored = nir_exchange.import_from_nir(graph).eval()
+    states = tuple(base.extract_memories(net))
+    state = None
+    spikes = []
+    for step in x:
+        (y,), states = net.functional_forward((step,), states)
+        actual, state = restored(step, state)
+        torch.testing.assert_close(actual, y, rtol=0, atol=0)
+        torch.testing.assert_close(state[key][0], states[1], rtol=0, atol=0)
+        spikes.append(actual)
+    assert torch.stack(spikes).squeeze(-1).T.tolist() == [[1, 1, 0, 0], [0, 1, 1, 1]]
+    assert net.y is None and net.sub_module.v == 0.0
+    assert not restored(x[1, :1], None)[0].any()
+
+
+@torch.no_grad()
+def test_linear_recurrent_splits_weights_and_applies_bias_once(tmp_path: Path):
+    width = 800
+    net = layer.LinearRecurrentContainer(neuron.IFNode(), width, width).eval()
+    net.rc.weight.zero_()
+    net.rc.weight[:, :width].fill_diagonal_(1.0)
+    net.rc.weight[:, width:].fill_diagonal_(0.5)
+    net.rc.bias.fill_(0.25)
+    x = torch.full((1, width), 0.75)
+    path = tmp_path / "linear.nir"
+    nir_exchange.export_to_nir(net, x, path)
+    graph = nir.read(path)
+    (current,) = [n for n in graph.nodes.values() if isinstance(n, nir.Affine)]
+    (feedback,) = [n for n in graph.nodes.values() if isinstance(n, nir.Linear)]
+    np.testing.assert_array_equal(current.weight, net.rc.weight[:, :width].numpy())
+    np.testing.assert_array_equal(current.bias, net.rc.bias.numpy())
+    np.testing.assert_array_equal(feedback.weight, net.rc.weight[:, width:].numpy())
+    restored = nir_exchange.import_from_nir(graph).eval()
+    state = None
+    for step in (x, torch.zeros_like(x), torch.zeros_like(x)):
+        y, state = restored(step, state)
+        torch.testing.assert_close(y, net(step), rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_recurrent_blocks_with_different_widths_and_delay(tmp_path: Path):
+    body = nn.Sequential(nn.Linear(3, 2, bias=False), neuron.IFNode())
+    loop = layer.LinearRecurrentContainer(body, 3, 2, bias=False)
+    loop.rc.weight.copy_(
+        torch.tensor([[1, 0, 0, 0, 1], [0, 1, 0, 1, 0], [0, 0, 1, 0, 0]])
+    )
+    body[0].weight.copy_(torch.tensor([[1, 0, 1], [0, 1, 0]]))
+    second = layer.ElementWiseRecurrentContainer(
+        neuron.LIFNode(v_threshold=0.5), torch.add
+    )
+    net = nn.Sequential(
+        layer.Delay(1), nn.Sequential(loop, second), layer.Delay(1)
+    ).eval()
+    x = torch.zeros(8, 2, 3)
+    x[0, 0, 2] = x[0, 1, 1] = 1
+    path = tmp_path / "blocks.nir"
+    nir_exchange.export_to_nir(net, x[0], path)
+    graph = nir.read(path)
+    np.testing.assert_array_equal(next(iter(graph.input_type.values())), [3])
+    np.testing.assert_array_equal(next(iter(graph.output_type.values())), [2])
+    (first,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.IF)]
+    (last,) = [k for k, n in graph.nodes.items() if isinstance(n, nir.LIF)]
+    restored = nir_exchange.import_from_nir(path).eval()
+    state = None
+    outputs = []
+    for chunk in x.split(3):
+        state = copy.deepcopy(state)
+        for step in chunk:
+            y, state = restored(step, state)
+            torch.testing.assert_close(y, net(step), rtol=0, atol=0)
+            torch.testing.assert_close(state[first][0], body[1].v, rtol=0, atol=0)
+            torch.testing.assert_close(
+                state[last][0], second.sub_module.v, rtol=0, atol=0
+            )
+            outputs.append(y)
+    assert torch.stack(outputs).any()
+
+
+@torch.no_grad()
+def test_import_two_feedback_inputs_without_current_edge():
+    # The first Linear sees only the previous outputs of b and c.
+    graph = nir.NIRGraph(
+        nodes={
+            "input": nir.Input(np.array([1])),
+            "a": nir.Linear(np.ones((1, 1))),
+            "b": nir.Linear(np.ones((1, 1))),
+            "c": nir.Linear(np.ones((1, 1))),
+            "output": nir.Output(np.array([1])),
+        },
+        edges=[
+            ("input", "b"),
+            ("a", "b"),
+            ("b", "a"),
+            ("a", "c"),
+            ("c", "a"),
+            ("b", "output"),
+        ],
+    )
+    model = nir_exchange.import_from_nir(graph).double()
+    state = None
+    for current, expected in [(1.0, 1.0), (0.0, 1.0), (0.0, 2.0)]:
+        y, state = model(torch.tensor([[current]], dtype=torch.float64), state)
+        assert y.item() == expected
+
+
+@torch.no_grad()
+def test_recurrent_first_step_uses_input_dtype():
+    net = layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2, bias=False).eval()
+    net.rc.weight.copy_(torch.eye(2).repeat(1, 2))
+    x = torch.tensor([[1.0, 0.5]])
+    graph = nir_exchange.export_to_nir(net, x)
+    model = nir_exchange.import_from_nir(graph).half().eval()
+    state = None
+    for step in (x, torch.zeros_like(x)):
+        y, state = model(step.half(), state)
+        torch.testing.assert_close(y, net(step).half(), atol=0, rtol=0)
+
+
+@torch.no_grad()
+def test_recurrent_projection_requires_zero_initial_delivery(tmp_path: Path):
+    combine = _Feedback(torch.ones(1, 1))
+    combine.project.bias = nn.Parameter(torch.ones(1), requires_grad=False)
+    net = nn.Sequential(
+        layer.ElementWiseRecurrentContainer(neuron.IFNode(), combine)
+    ).eval()
+    x = torch.zeros(1, 1)
+    assert net(x).item() == 1
+    path = tmp_path / "bias.nir"
+    path.write_bytes(b"previous")
+    with pytest.raises(
+        NotImplementedError, match=r"0.element_wise_function.project.*bias-free"
+    ):
+        nir_exchange.export_to_nir(net, x, path)
+    assert path.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@torch.no_grad()
+def test_recurrent_export_preserves_live_state_and_monitor(tmp_path: Path, fail: bool):
+    cell = neuron.LIFNode(tau=2.0, decay_input=False, store_v_seq=True)
+    combine = _Feedback(torch.eye(2))
+    loop = layer.ElementWiseRecurrentContainer(cell, combine)
+    delay = layer.Delay(1)
+    net = nn.Sequential(delay, loop).eval()
+    record = monitor.OutputMonitor(net, neuron.LIFNode)
+    x = torch.tensor([[1.0, 0.25], [0.5, 0.0]])
+    net(x)
+    net(x)
+    queue = delay.queue
+    original = (loop.y, cell.v, cell.v_seq, queue[0])
+    values = tuple(t.clone() for t in original)
+    path = tmp_path / "loop.nir"
+    path.write_bytes(b"previous")
+    if fail:
+        combine.project.weight[0, 0] = torch.inf
+        with pytest.raises(NotImplementedError, match="finite"):
+            nir_exchange.export_to_nir(net, x[:1], path)
+        assert path.read_bytes() == b"previous"
+        combine.project.weight[0, 0] = 1
+    else:
+        nir_exchange.export_to_nir(net, x[:1], path)
+        restored = nir_exchange.import_from_nir(path).eval()
+        y, state = restored(x[:1])
+        assert not y.any()
+        assert torch.equal(restored(x[:1], state)[0], x[:1].floor())
+    assert delay.queue is queue and len(queue) == 1
+    for actual, held, expected in zip(
+        (loop.y, cell.v, cell.v_seq, queue[0]), original, values
+    ):
+        assert actual is held
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert len(record.records) == 2
+    net(x)
+    assert len(record.records) == 3 and record.records[-1] is loop.y
+
+
+def test_linear_recurrent_rejects_nonfinite_weights():
+    net = layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2).eval()
+    with torch.no_grad():
+        net.rc.weight[0, 2] = torch.nan
+    with pytest.raises(ValueError, match="finite"):
+        nir_exchange.export_to_nir(net, torch.ones(1, 2))
+
+
+def test_recurrent_rejects_unknown_or_stateful_combine(tmp_path: Path):
+    class WrongInput(_Feedback):
+        def forward(self, previous, current):
+            return self.project(current) + previous
+
+    class Stateful(_Feedback):
+        def forward(self, previous, current):
+            self.total.add_(1)
+            return super().forward(previous, current)
+
+    stateful = Stateful(torch.eye(2))
+    stateful.register_buffer("total", torch.zeros(()))
+    path = tmp_path / "unsupported.nir"
+    for combine in (torch.mul, lambda y, x: x, WrongInput(torch.eye(2)), stateful):
+        net = nn.Sequential(
+            nn.Identity(), layer.ElementWiseRecurrentContainer(neuron.IFNode(), combine)
+        ).eval()
+        with pytest.raises(
+            NotImplementedError, match=r"1\.element_wise_function.*stateless"
+        ):
+            nir_exchange.export_to_nir(net, torch.ones(1, 2), path)
+    assert stateful.total == 0
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "net, reason",
+    [
+        (layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add), "eval"),
+        (
+            layer.LinearRecurrentContainer(neuron.IFNode(), 2, 2, step_mode="m").eval(),
+            "step_mode",
+        ),
+        (
+            layer.ElementWiseRecurrentContainer(
+                neuron.IFNode(v_reset=None), torch.add
+            ).eval(),
+            "hard-reset",
+        ),
+        (
+            layer.ElementWiseRecurrentContainer(
+                nn.Sequential(layer.Delay(1), neuron.IFNode()), torch.add
+            ).eval(),
+            "sub_module",
+        ),
+    ],
+)
+def test_recurrent_rejects_unsupported_schedule_or_body(net, reason):
+    with pytest.raises(NotImplementedError, match=reason):
+        nir_exchange.export_to_nir(net, torch.ones(1, 2))
+
+
+@pytest.mark.parametrize(
+    "spike",
+    [
+        surrogate.Sigmoid(spiking=False),
+        surrogate.MultiLevelSpikeCount(3),
+        torch.sigmoid,
+    ],
+)
+def test_recurrent_export_requires_binary_spikes(spike):
+    cell = neuron.LIFNode(surrogate_function=spike)
+    net = layer.ElementWiseRecurrentContainer(cell, torch.add).eval()
+    with pytest.raises(NotImplementedError, match="binary threshold"):
+        nir_exchange.export_to_nir(net, torch.ones(1, 2))
+
+
+@pytest.mark.parametrize("slot", ["y", "v"])
+def test_recurrent_export_rejects_custom_initial_state(slot: str):
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add).eval()
+    if slot == "y":
+        net.set_reset_value("y", torch.ones(1, 2))
+    else:
+        net.sub_module.set_reset_value("v", 0.75)
+    functional.reset_net(net)
+    x = torch.full((1, 2), 0.25)
+    assert net(x).all()
+    with pytest.raises(NotImplementedError, match="initial"):
+        nir_exchange.export_to_nir(net, x)
+
+
+def test_recurrent_export_requires_one_current_input():
+    class Residual(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(2, 2)
+            self.loop = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add)
+
+        def forward(self, x):
+            return self.loop(x + self.linear(x))
+
+    with pytest.raises(NotImplementedError, match="loop.*single current"):
+        nir_exchange.export_to_nir(Residual().eval(), torch.ones(1, 2))
+
+
+def test_recurrent_export_protects_node_and_history_names(tmp_path: Path):
+    net = nn.Sequential()
+    net.add_module(
+        "loop",
+        layer.ElementWiseRecurrentContainer(neuron.IFNode(), _Feedback(torch.eye(2))),
+    )
+    net.add_module("loop_sub_module_feedback", layer.Delay(1))
+    path = tmp_path / "names.nir"
+    x = torch.ones(1, 2)
+    nir_exchange.export_to_nir(net.eval(), x, path)
+    model = nir_exchange.import_from_nir(path).eval()
+    y, state = model(x)
+    assert not y.any() and model(torch.zeros_like(x), state)[0].all()
+
+    net.add_module("loop_sub_module_prev_output", layer.Delay(1))
+    with pytest.raises(NotImplementedError, match="prev_output.*feedback state"):
+        nir_exchange.export_to_nir(net.eval(), x, path)
+
+
+def test_recurrent_serialization_failure_keeps_previous_file(tmp_path, monkeypatch):
+    def interrupted_write(path, graph):
+        Path(path).write_bytes(b"incomplete")
+        raise OSError("interrupted")
+
+    path = tmp_path / "network.nir"
+    path.write_bytes(b"previous")
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), torch.add).eval()
+    monkeypatch.setattr(nir, "write", interrupted_write)
+    with pytest.raises(OSError, match="interrupted"):
+        nir_exchange.export_to_nir(net, torch.ones(1, 2), path)
+    assert path.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file replacement semantics")
+def test_export_replaces_resolved_file_in_writable_directory(tmp_path: Path):
+    target = tmp_path / "target.nir"
+    target.write_bytes(b"previous")
+    link = tmp_path / "link.nir"
+    link.symlink_to(target)
+    original = tmp_path / "original.nir"
+    original.hardlink_to(target)
+    target.chmod(0o444)
+    with target.open("rb") as reader:
+        nir_exchange.export_to_nir(neuron.IFNode(), torch.ones(1, 2), link)
+        assert reader.read() == b"previous"
+    assert original.read_bytes() == b"previous"
+    assert link.is_symlink() and target.stat().st_mode & 0o777 == 0o444
+    assert isinstance(nir.read(target), nir.NIRGraph)
 
 
 @pytest.mark.parametrize("step_mode", ["s", "m"])
@@ -891,7 +1278,7 @@ def test_exports_linear_subclass_with_mapped_child():
 
 
 @pytest.mark.parametrize("container", ["root", "block", "step_mode", "recurrent"])
-def test_preserves_trace_error_after_discarded_relu(container: str):
+def test_control_flow_diagnostics_after_discarded_relu(container: str):
     class Block(nn.Module):
         def __init__(self):
             super().__init__()
@@ -907,7 +1294,12 @@ def test_preserves_trace_error_after_discarded_relu(container: str):
     elif container == "step_mode":
         net = nn.Sequential(layer.StepModeContainer(False, "s", net))
     elif container == "recurrent":
-        net = layer.ElementWiseRecurrentContainer(net, lambda y, x: x)
+        loop = layer.ElementWiseRecurrentContainer(
+            nn.Sequential(net, neuron.IFNode()), torch.add
+        )
+        with pytest.raises(NotImplementedError, match=r"0\.sub_module.*IFNode"):
+            nir_exchange.export_to_nir(nn.Sequential(loop).eval(), torch.rand(1, 2))
+        return
 
     with pytest.raises(torch.fx.proxy.TraceError, match="control flow"):
         nir_exchange.export_to_nir(net, torch.rand(1, 2))

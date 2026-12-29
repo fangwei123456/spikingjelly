@@ -41,6 +41,8 @@ SpikingJelly 的 ``nir_exchange`` 包提供了两个转换接口：
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
 * :class:`LIFNode <spikingjelly.activation_based.neuron.LIFNode>` 和 :class:`ParametricLIFNode <spikingjelly.activation_based.neuron.ParametricLIFNode>`
 * :class:`CUBALIFNode <spikingjelly.activation_based.neuron.CUBALIFNode>`
+* ``layer.ElementWiseRecurrentContainer`` 和 ``layer.LinearRecurrentContainer``
+  （实验性单步推理）
 
 先搭建一个接收 ``[B, 3, 32, 32]`` 图像的 SNN，其中 ``B`` 是批大小：
 
@@ -85,7 +87,10 @@ SpikingJelly 的 ``nir_exchange`` 包提供了两个转换接口：
 
 不支持层的诊断会标明实际调用的未映射 FX 叶模块及内置 SpikingJelly 原子步进层的名称和类型，包括批量归一化和最大池化。已知内置层无法追踪时立即报错；其他层诊断在追踪成功后报告。模型、自定义模块及组合容器的追踪异常原样传播。未调用的模块，以及作为子层且处于评估模式的 ``layer.Dropout``，不会阻止导出。此诊断不检查任意 FX 运算的支持情况。
 
-运行后，当前目录下出现文件 ``example.nir``，其中包含以 HDF5 编码的 NIR 图。终端打印出的结果大致为：
+保存时会沿符号链接原子替换目标文件。POSIX 下，目录权限允许时可替换只读文件。
+其他硬链接和已打开的句柄仍指向旧文件。
+
+``example.nir`` 的图结构如下：
 
 .. code:: text
 
@@ -191,6 +196,47 @@ NIRTorch 在反馈边上已经读取上一步输出。为避免额外延迟，�
 
 直接导出单个映射层时返回对应的 NIR 节点，保存的文件始终包含带输入和输出节点的图。
 连续调用时应将上一次返回的状态传给下一次调用，分段执行多步序列时也一样。
+
+循环反馈（实验性）
+------------------
+
+使用 ``eval()`` 和单步模式。循环体支持硬复位的 ``IFNode`` 或 ``LIFNode``，
+可在 ``nn.Sequential`` 中前接线性层。
+
+``ElementWiseRecurrentContainer`` 可用 ``torch.add`` 或 ``operator.add`` 直接反馈。
+下例用无偏置线性层把第一个神经元的脉冲传给下一步的第二个神经元。
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import layer, neuron, nir_exchange
+
+    class Feedback(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.project = nn.Linear(2, 2, bias=False)
+            with torch.no_grad():
+                self.project.weight.copy_(torch.tensor([[0., 0.], [1., 0.]]))
+
+        def forward(self, previous, current):
+            return current + self.project(previous)
+
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), Feedback()).eval()
+    x = torch.tensor([[1., 0.]])
+    nir_exchange.export_to_nir(net, x, "feedback.nir")
+    model = nir_exchange.import_from_nir("feedback.nir").eval()
+    with torch.no_grad():
+        y0, state = model(x)
+        y1, state = model(torch.zeros_like(x), state)
+        assert y0.tolist() == [[1., 0.]]
+        assert y1.tolist() == [[0., 1.]]
+        assert not model(torch.zeros_like(x), None)[0].any()
+
+重放时保持权重不变。传入的 ``state`` 会原地更新，开始新序列时传 ``None``。
+
+两种线性反馈都接收 ``[批量大小, 特征数]``。输入输出不等宽时使用
+``LinearRecurrentContainer``。
 
 从 NIR 到 SpikingJelly
 ==========================

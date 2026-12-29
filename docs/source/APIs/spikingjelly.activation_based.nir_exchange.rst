@@ -30,6 +30,9 @@ Supported Modules
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
 * :class:`LIFNode <spikingjelly.activation_based.neuron.LIFNode>` and :class:`ParametricLIFNode <spikingjelly.activation_based.neuron.ParametricLIFNode>`
 * :class:`CUBALIFNode <spikingjelly.activation_based.neuron.CUBALIFNode>`
+* :class:`layer.ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.ElementWiseRecurrentContainer>`,
+  :class:`layer.LinearRecurrentContainer <spikingjelly.activation_based.layer.LinearRecurrentContainer>`
+  (实验性单步推理 / experimental single-step inference)
 
 **Supported NIR Nodes:**
 

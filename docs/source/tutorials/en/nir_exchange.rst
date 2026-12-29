@@ -41,6 +41,8 @@ From SpikingJelly to NIR
 * :class:`IFNode <spikingjelly.activation_based.neuron.IFNode>`
 * :class:`LIFNode <spikingjelly.activation_based.neuron.LIFNode>` and :class:`ParametricLIFNode <spikingjelly.activation_based.neuron.ParametricLIFNode>`
 * :class:`CUBALIFNode <spikingjelly.activation_based.neuron.CUBALIFNode>`
+* ``layer.ElementWiseRecurrentContainer`` and ``layer.LinearRecurrentContainer``
+  for experimental single-step inference
 
 First, build an SNN that takes images shaped ``[B, 3, 32, 32]``, where ``B`` is the batch size:
 
@@ -85,7 +87,11 @@ The meanings of the parameters of :func:`export_to_nir <spikingjelly.activation_
 
 Unsupported-layer diagnostics name called unmapped FX leaves and built-in SpikingJelly atomic step layers, including batch normalization and max pooling. Known built-in layers that cannot be traced fail immediately; other layer diagnostics are reported after a successful trace. Model, custom-module, and container tracing errors propagate unchanged. Unused modules and evaluation-mode ``layer.Dropout`` sublayers do not prevent export. These diagnostics do not validate arbitrary FX operations.
 
-After execution, a file named ``example.nir`` will appear in the current directory, containing the HDF5-encoded NIR graph. The output printed in the terminal is roughly as follows:
+Saving follows symlinks and atomically replaces the target. On POSIX, directory
+permissions may allow replacement of read-only files. Other hard links and open
+handles retain the old file.
+
+The graph in ``example.nir`` looks like this:
 
 .. code:: text
 
@@ -202,6 +208,49 @@ pulse still arrives two steps later.
 A single mapped layer returns its NIR node directly. A saved file always contains a
 graph with input and output nodes. Pass the returned state between calls, including
 when splitting a multi-step sequence into chunks.
+
+Recurrent feedback (experimental)
+---------------------------------
+
+Use ``eval()`` and single-step mode. The body can be a hard-reset ``IFNode`` or
+``LIFNode``, optionally preceded by linear layers in ``nn.Sequential``.
+
+For direct feedback, pass ``torch.add`` or ``operator.add`` to
+``ElementWiseRecurrentContainer``. Here a bias-free linear layer sends the first
+neuron's spike to the second neuron on the next step.
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import layer, neuron, nir_exchange
+
+    class Feedback(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.project = nn.Linear(2, 2, bias=False)
+            with torch.no_grad():
+                self.project.weight.copy_(torch.tensor([[0., 0.], [1., 0.]]))
+
+        def forward(self, previous, current):
+            return current + self.project(previous)
+
+    net = layer.ElementWiseRecurrentContainer(neuron.IFNode(), Feedback()).eval()
+    x = torch.tensor([[1., 0.]])
+    nir_exchange.export_to_nir(net, x, "feedback.nir")
+    model = nir_exchange.import_from_nir("feedback.nir").eval()
+    with torch.no_grad():
+        y0, state = model(x)
+        y1, state = model(torch.zeros_like(x), state)
+        assert y0.tolist() == [[1., 0.]]
+        assert y1.tolist() == [[0., 1.]]
+        assert not model(torch.zeros_like(x), None)[0].any()
+
+Keep weights fixed during replay. Each call updates ``state`` in place.
+Pass ``None`` to start a new sequence.
+
+Both linear feedback forms take ``[batch, features]``. Use
+``LinearRecurrentContainer`` for different input and output widths.
 
 From NIR to SpikingJelly
 ==========================

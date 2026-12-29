@@ -199,6 +199,13 @@ optimization through model builders.
   Repeated calls to one stateful layer cannot be split into independent nodes.
   Each graph has one input and one output with a single incoming edge.
   NIRTorch already delays feedback, so explicit delays can appear only outside cycles.
+  In single-step evaluation, trace the recurrent body with the current input
+  and close the loop after FX mapping. Probe from reset without firing leaf hooks.
+  Each block has one input edge and a hard-reset binary IF or LIF after optional
+  linear layers. Feedback starts at zero and stores the previous spike or its
+  bias-free projection. Keep weights fixed during replay. Split `rc.weight` at
+  the input width and apply the bias only to the current input.
+  Saving atomically replaces the resolved path after successful serialization.
 - **`lava_exchange`** exports to Lava-DL slayer blocks.
 - **`lynxi_exchange`** builds through Lyngor and runs through lynpy.
 
