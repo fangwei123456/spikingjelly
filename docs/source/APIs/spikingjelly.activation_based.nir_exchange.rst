@@ -32,8 +32,7 @@ Supported Modules
 * :class:`CUBALIFNode <spikingjelly.activation_based.neuron.CUBALIFNode>`
 * :class:`layer.ElementWiseRecurrentContainer <spikingjelly.activation_based.layer.ElementWiseRecurrentContainer>`,
   :class:`layer.LinearRecurrentContainer <spikingjelly.activation_based.layer.LinearRecurrentContainer>`
-  (实验性单步推理，见 :doc:`中文教程 <../tutorials/cn/nir_exchange>` /
-  experimental single-step inference, see the :doc:`English tutorial <../tutorials/en/nir_exchange>`)
+  (实验性单步推理 / experimental single-step inference)
 
 **Supported NIR Nodes:**
 

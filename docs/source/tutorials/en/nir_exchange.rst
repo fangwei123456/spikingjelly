@@ -87,13 +87,11 @@ The meanings of the parameters of :func:`export_to_nir <spikingjelly.activation_
 
 Unsupported-layer diagnostics name called unmapped FX leaves and built-in SpikingJelly atomic step layers, including batch normalization and max pooling. Known built-in layers that cannot be traced fail immediately; other layer diagnostics are reported after a successful trace. Model, custom-module, and container tracing errors propagate unchanged. Unused modules and evaluation-mode ``layer.Dropout`` sublayers do not prevent export. These diagnostics do not validate arbitrary FX operations.
 
-Export resolves symbolic links and stages the HDF5 file in the target directory,
-which must be writable. After successful serialization, it atomically replaces the
-target. On POSIX, directory permissions can allow replacement even when the file
-is read-only. Other hard links and open handles keep pointing to the old file.
-Reopen the destination path to read the new graph.
+Saving follows symlinks and atomically replaces the target. On POSIX, directory
+permissions may allow replacement of read-only files. Other hard links and open
+handles retain the old file.
 
-The example writes ``example.nir`` in the current directory and prints a graph like this:
+The graph in ``example.nir`` looks like this:
 
 .. code:: text
 
@@ -214,17 +212,12 @@ when splitting a multi-step sequence into chunks.
 Recurrent feedback (experimental)
 ---------------------------------
 
-Export an evaluation-mode network in single-step mode. Each recurrent block takes
-the current input on one edge. Its body can be a hard-reset ``IFNode`` or ``LIFNode``,
-optionally preceded by linear layers in ``nn.Sequential``. Use a built-in binary
-threshold function and the default initial states (``y=None`` and ``v=v_reset``).
-Blocks can appear inside a larger network. Keep ``Delay`` outside the loop.
+Use ``eval()`` and single-step mode. The body can be a hard-reset ``IFNode`` or
+``LIFNode``, optionally preceded by linear layers in ``nn.Sequential``.
 
 For direct feedback, pass ``torch.add`` or ``operator.add`` to
-``ElementWiseRecurrentContainer``. To route spikes between neurons, use a stateless
-module that FX traces as ``current + Linear(previous)``. Here the first neuron fires
-on step zero and excites the second neuron on step one, even though the external
-input is then zero.
+``ElementWiseRecurrentContainer``. Here a bias-free linear layer sends the first
+neuron's spike to the second neuron on the next step.
 
 .. code-block:: python
 
@@ -253,22 +246,11 @@ input is then zero.
         assert y1.tolist() == [[0., 1.]]
         assert not model(torch.zeros_like(x), None)[0].any()
 
-The graph starts with zero feedback and excludes live voltages, queues and spikes.
-Pass the returned state to continue across chunks. Calls update this dictionary
-in place. In inference under ``torch.no_grad()``, use ``copy.deepcopy(state)``
-before continuing to keep a snapshot. Pass ``None`` for a new sequence or batch.
+Keep weights fixed during replay. Each call updates ``state`` in place.
+Pass ``None`` to start a new sequence.
 
-The source projects the previous spike with the current weights. The imported
-graph stores the projected spike for the next step. Use a square, bias-free
-``nn.Linear`` or ``layer.Linear`` with finite weights. Parameters can still require
-gradients at export. Keep weights fixed during replay.
-
-Both linear feedback forms take ``[batch, features]``. ``LinearRecurrentContainer``
-can use different input and output widths. Export splits ``rc.weight`` at the
-input width and projects the current input and previous output separately.
-Only the current input receives the bias. The sum is mathematically equivalent
-to the original projection on concatenated inputs, but floating-point rounding
-can change spikes near threshold and affect later steps through feedback.
+Both linear feedback forms take ``[batch, features]``. Use
+``LinearRecurrentContainer`` for different input and output widths.
 
 From NIR to SpikingJelly
 ==========================

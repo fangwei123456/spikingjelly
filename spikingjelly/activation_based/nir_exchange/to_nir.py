@@ -115,7 +115,6 @@ def _feedback_projection(combine: Callable, path: str) -> Optional[nn.Linear]:
     linear = gm.get_submodule(project.target)
     if type(linear) not in _LINEAR:
         raise NotImplementedError(message)
-    # NIRTorch stores the projected spike, starting with a zero delivery.
     if linear.bias is not None or not torch.isfinite(linear.weight).all():
         raise NotImplementedError(
             f"'{path}.element_wise_function.{project.target}' requires a finite, "
@@ -195,8 +194,7 @@ class _ExportTracer(NIRTorchTracer):
         return output
 
     def _trace_recurrent(self, module: nn.Module, x: fx.Proxy) -> fx.Proxy:
-        # The drive has the shape of x in both containers. Trace only the body
-        # so FX sees an acyclic graph and the original y stays out of the file.
+        # Both drives preserve x's shape. Close the loop after FX tracing.
         name = self.path_of_module(module)
         body = module.sub_module
         layers = tuple(body) if type(body) is nn.Sequential else (body,)
@@ -268,7 +266,7 @@ class _RecurrentShapeProp(ShapeProp):
     def call_module(
         self, target: str, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> Any:
-        # Probe the cut loop from reset without recording a fictitious monitor step.
+        # Bypass hooks so shape inference adds no monitor records.
         module = self.fetch_attr(target)
         if isinstance(module, base.MemoryModule):
             module.reset()
@@ -406,7 +404,6 @@ class _ModuleMapper:
             if split_rc:
                 if any(not torch.isfinite(p).all() for p in linear.parameters()):
                     raise ValueError(f"'{path}.rc' requires finite weights and bias.")
-                # Separate reductions can round across the spike threshold.
                 current = prefix + "current"
                 wx, wy = np.split(_to_numpy(linear.weight), [n_in], axis=1)
                 graph.nodes[current] = (
@@ -673,18 +670,16 @@ def export_to_nir(
     ``AdaptiveAvgPool2d`` 按示例输入导出为固定窗口的 ``nir.AvgPool2d``。
     每个空间维的输出尺寸须为正且不超过输入尺寸，输入尺寸除以输出尺寸的余数须为 0 或 1。
 
-    实验性循环导出要求 ``eval()`` 和 ``step_mode="s"``。每个循环容器从一条边接收当前输入，
-    内部使用硬复位的 ``IFNode`` 或 ``LIFNode``，可在 ``nn.Sequential`` 中先执行若干
-    ``Linear`` 层。导出会在追踪循环体前检查其结构，推导形状时使用临时初态并跳过叶模块的前向钩子。
-    神经元须使用内置的确定性二值阈值发放。复位时 ``y=None`` 表示零反馈，
-    初始膜电位须为标量 ``v_reset``。图内反馈每步读取前一步的输出，不保存运行中的 ``y``。
+    循环导出（实验性）要求 ``eval()``、``step_mode="s"`` 和单条输入边。
+    循环体为硬复位的 ``IFNode`` 或 ``LIFNode``，可在 ``nn.Sequential`` 中前接
+    ``Linear`` 层。使用内置确定性二值发放函数，复位值为 ``y=None`` 和标量
+    ``v=v_reset``。形状推导使用临时初态并跳过叶模块的前向钩子。
 
-    * ``ElementWiseRecurrentContainer`` 支持 ``torch.add``、``operator.add`` 和
-      FX 可追踪为 ``current + Linear(previous)`` 的无状态模块。反馈线性层须无偏置，
-      权重有限。图会保留已投影的输出，重放时须保持权重不变。导出无需关闭梯度。
-    * ``LinearRecurrentContainer`` 按列拆分 ``rc`` 的权重，分别投影当前输入和上一步
-      输出，再将两者相加。偏置只用于当前输入。``rc`` 参数须有限。
-      浮点运算顺序变化可能改变阈值附近的发放，进而影响后续反馈。
+    * ``ElementWiseRecurrentContainer`` 支持 ``torch.add``、``operator.add`` 或
+      可由 FX 追踪为 ``current + Linear(previous)`` 的无状态模块。投影须无偏置，
+      权重有限且在重放期间固定。
+    * ``LinearRecurrentContainer`` 分别投影当前输入和上一步输出，仅对当前输入加偏置。
+      ``rc`` 参数须有限。
 
     :param net: 需要转换的 SpikingJelly / PyTorch 模型
     :type net: torch.nn.Module
@@ -694,10 +689,8 @@ def export_to_nir(
         循环线性投影接收 ``[B, F]``，其中 ``B`` 为批量大小，``F`` 为正的特征数。
     :type example_input: torch.Tensor
 
-    :param save_path: 转换后的 NIR 图保存路径。如果不为 ``None``，函数会将 NIR 图写入指定的
-        HDF5 文件。默认为 ``None``，即不保存。导出会解析符号链接，在目标目录中
-        暂存文件，序列化成功后原子替换目标。目录须可写。在 POSIX 上，文件只读
-        不能阻止目录允许的替换。其他硬链接和已打开的文件句柄仍指向原文件。
+    :param save_path: HDF5 路径，默认 ``None`` 表示不保存。解析符号链接后原子替换目标。
+        目标目录须可写。POSIX 下即使目标只读也可能被替换，其他硬链接和已打开的句柄仍指向旧文件。
     :type save_path: Optional[Union[str, Path]]
 
     :param dt: 有限正时间步长，单位为秒，默认 ``1e-4``。神经元时间常量仍以秒保存。
@@ -756,25 +749,18 @@ def export_to_nir(
     Each spatial output size must be positive and at most the input size.
     Dividing input by output size must leave a remainder of zero or one.
 
-    Experimental recurrent export requires ``eval()`` and ``step_mode="s"``.
-    Each container receives the current input on one edge. Its body is a
-    hard-reset ``IFNode`` or ``LIFNode``, optionally preceded by ``Linear`` layers
-    in ``nn.Sequential``. Export checks the body structure before tracing it.
-    Shape inference uses temporary reset states and skips
-    leaf forward hooks. Use a built-in deterministic binary threshold function.
-    Reset values must be ``y=None`` (zero feedback) and scalar ``v=v_reset``.
-    Feedback reads the previous output each step.
-    The file excludes the source model's live ``y``.
+    Recurrent export (experimental) requires ``eval()``, ``step_mode="s"`` and one
+    input edge per block. Use a hard-reset ``IFNode`` or ``LIFNode``, optionally
+    preceded by ``Linear`` layers in ``nn.Sequential``. Use a built-in deterministic
+    binary threshold and reset values ``y=None`` and scalar ``v=v_reset``.
+    Shape inference uses temporary reset states and skips leaf forward hooks.
 
-    * ``ElementWiseRecurrentContainer`` accepts ``torch.add``, ``operator.add`` or
-      a stateless module that FX traces as ``current + Linear(previous)``.
-      The feedback layer requires no bias and finite weights. Keep the weights
-      fixed during replay because the graph retains the projected output.
-      Gradients can stay enabled at export.
-    * ``LinearRecurrentContainer`` splits the columns of ``rc.weight`` to project
-      the current input and previous output separately, then sums the results.
-      Only the current input receives the bias. The ``rc`` parameters must be
-      finite. Rounding near threshold can change spikes and subsequent feedback.
+    * ``ElementWiseRecurrentContainer`` accepts ``torch.add``, ``operator.add`` or a
+      stateless module that FX traces as ``current + Linear(previous)``. Use a
+      bias-free projection with finite weights held fixed during replay.
+    * ``LinearRecurrentContainer`` projects the current input and previous output
+      separately. Only the input projection uses the bias. All ``rc`` parameters
+      must be finite.
 
     :param net: the SpikingJelly / PyTorch model to convert
     :type net: torch.nn.Module
@@ -786,13 +772,10 @@ def export_to_nir(
         positive feature count ``F``.
     :type example_input: torch.Tensor
 
-    :param save_path: the path to save the converted NIR graph. If not ``None``,
-        the NIR graph will be written to the specified HDF5 file. The default
-        ``None`` skips saving. Export resolves symbolic links, stages the file in
-        the writable target directory and atomically replaces the target after
-        successful serialization. On POSIX, a read-only file can be replaced
-        when directory permissions allow it. Other hard links and open handles
-        still refer to the original file.
+    :param save_path: HDF5 path. The default ``None`` skips saving. Export follows
+        symlinks and atomically replaces the target in its writable directory.
+        On POSIX, even read-only files may be replaced. Other hard links and
+        open handles retain the old file.
     :type save_path: Optional[Union[str, Path]]
 
     :param dt: finite positive step duration in seconds, default ``1e-4``. Neuron
@@ -862,7 +845,6 @@ def export_to_nir(
             mapper.close_recurrent_loops(gm, graph, tracer)
 
     if save_path is not None:
-        # Stage on the same filesystem so failed serialization preserves the old file.
         path = Path(save_path).resolve()
         with TemporaryDirectory(dir=path.parent) as directory:
             staged = Path(directory) / path.name

@@ -429,7 +429,7 @@ def test_recurrent_projection_requires_zero_initial_delivery(tmp_path: Path):
         layer.ElementWiseRecurrentContainer(neuron.IFNode(), combine)
     ).eval()
     x = torch.zeros(1, 1)
-    assert net(x).item() == 1  # A zero-initialized delivery would miss this spike.
+    assert net(x).item() == 1
     path = tmp_path / "bias.nir"
     path.write_bytes(b"previous")
     with pytest.raises(
