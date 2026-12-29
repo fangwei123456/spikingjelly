@@ -119,6 +119,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.learning
 
 - FPTT replay starts from the step's incoming memories and restores registered state and voltage history even on failure.
+- FPTT clears stored auxiliary gradients for frozen parameters so they cannot affect updates after unfreezing.
 - FPTT copies auxiliary gradients before in-place clearing and sums the penalty across parameter elements. Retune `alpha` if you used the per-tensor mean.
 
 #### spikingjelly.activation_based.functional

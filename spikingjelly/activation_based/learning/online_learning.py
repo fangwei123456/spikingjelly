@@ -253,7 +253,7 @@ class FPTTRegularizer:
         :param state_dict: 相同 ``alpha`` 和参数顺序下保存的正则器状态。按当前参数的
             设备和类型复制并替换运行平均和辅助梯度。
         :type state_dict: dict
-        :raises ValueError: 系数、参数数量或形状不匹配。
+        :raises ValueError: 系数、参数数量或形状不匹配，或平均值及非空梯度中含非张量。
         :raises KeyError: 缺少必需字段。
 
         ----
@@ -266,7 +266,8 @@ class FPTTRegularizer:
             parameter order. Replace averages and gradients with copies on
             the device and dtype of each current parameter.
         :type state_dict: dict
-        :raises ValueError: Coefficient, parameter count or shape mismatch.
+        :raises ValueError: Coefficient, parameter count or shape mismatch,
+            or an average or non-None gradient is not a tensor.
         :raises KeyError: A required field is missing.
         """
         if state_dict["alpha"] != self.alpha:
@@ -275,6 +276,8 @@ class FPTTRegularizer:
         for p, avg, g in zip(
             self._params, state_dict["averages"], state_dict["gradients"], strict=True
         ):
+            if not torch.is_tensor(avg) or (g is not None and not torch.is_tensor(g)):
+                raise ValueError("FPTT averages and non-None gradients must be tensors")
             if avg.shape != p.shape or (g is not None and g.shape != p.shape):
                 raise ValueError("FPTT state shape differs from the parameter shape")
             averages.append(avg.detach().to(p, copy=True))

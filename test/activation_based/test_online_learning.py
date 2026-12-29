@@ -774,6 +774,9 @@ def test_fptt_checkpoint_restores_both_terms_and_checks_layout():
             restored.load_state_dict({**state, name: state[name][:1]})
         with pytest.raises(ValueError):
             restored.load_state_dict({**state, name: state[name][::-1]})
+        with pytest.raises(ValueError, match="tensor"):
+            restored.load_state_dict({**state, name: (state[name][0], 0.0)})
+    torch.testing.assert_close(restored.state_dict(), reg.state_dict())
 
 
 @pytest.mark.parametrize("bias", [False, True])
