@@ -130,6 +130,69 @@ class _ProjectedLIF(neuron.BaseNode, base.SingleStepModule):
         states: tuple[object, ...],
         **kwargs: object,
     ) -> tuple[tuple[torch.Tensor, ...], tuple[object, ...]]:
+        r"""
+        **API Language** - :ref:`中文 <projected-lif-step-cn>` | :ref:`English <projected-lif-step-en>`
+
+        ----
+
+        .. _projected-lif-step-cn:
+
+        * **中文**
+
+        用显式状态计算一步投影和 LIF 动力学。训练时更新资格迹并分离步前电压，
+        评估时仅更新电压。输入状态、模块登记记忆及 ``v_seq`` 均不被改写。
+
+        :param inputs: 单元素元组 ``(x,)``。浮点张量 ``x`` 非空，Linear 输入为
+            ``[N, ..., in_features]``，卷积输入为 ``[N, C, *spatial]``。
+            设备和类型须与投影运算兼容。
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: 按登记顺序传入完整状态。OTTT 为 ``(v, trace)``，DPET 为
+            ``(v, trace, phi_next)``，有投影偏置时追加标量 ``bias_trace``。
+            ``v`` 初始为浮点数，初始化后与投影输出同形。``trace`` 与输入同形，
+            ``phi_next`` 为 ``[N]``；所有迹初始为 ``None``。
+            附加登记状态排在末尾并原样传回。
+        :type states: tuple[object, ...]
+        :param kwargs: 保留的关键字参数，当前实现忽略它们。
+        :type kwargs: object
+        :return: ``((spike,), next_states)``。脉冲与投影电流同形、同设备及类型。
+            新状态顺序不变，评估时迹保持传入值。
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: 状态数量、形状或布局无效，输入为空或维数无效，
+            或投影步进模式及 DPET 替代函数配置无效。
+        :raises TypeError: DPET 替代函数类型不受支持。
+
+        ----
+
+        .. _projected-lif-step-en:
+
+        * **English**
+
+        Compute one projection and LIF step from explicit states. Training updates
+        eligibility traces and detaches incoming voltage. Evaluation advances only
+        voltage. Input states, registered module memories and ``v_seq`` stay intact.
+
+        :param inputs: One-element tuple ``(x,)`` containing a nonempty floating
+            tensor. Linear takes ``[N, ..., in_features]`` and convolutions take
+            ``[N, C, *spatial]``. Device and dtype must support the projection.
+        :type inputs: tuple[torch.Tensor, ...]
+        :param states: Full state tuple in registration order. OTTT uses
+            ``(v, trace)`` and DPET uses ``(v, trace, phi_next)``, followed by a
+            scalar ``bias_trace`` when the projection has a bias. Voltage starts
+            as a float and materializes with the projection output shape.
+            ``trace`` matches the input shape and ``phi_next`` has shape ``[N]``.
+            All traces start as ``None``. Additional registered states follow
+            these slots and pass through unchanged.
+        :type states: tuple[object, ...]
+        :param kwargs: Reserved keyword arguments, currently ignored.
+        :type kwargs: object
+        :return: ``((spike,), next_states)``. Spikes match the projected current's
+            shape, device and dtype. State order is preserved. Evaluation keeps
+            the supplied traces unchanged.
+        :rtype: tuple[tuple[torch.Tensor, ...], tuple[object, ...]]
+        :raises ValueError: Invalid state count, shape or layout, empty input or
+            invalid input dimensions, projection step mode or DPET surrogate settings.
+        :raises TypeError: Unsupported DPET surrogate type.
+        """
         if len(states) != len(self._memories):
             raise ValueError(
                 f"{self._get_name()} expected {len(self._memories)} states, "
