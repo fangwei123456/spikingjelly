@@ -11,6 +11,8 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_flatten
 from torch.utils.module_tracker import ModuleTracker
 
+from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
+
 _arrow = chr(0x2937)
 
 
@@ -831,6 +833,17 @@ class _CounterMode:
             if active_modules is None
             else active_modules
         )
+        # Training pairs run the projection without its module hooks.
+        if counter.ignore_modules and func in (
+            torch.ops.aten.mm.default,
+            torch.ops.aten.addmm.default,
+            torch.ops.aten.convolution.default,
+        ):
+            active_modules = active_modules | {
+                module.projection
+                for module in active_modules
+                if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training
+            }
         if any(
             isinstance(module, tuple(counter.ignore_modules))
             for module in active_modules

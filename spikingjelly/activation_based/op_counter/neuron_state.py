@@ -104,11 +104,6 @@ _STATE_COPY_OPS = {
     aten._to_copy.default,
 }
 
-_STATE_MATERIALIZATION_OPS = {
-    aten.full_like.default,
-    aten.zeros_like.default,
-}
-
 _REGISTERED_NEURON_STATES = {
     "sj_if": (1,),
     "sj_lif": (1,),
@@ -393,8 +388,8 @@ class NeuronStateCounter(BaseCounter):
         self._functional_state_refs = live_refs
         state_tensor_keys.update(_storage_key(tensor) for tensor in live_states)
 
-        # BaseNode materializes a float voltage even when other states are live.
-        if func in _STATE_MATERIALIZATION_OPS and (
+        # BaseNode initializes scalar voltages with full_like.
+        if func is aten.full_like.default and (
             not state_tensor_keys
             or any(isinstance(m._memories.get("v"), float) for m in active_base_nodes)
         ):

@@ -104,13 +104,15 @@ def test_scalar_counter_does_not_turn_scratch_space_into_voltage():
         def single_step_forward(self, x):
             return torch.zeros_like(x) + x
 
-    node = WithScratch()
-    node.v = torch.ones(2, 3)
-    node.register_memory("steps", 0)
-    counter = op_counter.NeuronStateCounter()
-    with op_counter.DispatchCounterMode([counter]):
-        node(torch.randn(2, 3))
-    assert counter.get_total() == 0
+    for initial_voltage in (0.0, torch.ones(2, 3)):
+        node = WithScratch()
+        node.v = initial_voltage
+        node.register_memory("steps", 0)
+        node.register_memory("aux", torch.tensor(0.0))
+        counter = op_counter.NeuronStateCounter()
+        with op_counter.DispatchCounterMode([counter]):
+            node(torch.randn(2, 3))
+        assert counter.get_total() == 0
 
 
 def test_neuron_state_counter_toy_clif_tracks_state_nonlinearity():

@@ -190,6 +190,7 @@ spikingjelly.activation_based.op_counter
 - Lemaire energy estimation accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
 - Lemaire requires OTTT and DPET pairs in evaluation mode and warns about omitted projection energy when ``strict=False`` encounters a training pair.
 - Corrected first-step neuron state counts across layers and included training-mode OTTT and DPET projection reads in Simple Energy.
+- Ignoring an online projection now also excludes its training arithmetic, and neuron state counts exclude temporary zero tensors.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
