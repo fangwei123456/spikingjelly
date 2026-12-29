@@ -266,6 +266,12 @@ in the relevant process group observes a strictly binary input. ``split_fn`` mus
 return at least two non-overlapping registered descendants, or an empty tuple when
 it does not apply. ``can_chunk`` should accept only modules that are safe to split along time.
 
+In the CIFAR10-DVS example, resized frames can contain fractions and values above
+one. A non-binary probe keeps the first VGG block's input uncompressed while
+allowing bit compression of spikes between blocks. Use ``--model.compress_x false``
+to disable compression while keeping checkpointing. The search revisits the
+children of a split block, so the example returns ``()`` for every non-``VGGBlock`` module.
+
 Levels 2-4 run forward and backward repeatedly. They are intended as a one-time
 search before training and require both the model and sample on CUDA. After each
 trial, memopt restores random-number state, buffers, neuron state, and existing

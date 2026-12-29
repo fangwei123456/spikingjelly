@@ -1,4 +1,3 @@
-import torch
 import torch.nn as nn
 from data_module import CIFAR10DVSDataModule
 from lightning.pytorch import callbacks
@@ -9,8 +8,7 @@ from lightning_callbacks import (
     SamplePerSecondCallback,
 )
 from lightning_modules import ClassificationLightningModule
-from models import VGGBlock
-from spikingjelly.activation_based import memopt, neuron
+from models import _optimize_vgg_memory
 
 
 class CIFAR10DVSLightningModule(ClassificationLightningModule):
@@ -23,15 +21,12 @@ class CIFAR10DVSLightningModule(ClassificationLightningModule):
         self.memopt_compress_inputs = compress_x
 
     def on_fit_start(self) -> None:
-        dummy = torch.zeros(32, self.T, 2, 48, 48, device=self.device)
-        memopt.optimize_memory(
+        _optimize_vgg_memory(
             self.net,
-            VGGBlock,
-            lambda current: current(dummy),
+            T=self.T,
+            device=self.device,
             level=self.memopt_level,
-            compress=self.memopt_compress_inputs,
-            split_fn=lambda module: (module.proj_bn, module.neuron),
-            can_chunk=lambda module: isinstance(module, neuron.BaseNode),
+            compress_x=self.memopt_compress_inputs,
         )
 
 

@@ -216,6 +216,7 @@ spikingjelly.activation_based.layer
 spikingjelly.activation_based.examples
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- The CIFAR10-DVS memopt example preserves non-binary input frames during checkpointing and stops spatial splitting at each VGG block's children.
 - A2C and spiking A2C now weight each action by its own advantage in the policy loss.
 - Importing CartPole examples preserves the caller's random seeds and cuDNN settings.
 - ``SubprocVecEnv`` rejects mismatched action counts before any worker advances, preventing hangs.

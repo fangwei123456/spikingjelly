@@ -3,7 +3,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import layer, neuron, surrogate, functional
+from spikingjelly.activation_based import functional, layer, memopt, neuron, surrogate
 
 
 class VGGBlock(nn.Module):
@@ -32,6 +32,26 @@ class VGGBlock(nn.Module):
 
     def forward(self, x_seq):
         return self.neuron(self.proj_bn(x_seq))
+
+
+def _optimize_vgg_memory(
+    net: nn.Module, T: int, device: torch.device, level: int, compress_x: bool
+) -> None:
+    # Probe with non-binary frames without advancing the training RNG.
+    dummy = torch.rand(
+        32, T, 2, 48, 48, device=device, generator=torch.Generator(device=device)
+    )
+    memopt.optimize_memory(
+        net,
+        VGGBlock,
+        lambda current: current(dummy),
+        level=level,
+        compress=compress_x,
+        split_fn=lambda module: (
+            (module.proj_bn, module.neuron) if isinstance(module, VGGBlock) else ()
+        ),
+        can_chunk=lambda module: isinstance(module, neuron.BaseNode),
+    )
 
 
 class CIFAR10DVSVGG(nn.Module):

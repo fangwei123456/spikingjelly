@@ -8,7 +8,11 @@ from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
     CheckpointWrapper,
 )
 
-from spikingjelly.activation_based import base, layer, memopt
+from spikingjelly.activation_based import base, functional, layer, memopt
+from spikingjelly.activation_based.examples.memopt.models import (
+    VGGBlock,
+    _optimize_vgg_memory,
+)
 from spikingjelly.activation_based.memopt import pipeline
 
 
@@ -233,6 +237,35 @@ def _split(module):
 
 def _wrapper_count(model):
     return sum(isinstance(module, CheckpointWrapper) for module in model.modules())
+
+
+@pytest.mark.parametrize("level, compress_x", [(1, True), (1, False), (2, True)])
+def test_cifar10_dvs_preserves_nonbinary_frames(monkeypatch, level, compress_x):
+    torch.manual_seed(2026)
+    model = nn.Sequential(VGGBlock(2, 4, 3, 1, 1), VGGBlock(4, 4, 3, 1, 1))
+    functional.set_step_mode(model, "m")
+    reference = copy.deepcopy(model)
+    frames = torch.rand(2, 3, 2, 8, 8) * 3
+    # Accept every spatial split so the search revisits both children on CPU.
+    monkeypatch.setattr(
+        pipeline,
+        "_measure_peak",
+        lambda current, example: 100 / _wrapper_count(current),
+    )
+    _optimize_vgg_memory(
+        model, T=2, device=frames.device, level=level, compress_x=compress_x
+    )
+    assert _wrapper_count(model) == (2 if level == 1 else 4)
+    if level == 1:
+        compressor = pipeline._checkpoint_options(model[1])["compressor"]
+        assert (compressor is not None) == compress_x
+
+    actual, expected = model(frames), reference(frames)
+    torch.testing.assert_close(actual, expected)
+    actual.sum().backward()
+    expected.sum().backward()
+    for param, ref in zip(model.parameters(), reference.parameters(), strict=True):
+        torch.testing.assert_close(param.grad, ref.grad)
 
 
 def test_level_two_replaces_outer_checkpoint_with_descendant_checkpoints(monkeypatch):
