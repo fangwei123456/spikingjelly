@@ -837,7 +837,9 @@ class _CounterMode:
         if counter.ignore_modules and func in (
             torch.ops.aten.mm.default,
             torch.ops.aten.addmm.default,
+            torch.ops.aten.bmm.default,
             torch.ops.aten.convolution.default,
+            torch.ops.aten.convolution_backward.default,
         ):
             active_modules = active_modules | {
                 module.projection

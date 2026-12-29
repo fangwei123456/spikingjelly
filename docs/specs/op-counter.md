@@ -34,7 +34,8 @@ depends-on: [neuron]
   training and the projection itself during evaluation. The neuron state counter
   tracks each layer's initial voltage even when other state tensors are live.
 - Dispatch ignore rules also apply to a training pair's functional matrix or
-  convolution operation when the projection type is ignored. Neuron operations
+  convolution operation, including batched matmul and convolution backward,
+  when the projection type is ignored. Neuron operations
   remain counted. Scalar voltage detection follows BaseNode's `full_like`
   initialization and does not classify `zeros_like` scratch tensors as state.
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
