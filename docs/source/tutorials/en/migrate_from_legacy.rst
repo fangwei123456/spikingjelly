@@ -20,6 +20,9 @@ Migrating 2.1.0 online learning models
   An ordinary readout no longer receives traces. BN and random layers run once per
   step, so training results can change. Place training BN after a pair or use SLTT
   where you need to retain Conv → BN → LIF.
+* Replace ``fptt_online_training_init_w_ra`` and ``fptt_online_training`` with
+  :ref:`FPTTRegularizer <fptt-loop>`. Run the main update and auxiliary replay
+  in your training loop.
 * Replace ``ottt_online_training`` with a :ref:`training loop <online-learning-loop>`.
   Call ``backward()`` and ``functional.detach_net(model)`` each step. Update every step
   for the former ``online=True`` or once per sequence for ``online=False``.
@@ -114,10 +117,8 @@ checkpoint keys against the linked APIs.
       - Delete them
     * - ``MSTDPLearner(..., batch_size=...)``
       - Delete ``batch_size``; call ``reset()`` before the batch size changes
-    * - FPTT imports and old STDP example paths
-      - ``spikingjelly.activation_based.learning.online_learning``
-
-        STDP examples live in
+    * - Old STDP example paths
+      - Use
         ``spikingjelly.activation_based.examples.plasticity.{stdp_trace,mstdp,mstdpet,stdp_mnist}``
     * - Tempotron ``T``/``ret_type``, dense-spike forward, ``mse_loss`` and the
         checkpoint key ``model.summation_layer.weight``

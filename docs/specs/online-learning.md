@@ -72,7 +72,7 @@ Conv → LIF → BN，或权重标准化投影。框架不移动 BN，不按注�
 - **训练调度独立。** 模型决定每一处的资格迹，调用方决定在哪一步计算损失、
   反传和更新。论文基础设置逐步反传，参数在整个序列内固定，序列末更新一次。
   缺失的未来误差信号不会由局部迹恢复。LTD、膜电位正则、反传采样属于训练方案，
-  不进入基础层。FPTT 和局部可塑性的调用接口保持原样。
+  不进入基础层。局部可塑性的调用接口保持原样。
 - **一次迁移。** 旧输出协议、对应容器、模型组装、训练示例和导出一起切换，
   避免旧代码在缺少迹的情况下无声训练。迁移和回退都在序列边界进行。
 
@@ -83,11 +83,28 @@ Conv → LIF → BN，或权重标准化投影。框架不移动 BN，不按注�
 交给 `BaseNode` 初始化电压。单传 `(v,)` 会漏掉迹及附加状态。单独嵌套一个 LIF
 会改变既有状态顺序，还要为 DPET 额外传出放电前电压，因此保留无状态动力学函数。
 
-FPTT 辅助计算需要上一时刻的状态和主前向刚采样的序列掩码。按固定布局保存入站
-状态，辅助前向、损失和反传在临时绑定内执行，退出时恢复主前向结果及电压历史。
-直接替换各层的记忆字典会在异常时留下辅助状态，且无法恢复队列对象。
-此保证不覆盖参数更新、BN 缓冲区、随机数和用户钩子。用含队列和监控的网络验证
-正常与异常退出，比较原训练轨迹和检查点，必要时在序列边界回退完整版本。
+### FPTT 动态正则化
+
+旧训练函数接管优化器和整段序列，用户很难在主更新前加入梯度裁剪，或在分布式
+训练中控制反传。单个损失函数也拿不到更新后的权重。按
+[Kag 与 Saligrama 的算法 2](https://proceedings.mlr.press/v139/kag21a/kag21a.pdf#page=5)
+将两次反传之间的状态交给 `learning.FPTTRegularizer(optimizer, alpha)`。
+它是与优化器参数顺序绑定的普通对象。网络重置不应清除跨序列的平均参数。
+
+1. 初始化时按优化器顺序独立复制权重作为 $\bar W$。每段序列开始调用
+   `start_sequence()` 将上一辅助梯度 $g$ 置零，保留平均参数。
+2. 非末步在主前向前用 `snapshot(model)` 保存步前状态。主损失加
+   `penalty()` 即 $\alpha\lVert W-\bar W-g/(2\alpha)\rVert^2/2$，
+   全部元素求和。调用方反传、按需裁剪、更新参数、对整网断图。
+3. 非末步清梯度后，在快照上下文内用新权重、同一输入和目标，仅对任务损失
+   再反传。调用方负责清除旧梯度、同步和解除缩放。退出后调用 `update()`
+   读取辅助梯度，更新 $\bar W\leftarrow(\bar W+W)/2-g/(2\alpha)$。
+   冻结参数保留平均值，未用参数的梯度按零处理。末步只执行主更新。
+
+重放使用步前状态的断图副本，复用主前向首次采样的序列掩码。辅助前向、损失
+和反传都在临时绑定内执行，正常或异常退出均恢复主状态、队列对象与电压历史。
+此保证不覆盖参数更新、BN 缓冲区、随机数和用户钩子。选用显式反传使普通 DDP
+能够同步两次梯度。使用 `autograd.grad` 会绕过此路径。
 
 ## 归属与依赖
 
@@ -96,8 +113,8 @@ FPTT 辅助计算需要上一时刻的状态和主前向刚采样的序列掩码
 | [layer.online_learning](../../spikingjelly/activation_based/layer/online_learning.py) | 持有投影、输入迹、LIF 电压及衰减状态，执行投影反向 |
 | [neuron.online_learning](../../spikingjelly/activation_based/neuron/online_learning.py) | 独立的单步 SLTT 神经元，无权重迹 |
 | [functional.neuron](../../spikingjelly/activation_based/functional/neuron.py)、[surrogate](../../spikingjelly/activation_based/surrogate.py) | 无状态的充电、放电、重置和替代梯度 |
-| [learning.online_learning](../../spikingjelly/activation_based/learning/online_learning.py) | FPTT 的动态正则、参数更新和辅助重放 |
-| [examples.online_learning](../../spikingjelly/activation_based/examples/online_learning.py) | CIFAR-100 上三种规则的逐步反传、断图和序列末更新 |
+| [learning.online_learning](../../spikingjelly/activation_based/learning/online_learning.py) | FPTT 的动态正则、平均参数和重放快照 |
+| [examples.online_learning](../../spikingjelly/activation_based/examples/online_learning.py) | CIFAR-100 的训练循环、反传、裁剪、参数更新和断点续训 |
 | [model.spiking_vggws_ottt](../../spikingjelly/activation_based/model/spiking_vggws_ottt.py) | 配对位置、池化、缩放、Dropout 和读出 |
 
 采用 *Dynamics-Projected Eligibility Traces for Online Training of Spiking Neural

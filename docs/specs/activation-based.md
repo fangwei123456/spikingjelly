@@ -172,8 +172,8 @@ optimization through model builders.
 
 ## Other modules
 
-- **`learning`** holds local plasticity learners and the FPTT training loop.
-  Callers schedule SLTT, OTTT and DPET updates. Plasticity transitions take activity, optional reward
+- **`learning`** holds local plasticity learners and the FPTT regularizer.
+  Callers schedule the parameter updates. Plasticity transitions take activity, optional reward
   and explicit traces. They preserve any synapse states following the local
   traces because the recorded activities already include the synapse output.
   The three learners share monitor setup, reset and cleanup. Only `step`

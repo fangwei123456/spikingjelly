@@ -8,10 +8,7 @@ import torch.nn as nn
 
 from spikingjelly.activation_based import base, layer, memopt, neuron, surrogate
 from spikingjelly.activation_based.functional.net_config import reset_net
-from spikingjelly.activation_based.learning.online_learning import (
-    fptt_online_training,
-    fptt_online_training_init_w_ra,
-)
+from spikingjelly.activation_based.learning import FPTTRegularizer
 from spikingjelly.activation_based.model.spiking_vggws_ottt import OTTTSpikingVGG
 
 
@@ -30,7 +27,12 @@ def test_learning_public_locations_preserve_plasticity_and_remove_old_training_p
     ):
         assert not hasattr(learning, name)
         assert not hasattr(learning.plasticity, name)
-    assert not hasattr(learning.online_learning, "ottt_online_training")
+    for name in (
+        "ottt_online_training",
+        "fptt_online_training",
+        "fptt_online_training_init_w_ra",
+    ):
+        assert not hasattr(learning.online_learning, name)
     for name in learning.online_learning.__all__:
         assert not hasattr(functional, name)
     assert (
@@ -631,35 +633,10 @@ def test_ottt_vgg_plain_neurons_keep_separate_projections_and_legacy_keys(pair):
         OTTTSpikingVGG(**kwargs, light_classifier=False)
 
 
-def test_fptt_does_not_silently_skip_parameters_missing_from_w_ra():
-    model = nn.Linear(2, 1)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-
-    with pytest.raises(IndexError):
-        fptt_online_training(
-            model,
-            optimizer,
-            x_seq=torch.ones(1, 1, 2),
-            target_seq=torch.ones(1, 1, 1),
-            f_loss_t=nn.functional.mse_loss,
-            alpha=0.1,
-            w_ra=[],
-        )
-
-
-def test_fptt_running_average_starts_from_independent_parameter_snapshots():
-    model = nn.Linear(2, 1)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    snapshots = fptt_online_training_init_w_ra(optimizer)
-    original = [snapshot.clone() for snapshot in snapshots]
-
-    with torch.no_grad():
-        for parameter in model.parameters():
-            parameter.add_(1.0)
-
-    for snapshot, expected, parameter in zip(snapshots, original, model.parameters()):
-        assert snapshot.data_ptr() != parameter.data_ptr()
-        torch.testing.assert_close(snapshot, expected)
+@pytest.mark.parametrize("alpha", [0.0, -1.0, math.inf, math.nan])
+def test_fptt_requires_positive_finite_alpha(alpha):
+    with pytest.raises(ValueError, match="alpha"):
+        FPTTRegularizer(torch.optim.SGD(nn.Linear(2, 1).parameters(), lr=0.1), alpha)
 
 
 @pytest.mark.parametrize("dtype", [torch.float64, torch.float32])
@@ -717,12 +694,8 @@ def test_fptt_updates_parameters_and_running_average():
     with torch.no_grad():
         model.weight.fill_(0.5)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    # zero_grad(set_to_none=False) clears .grad in place, which must not reach the
-    # gradient snapshot FPTT keeps for the next step.
-    optimizer.zero_grad = lambda set_to_none=True: torch.optim.SGD.zero_grad(
-        optimizer, set_to_none=False
-    )
-    w_ra = fptt_online_training_init_w_ra(optimizer)
+    alpha = 0.3
+    reg = FPTTRegularizer(optimizer, alpha)
     x_seq = torch.tensor(
         [[[1.0, -0.5]], [[2.0, 1.0]], [[0.5, 1.0]]], dtype=torch.double
     )
@@ -730,7 +703,6 @@ def test_fptt_updates_parameters_and_running_average():
     weight = model.weight.detach().clone()
     average = weight.clone()
     previous_gradient = 0.0
-    alpha = 0.3
     for t, (x, target) in enumerate(zip(x_seq, targets)):
         gradient = 2 * (x @ weight.T - target) * x
         gradient += alpha * (weight - average) - previous_gradient / 2
@@ -739,48 +711,60 @@ def test_fptt_updates_parameters_and_running_average():
             previous_gradient = 2 * (x @ weight.T - target) * x
             average = (average + weight) / 2 - previous_gradient / (2 * alpha)
 
-    fptt_online_training(
-        model, optimizer, x_seq, targets, nn.functional.mse_loss, alpha, w_ra
-    )
-    torch.testing.assert_close(model.weight, weight)
-    torch.testing.assert_close(w_ra[0], average)
+        optimizer.zero_grad(set_to_none=False)
+        (nn.functional.mse_loss(model(x), target) + reg.penalty()).backward()
+        optimizer.step()
+        torch.testing.assert_close(model.weight, weight)
+        if t < 2:
+            optimizer.zero_grad(set_to_none=False)
+            nn.functional.mse_loss(model(x), target).backward()
+            reg.update()
+        torch.testing.assert_close(reg.state_dict()["averages"][0], average)
 
 
-def test_fptt_preserves_frozen_parameter_and_running_average():
-    model = nn.Sequential(
-        nn.Linear(1, 1, bias=False), nn.Linear(1, 1, bias=False)
-    ).double()
+def test_fptt_freeze_unused_and_sequence_boundary():
+    first, second = nn.Parameter(torch.tensor([1.0])), nn.Parameter(torch.tensor([2.0]))
+    opt = torch.optim.SGD([{"params": [first]}, {"params": [second]}], lr=0.1)
+    reg = FPTTRegularizer(opt, alpha=0.5)
     with torch.no_grad():
-        model[0].weight.fill_(0.5)
-        model[1].weight.fill_(0.8)
-    optimizer = torch.optim.SGD(
-        [{"params": model[0].parameters()}, {"params": model[1].parameters()}], lr=0.1
-    )
-    averages = fptt_online_training_init_w_ra(optimizer)
-    x = torch.tensor([1.0, 2.0, 0.5], dtype=torch.double).reshape(3, 1, 1)
-    targets = torch.tensor([0.2, 0.8, -0.1], dtype=torch.double).reshape(3, 1, 1)
-    fptt_online_training(
-        model, optimizer, x, targets, nn.functional.mse_loss, 0.3, averages
-    )
-    model[0].requires_grad_(False)
-    reference = copy.deepcopy(model)
-    reference_optimizer = torch.optim.SGD(reference[1].parameters(), lr=0.1)
-    reference_averages = [averages[1].clone()]
-    frozen_snapshot = model[0].weight.detach().clone()
-    trainable_snapshot = model[1].weight.detach().clone()
-    average_snapshot = averages[0].clone()
-    assert not torch.equal(frozen_snapshot, average_snapshot)
-    for net, opt, state in [
-        (reference, reference_optimizer, reference_averages),
-        (model, optimizer, averages),
-    ]:
-        fptt_online_training(net, opt, x, targets, nn.functional.mse_loss, 0.3, state)
-    torch.testing.assert_close(model[0].weight, frozen_snapshot, rtol=0, atol=0)
-    torch.testing.assert_close(model[1].weight, reference[1].weight, rtol=0, atol=0)
-    torch.testing.assert_close(averages[0], average_snapshot, rtol=0, atol=0)
-    torch.testing.assert_close(averages[1], reference_averages[0], rtol=0, atol=0)
-    assert model[0].weight.grad is None
-    assert not torch.equal(model[1].weight, trainable_snapshot)
+        first.add_(2)
+        second.add_(4)
+    assert reg.penalty().item() == 5
+    first.requires_grad_(False)
+    reg.update()
+    a, b = reg.state_dict()["averages"]
+    assert a.item() == 1 and b.item() == 4
+    second.grad = torch.tensor([1.0])
+    reg.update()
+    opt.zero_grad(set_to_none=False)
+    assert reg.state_dict()["averages"][1].item() == 4
+    assert torch.autograd.grad(reg.penalty(), second)[0].item() == 0.5
+    reg.start_sequence()
+    assert torch.autograd.grad(reg.penalty(), second)[0].item() == 1
+    assert first.grad is None
+
+
+def test_fptt_checkpoint_restores_both_terms_and_checks_layout():
+    model = nn.Linear(2, 1)
+    opt = torch.optim.SGD(model.parameters(), lr=0.1)
+    reg = FPTTRegularizer(opt, alpha=0.3)
+    model(torch.tensor([[1.0, 2.0]])).sum().backward()
+    opt.step()
+    opt.zero_grad()
+    model(torch.tensor([[3.0, 4.0]])).sum().backward()
+    reg.update()
+    state = reg.state_dict()
+    restored = FPTTRegularizer(opt, alpha=0.3)
+    restored.load_state_dict(state)
+    torch.testing.assert_close(restored.penalty(), reg.penalty())
+    restored.start_sequence()
+    reg.start_sequence()
+    torch.testing.assert_close(restored.penalty(), reg.penalty())
+    for name in ("averages", "gradients"):
+        with pytest.raises(ValueError):
+            restored.load_state_dict({**state, name: state[name][:1]})
+        with pytest.raises(ValueError):
+            restored.load_state_dict({**state, name: state[name][::-1]})
 
 
 @pytest.mark.parametrize("bias", [False, True])
@@ -834,139 +818,72 @@ def test_online_dropconnect_reuses_mask_with_current_parameters(monkeypatch, bia
     assert len(draws) == (4 if bias else 2)
 
 
-def test_fptt_auxiliary_forward_starts_from_incoming_state():
-    model = nn.Sequential(
-        layer.Delay(delay_steps=1, step_mode="s"),
-        nn.Linear(1, 1, bias=False),
-    )
-    with torch.no_grad():
-        model[1].weight.fill_(1.0)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.25)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    x = torch.tensor([1.0, 0.0, 0.0]).reshape(3, 1, 1)
-    outputs = []
-
-    def loss_fn(y, target):
-        outputs.append(y.item())
-        return nn.functional.mse_loss(y, target)
-
-    fptt_online_training(
-        model, optimizer, x, torch.zeros_like(x), loss_fn, alpha=1.0, w_ra=w_ra
-    )
-    assert outputs == [0.0, 0.0, 1.0, 0.5, 0.0]
-    assert model[1].weight.item() == pytest.approx(0.5625)
-
-    # The same Delay replayed alone returns a value that depends on no parameter,
-    # so backward is skipped and the parameter the model never uses contributes a
-    # zero gradient: only the regularization term updates it, 2.0 - 0.1 * (0.1 *
-    # (2.0 - 1.0)) and then 1.99 - 0.1 * (0.1 * (1.99 - 1.495)), while the running
-    # average becomes (1.0 + 1.99) / 2.
-    reset_net(model[0])
-    unused = nn.Parameter(torch.ones(1))
-    optimizer = torch.optim.SGD([unused], lr=0.1)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    with torch.no_grad():
-        unused.fill_(2.0)
-    fptt_online_training(
-        model[0],
-        optimizer,
-        x[:2],
-        torch.zeros_like(x[:2]),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-    assert unused.item() == pytest.approx(1.98505)
-    assert w_ra[0].item() == pytest.approx(1.495)
-
-
-@pytest.mark.parametrize("fail_replay", [False, True])
-def test_fptt_only_commits_main_voltage_history_and_queue(fail_replay):
-    cell = layer.DPETProjLIF(nn.Linear(2, 2), store_v_seq=True)
+def test_fptt_snapshot_captures_step_input_and_restores_main_history():
     delay = layer.Delay(delay_steps=1)
-    net = nn.Sequential(delay, cell, nn.Linear(2, 1))
-    optimizer = torch.optim.SGD(net.parameters(), lr=0.1)
-    averages = fptt_online_training_init_w_ra(optimizer)
-    x = torch.randn(3, 2, 2)
-    main_voltage = None
-
-    def loss(y, target):
-        nonlocal main_voltage
-        if main_voltage is None:
-            main_voltage = cell.v.detach().clone()
-        elif fail_replay:
-            raise RuntimeError("auxiliary loss failed")
-        return nn.functional.mse_loss(y, target)
-
-    targets = torch.zeros(3, 2, 1)
-    if fail_replay:
-        with pytest.raises(RuntimeError, match="auxiliary loss failed"):
-            fptt_online_training(net, optimizer, x, targets, loss, 0.1, averages)
-        torch.testing.assert_close(cell.v, main_voltage)
-        assert not cell.v.requires_grad
-    else:
-        fptt_online_training(net, optimizer, x, targets, loss, 0.1, averages)
-    steps = 1 if fail_replay else len(x)
-    torch.testing.assert_close(delay.queue[0], x[steps - 1])
-    assert len(cell.v_seq) == steps
-    torch.testing.assert_close(cell.v_seq[0], main_voltage)
+    cell = layer.DPETProjLIF(nn.Linear(2, 2), store_v_seq=True)
+    model = nn.Sequential(delay, cell)
+    first, second = torch.randn(2, 3, 2)
+    model(first)
+    replay = FPTTRegularizer.snapshot(model)
+    model(second)
+    queue = delay.queue
+    main_v, main_trace, history = cell.v, cell.trace, cell.v_seq
+    with torch.no_grad():
+        cell.projection.weight.add_(1.0)
+    with pytest.raises(RuntimeError, match="loss failed"):
+        with replay:
+            assert cell.v.grad_fn is None
+            assert torch.equal(delay.queue[0], first)
+            model(second)
+            raise RuntimeError("loss failed")
+    assert delay.queue is queue and torch.equal(queue[0], second)
+    assert cell.v is main_v and cell.trace is main_trace and cell.v_seq is history
+    assert len(history) == 2
 
 
-def test_fptt_accepts_a_state_still_in_the_callers_graph():
-    model = nn.Sequential(nn.Linear(2, 2), neuron.IFNode(step_mode="s"))
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    model(torch.rand(1, 2))  # leaves a non-leaf membrane potential behind
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    x = torch.rand(2, 1, 2)
-    fptt_online_training(
-        model,
-        optimizer,
-        x,
-        torch.zeros(2, 1, 2),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-
-
-def test_fptt_auxiliary_forward_reuses_the_sequence_dropout_mask(monkeypatch):
-    model = nn.Sequential(nn.Linear(4, 4), layer.Dropout(0.5, step_mode="s"))
-    masks = []
-    create = layer.Dropout.create_mask
-
-    def counting_create(self, x):
-        masks.append(create(self, x))
-        return masks[-1]
-
-    monkeypatch.setattr(layer.Dropout, "create_mask", counting_create)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    x = torch.rand(3, 1, 4)
-    fptt_online_training(
-        model,
-        optimizer,
-        x,
-        torch.zeros(3, 1, 4),
-        nn.functional.mse_loss,
-        alpha=0.1,
-        w_ra=w_ra,
-    )
-    assert len(masks) == 1
-
-
-def test_fptt_reuses_invariant_dropconnect_masks_on_first_replay():
+def test_fptt_first_replay_reuses_sequence_masks():
     torch.manual_seed(93)
-    model = layer.DropConnectLinear(4, 4, invariant=True, activation=None)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
-    w_ra = fptt_online_training_init_w_ra(optimizer)
-    x = torch.randn(2, 3, 4)
-    masks = []
+    dropout = layer.Dropout(0.5)
+    connections = layer.DropConnectLinear(4, 4, invariant=True, activation=None)
+    net = nn.Sequential(dropout, connections)
+    x = torch.randn(5, 4)
+    replay = FPTTRegularizer.snapshot(net)
+    net(x)
+    masks = dropout.mask, connections.weight_mask, connections.bias_mask
+    with torch.no_grad():
+        connections.weight.add_(1.0)
+    with replay:
+        actual = net(x)
+        torch.testing.assert_close(
+            (dropout.mask, connections.weight_mask, connections.bias_mask), masks
+        )
+    torch.testing.assert_close(actual, net(x))
 
-    def loss(y, target):
-        masks.append((model.weight_mask, model.bias_mask))
-        return nn.functional.mse_loss(y, target)
 
-    fptt_online_training(model, optimizer, x, torch.zeros_like(x), loss, 0.1, w_ra)
-    main, replay, next_step = masks
-    torch.testing.assert_close(replay, main)
-    torch.testing.assert_close(next_step, main)
+def test_fptt_snapshot_rejects_shared_state():
+    cell = neuron.IFNode()
+    with pytest.raises(ValueError, match="share"):
+        FPTTRegularizer.snapshot(nn.Sequential(cell, cell))
+
+
+def test_fptt_example_steps_once_per_input_and_replays_only_nonfinal_steps():
+    from spikingjelly.activation_based.examples.online_learning import (
+        _STEPS,
+        _fptt_updates,
+    )
+
+    torch.manual_seed(30)
+    cell = neuron.LIFNode(store_v_seq=True)
+    norm = nn.BatchNorm1d(4)
+    net = nn.Sequential()
+    net.add_module("features", nn.Sequential(nn.Linear(2, 4), cell, norm))
+    net.add_module("classifier", nn.Linear(4, 2))
+    opt = torch.optim.Adam(net.parameters(), lr=0.01)
+    reg = FPTTRegularizer(opt, alpha=0.1)
+    output = _fptt_updates(
+        net, opt, nn.functional.mse_loss, torch.randn(3, 2), torch.randn(3, 2), reg
+    )
+    assert torch.isfinite(output) and not output.requires_grad
+    assert opt.state[net.classifier.weight]["step"] == _STEPS
+    assert norm.num_batches_tracked == 2 * _STEPS - 1
+    assert len(cell.v_seq) == _STEPS and cell.v.grad_fn is None

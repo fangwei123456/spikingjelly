@@ -48,6 +48,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - Call `functional_forward` on STDP, MSTDP and MSTDPET learners to compute updates without clearing monitor records or writing weight gradients.
 - SLTT, OTTT and DPET support explicit state transitions inside recurrent containers. Pass the full subtree state from `base.extract_memories`.
+- **Breaking change** — `learning.FPTTRegularizer` replaces `fptt_online_training_init_w_ra` and `fptt_online_training`. Run both backward passes in your training loop and checkpoint the regularizer with the optimizer.
 - **Breaking change** — Removed `ottt_online_training`. Loop over time steps, call `backward()` and `functional.detach_net(model)` each step, and update weights per step or once per sequence.
 
 #### spikingjelly.activation_based.neuron
@@ -65,7 +66,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.examples
 
-- The online learning example trains SLTT, OTTT and DPET on CIFAR-100 with VGG11 and supports resuming from an epoch checkpoint.
+- The online learning example trains SLTT, OTTT, DPET and FPTT on CIFAR-100 with VGG11 and supports resuming from an epoch checkpoint.
 - The `rl` extra installs Gymnasium and the dependencies for CartPole, Atari, MuJoCo and Box2D examples. Use MuJoCo v5 environment IDs for SAN training and evaluation.
 - Reinforcement learning examples bootstrap from the final observation on timeouts and stop bootstrapping on termination.
 - The `speech` extra installs audio decoders for the Google Speech Commands example, which now computes its confusion matrix with NumPy.
@@ -117,9 +118,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.learning
 
-- `fptt_online_training` restores registered state and voltage history even if auxiliary replay fails. Use a distinct instance for each stateful layer.
-- `fptt_online_training` runs its auxiliary forward from the step's incoming recurrent state and keeps a copy of the replayed gradient, so `zero_grad(set_to_none=False)` no longer changes later updates.
-- `fptt_online_training` now sums squared differences across all parameter elements, removing the dependence of each element's regularization strength on tensor size. Retune `alpha` if you used the previous per-tensor mean.
+- FPTT replay starts from the step's incoming memories and restores registered state and voltage history even on failure.
+- FPTT copies auxiliary gradients before in-place clearing and sums the penalty across parameter elements. Retune `alpha` if you used the per-tensor mean.
 
 #### spikingjelly.activation_based.functional
 

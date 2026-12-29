@@ -1,6 +1,6 @@
-"""Train SLTT, OTTT or DPET on CIFAR-100 with six steps per image.
+"""Train SLTT, OTTT, DPET or FPTT on CIFAR-100 with six steps per image.
 
-在 CIFAR-100 上训练 SLTT、OTTT 或 DPET。同一张图像输入六步，序列末更新参数。
+同一张图像输入六步。SLTT、OTTT、DPET 在序列末更新参数，FPTT 每步更新。
 """
 
 import argparse
@@ -17,7 +17,7 @@ from torchvision import transforms
 from torchvision.datasets import CIFAR100
 from torchvision.transforms import v2
 
-from spikingjelly.activation_based import functional, layer, neuron
+from spikingjelly.activation_based import functional, layer, learning, neuron
 
 _STEPS = 6
 
@@ -40,12 +40,11 @@ class _VGG11(nn.Module):
                     conv.weight, mode="fan_out", nonlinearity="relu"
                 )
                 nn.init.zeros_(conv.bias)
-                if rule == "sltt":
+                if rule in ("sltt", "fptt"):
+                    lif = neuron.LIFNode if rule == "fptt" else neuron.SLTTLIFNode
                     blocks.append(conv)
                     blocks.append(
-                        neuron.SLTTLIFNode(
-                            decay_input=False, v_reset=None, detach_reset=False
-                        )
+                        lif(decay_input=False, v_reset=None, detach_reset=False)
                     )
                 elif rule == "ottt":
                     blocks.append(layer.OTTTProjLIF(conv, detach_reset=False))
@@ -118,6 +117,40 @@ def _tet_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     )
 
 
+def _sequence_update(net, optimizer, criterion, x, y):
+    optimizer.zero_grad()
+    batch_loss = 0.0
+    for _ in range(_STEPS):
+        loss = criterion(net(x), y)
+        loss.backward()
+        functional.detach_net(net)
+        batch_loss += loss.detach()
+    _clip_gradients(net.features)
+    optimizer.step()
+    return batch_loss
+
+
+def _fptt_updates(net, optimizer, criterion, x, y, regularizer):
+    regularizer.start_sequence()
+    batch_loss = 0.0
+    for t in range(_STEPS):
+        replay = regularizer.snapshot(net) if t + 1 < _STEPS else None
+        optimizer.zero_grad()
+        loss = criterion(net(x), y)
+        (loss + regularizer.penalty()).backward()
+        functional.detach_net(net)
+        _clip_gradients(net.features)
+        optimizer.step()
+        batch_loss += loss.detach()
+
+        if replay is not None:
+            optimizer.zero_grad()
+            with replay:
+                criterion(net(x), y).backward()
+            regularizer.update()
+    return batch_loss
+
+
 @torch.no_grad()
 def _accuracy(net: nn.Module, test: DataLoader, device: torch.device) -> float:
     net.eval()
@@ -133,7 +166,9 @@ def _accuracy(net: nn.Module, test: DataLoader, device: torch.device) -> float:
 def _main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", required=True)
-    parser.add_argument("--rule", choices=["sltt", "ottt", "dpet"], default="dpet")
+    parser.add_argument(
+        "--rule", choices=["sltt", "ottt", "dpet", "fptt"], default="dpet"
+    )
     parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
@@ -155,6 +190,9 @@ def _main() -> None:
     net = _VGG11(args.rule, bf16).to(device)
     criterion = torch.autocast(device.type, torch.bfloat16, enabled=bf16)(_tet_loss)
     optimizer = torch.optim.SGD(net.parameters(), lr=0.1, momentum=0.9)
+    regularizer = (
+        learning.FPTTRegularizer(optimizer, alpha=0.1) if args.rule == "fptt" else None
+    )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs)
     train = _loader(args.data_dir, True)
     test = _loader(args.data_dir, False)
@@ -172,6 +210,8 @@ def _main() -> None:
         net.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         scheduler.load_state_dict(saved["scheduler"])
+        if regularizer is not None:
+            regularizer.load_state_dict(saved["fptt"])
         torch.set_rng_state(saved["rng"])
         if device.type == "cuda" and saved["cuda_rng"] is not None:
             torch.cuda.set_rng_state(saved["cuda_rng"], device)
@@ -194,15 +234,12 @@ def _main() -> None:
                 images, labels = mix(images, labels)
                 x, y = images.to(device), labels.to(device)
                 functional.reset_net(net)
-                optimizer.zero_grad()
-                batch_loss = 0.0
-                for _ in range(_STEPS):
-                    loss = criterion(net(x), y)
-                    loss.backward()
-                    functional.detach_net(net)
-                    batch_loss += loss.detach()
-                _clip_gradients(net.features)
-                optimizer.step()
+                if regularizer is None:
+                    batch_loss = _sequence_update(net, optimizer, criterion, x, y)
+                else:
+                    batch_loss = _fptt_updates(
+                        net, optimizer, criterion, x, y, regularizer
+                    )
                 total += batch_loss
                 if epoch == 1 and batch == 0:
                     print(
@@ -227,20 +264,20 @@ def _main() -> None:
 
         if epoch and args.checkpoint:
             temp = args.checkpoint.with_name(args.checkpoint.name + ".tmp")
-            torch.save(
-                {
-                    "rule": args.rule,
-                    "epoch": epoch,
-                    "model": net.state_dict(),
-                    "optimizer": optimizer.state_dict(),
-                    "scheduler": scheduler.state_dict(),
-                    "rng": torch.get_rng_state(),
-                    "cuda_rng": torch.cuda.get_rng_state(device)
-                    if device.type == "cuda"
-                    else None,
-                },
-                temp,
-            )
+            checkpoint = {
+                "rule": args.rule,
+                "epoch": epoch,
+                "model": net.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "rng": torch.get_rng_state(),
+                "cuda_rng": torch.cuda.get_rng_state(device)
+                if device.type == "cuda"
+                else None,
+            }
+            if regularizer is not None:
+                checkpoint["fptt"] = regularizer.state_dict()
+            torch.save(checkpoint, temp)
             temp.replace(args.checkpoint)
 
 

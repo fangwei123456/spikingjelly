@@ -125,12 +125,13 @@ CIFAR-100 训练 | CIFAR-100 training
 -----------------------------------
 
 示例按需下载 CIFAR-100，使用八个卷积块的 VGG11，每个块在 LIF 发放后做批归一化。
-同一批图像输入六步，各步的 TET 损失等权累加，序列末更新一次参数。
+SLTT、OTTT 和 DPET 对同一批图像输入六步，各步的 TET 损失等权累加，序列末更新一次参数。
 日志报告每步平均损失，以及初始模型和每轮末模型在测试集上的 top-1 准确率。
 支持 BF16 的 CUDA 设备使用混合精度，其他设备使用 FP32。
 
 The example downloads CIFAR-100 if needed and trains VGG11 with eight convolutional
-blocks, each applying batch normalization after LIF firing. It repeats each image
+blocks, each applying batch normalization after LIF firing. For SLTT, OTTT and
+DPET it repeats each image
 for six steps, sums the equally weighted TET losses and updates the weights once.
 It reports mean loss per step and test top-1 accuracy before training and after
 each epoch. CUDA devices supporting BF16 use mixed precision. Other devices use FP32.
@@ -140,11 +141,22 @@ each epoch. CUDA devices supporting BF16 use mixed precision. Other devices use 
     python -m spikingjelly.activation_based.examples.online_learning \
         --data-dir ./data --rule dpet --epochs 300 --checkpoint ./runs/dpet.pt
 
-比较三种规则时，将 ``dpet`` 换成 ``sltt`` 或 ``ottt``，每种规则使用独立的检查点。
+使用 ``--rule fptt`` 时，同一 VGG11 使用普通软重置 LIF 和
+:ref:`动态正则项 <fptt-loop>` （``alpha=0.1``）。每步裁剪主梯度并更新一次，
+前五步重放任务损失。每批训练态 BN 更新十一次。日志仅统计六步主任务损失，
+检查点还保存正则器状态。
+
+With ``--rule fptt``, VGG11 uses ordinary soft-reset LIF neurons and
+:ref:`dynamic regularization <fptt-loop>` (``alpha=0.1``). It clips the main
+gradients and steps the optimizer at each of six steps. The first five steps
+also replay the task loss, giving eleven training BatchNorm updates per batch.
+Logs include only the six main task losses. Checkpoints include regularizer state.
+
+可将 ``dpet`` 换成 ``sltt``、``ottt`` 或 ``fptt``。每种规则使用独立的检查点。
 ``--checkpoint`` 可省略。指定时每轮保存最新进度，以相同命令重启可从下一轮继续。
 总轮数决定余弦调度，续训时应保持不变。
 
-To compare rules, replace ``dpet`` with ``sltt`` or ``ottt`` and use a separate
+Replace ``dpet`` with ``sltt``, ``ottt`` or ``fptt`` and use a separate
 checkpoint for each rule. The optional ``--checkpoint`` saves the latest completed
 epoch. Run the same command to resume at the next epoch. Keep the total epoch
 count unchanged because it sets the cosine schedule.

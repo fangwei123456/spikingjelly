@@ -4,6 +4,7 @@
 """
 
 from . import online_learning, plasticity
+from .online_learning import FPTTRegularizer
 from .plasticity import (
     MSTDPETLearner,
     MSTDPLearner,
@@ -13,6 +14,7 @@ from .plasticity import (
 __all__ = [
     "plasticity",
     "online_learning",
+    "FPTTRegularizer",
     "STDPLearner",
     "MSTDPLearner",
     "MSTDPETLearner",
