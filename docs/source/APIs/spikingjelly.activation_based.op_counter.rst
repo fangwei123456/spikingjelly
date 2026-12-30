@@ -26,9 +26,9 @@ Use ``DispatchCounterMode`` for ATen rules, ``FunctionCounterMode`` for custom
 Named counts
 ++++++++++++
 
-A ``BaseCounter`` or ``ModuleCounter`` subclass can declare a tuple of metric
-names. Each rule returns a dictionary, even for one name. Omitted metrics
-add zero.
+To count both the elements and the size of a ReLU output, declare
+``metric_names`` on a ``BaseCounter`` or ``ModuleCounter`` subclass.
+Return a dictionary even if you declare just one metric. Omitted keys add zero.
 
 .. code-block:: python
 

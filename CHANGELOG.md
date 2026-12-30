@@ -103,8 +103,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.op_counter
 
-- `BaseCounter` and `ModuleCounter` preserve fractional counts and require numeric rule results. Use `tensor.item()` for scalar tensors or `int()` to keep truncating increments.
-- Set `metric_names` on a counter subclass to sum named values separately with `get_total()`.
+- `BaseCounter` and `ModuleCounter` now preserve fractional increments. Return `tensor.item()` for a scalar tensor or use `int()` to keep truncating each increment.
+- Declare `metric_names` on a counter subclass so one rule can return several counts that `get_total()` sums separately.
 
 ### Fixes
 

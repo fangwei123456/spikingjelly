@@ -3,7 +3,6 @@ from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
 from dataclasses import dataclass
-from functools import partial
 from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, cast
 
 import torch
@@ -339,13 +338,12 @@ class BaseCounter(Generic[_Count]):
 
         * **中文**
 
-        在 ``rules`` 中注册计数规则，用 ``ignore_modules`` 指定要跳过的模块类型。
-        每次执行的结果累加到 ``records[scope][operation]``。
+        在 ``rules`` 中注册计数规则，在 ``ignore_modules`` 中指定要跳过的模块类型。
+        ``records[scope][operation]`` 保存每个作用域中各算子的累计值。
 
-        类属性 ``metric_names`` 默认为 ``()``，规则返回整数或浮点数。
-        子类可声明指标名元组，例如 ``("calls", "energy_pj")``。
-        此时规则返回字典，按名称分别累加，省略的指标计为零。
-        即使只声明一个名称，结果也是字典。
+        类属性 ``metric_names`` 默认为 ``()``，此时规则返回整数或浮点数。
+        即使子类只声明一个指标，如 ``("calls",)``，规则也要返回字典。
+        各指标分别累加，省略的项按零计算。
 
         :raises TypeError: ``metric_names`` 不是字符串元组。
         :raises ValueError: 指标名为空或重复。
@@ -356,13 +354,13 @@ class BaseCounter(Generic[_Count]):
 
         * **English**
 
-        Register counting rules in ``rules`` and list module types to skip in
-        ``ignore_modules``. Each result adds to ``records[scope][operation]``.
+        Register rules in ``rules`` and list module types to skip in ``ignore_modules``.
+        ``records[scope][operation]`` stores the running count for each operation.
 
-        By default, the class attribute ``metric_names`` is ``()`` and rules return
-        an integer or a float. A subclass can declare a tuple of names such as
-        ``("calls", "energy_pj")``. Its rules return dictionaries, even for a
-        single name. Each metric accumulates separately. Omitted metrics add zero.
+        With the default ``metric_names = ()``, rules return an integer or a float.
+        If a subclass declares any names, even just ``("calls",)``, its rules
+        must return dictionaries. Each metric accumulates separately.
+        Omitted keys add zero.
 
         :raises TypeError: ``metric_names`` is not a tuple of strings.
         :raises ValueError: A metric name is empty or repeated.
@@ -372,11 +370,11 @@ class BaseCounter(Generic[_Count]):
             raise TypeError("metric_names must be a tuple of strings")
         if "" in names or len(set(names)) != len(names):
             raise ValueError("metric_names must contain distinct, nonempty strings")
-        zero = cast(
-            "Callable[[], _Count]", partial(dict.fromkeys, names, 0) if names else int
+        new_count = cast(
+            "Callable[[], _Count]", dict.fromkeys(names, 0).copy if names else int
         )
         self.records: dict[str, dict[Any, _Count]] = defaultdict(
-            lambda: defaultdict(zero)
+            lambda: defaultdict(new_count)
         )
         self.rules: dict[Any, Callable[..., _Count]] = {}
         self.ignore_modules: list[type[nn.Module]] = []
@@ -433,7 +431,7 @@ class BaseCounter(Generic[_Count]):
 
         * **中文**
 
-        调用一次 ``func`` 对应的规则，返回本次增量。记录时再检查指标名和数值类型。
+        执行一次 ``func`` 对应的规则。``record()`` 负责检查并累加结果。
 
         :param func: 在 ``rules`` 中注册的算子或函数。
         :type func: Any
@@ -447,7 +445,7 @@ class BaseCounter(Generic[_Count]):
         :type active_modules: Optional[set[torch.nn.Module]]
         :param parent_names: 活跃作用域名称，默认 ``None``，供子类使用。
         :type parent_names: Optional[set[str]]
-        :return: 本次增量。声明了 ``metric_names`` 时返回指标字典。
+        :return: 本次调用的标量或指标字典。
         :rtype: int | float | dict[str, int | float]
         :raises KeyError: 未给 ``func`` 注册规则。
 
@@ -457,8 +455,7 @@ class BaseCounter(Generic[_Count]):
 
         * **English**
 
-        Run the rule for ``func`` once. Recording the result checks metric names
-        and numeric types.
+        Run the rule for ``func`` once. ``record()`` checks and adds the result.
 
         :param func: Operator or function registered in ``rules``.
         :type func: Any
@@ -472,7 +469,7 @@ class BaseCounter(Generic[_Count]):
         :type active_modules: Optional[set[torch.nn.Module]]
         :param parent_names: Active scopes for subclasses. Defaults to ``None``.
         :type parent_names: Optional[set[str]]
-        :return: The increment, a dictionary for counters with named metrics.
+        :return: A number or a dictionary of named increments.
         :rtype: int | float | dict[str, int | float]
         :raises KeyError: No rule is registered for ``func``.
         """
@@ -497,7 +494,7 @@ class BaseCounter(Generic[_Count]):
         :type func: Any
         :param value: 整数、浮点数或按 ``metric_names`` 命名的数值字典。
         :type value: int | float | dict[str, int | float]
-        :raises TypeError: 增量的结构与声明不符，或数值不是整数或浮点数。
+        :raises TypeError: 计数的结构或数值类型与声明不符。
         :raises KeyError: 模块事件缺少匹配规则或指标名未声明。
 
         ----
@@ -516,8 +513,8 @@ class BaseCounter(Generic[_Count]):
         :type func: Any
         :param value: An integer, a float or a dictionary keyed by ``metric_names``.
         :type value: int | float | dict[str, int | float]
-        :raises TypeError: The result has the wrong structure or a value is
-            neither an integer nor a float.
+        :raises TypeError: The result does not match ``metric_names`` or
+            contains a value other than an integer or float.
         :raises KeyError: No module rule matches or a metric name is undeclared.
         """
         func = self._rule_key(func)
@@ -591,8 +588,8 @@ class BaseCounter(Generic[_Count]):
 
         * **English**
 
-        :return: The sum over operations in ``Global``, separately for each named
-            metric. With no records, return zero or a dictionary of zeros.
+        :return: The sum over operations in ``Global``, or one sum per metric.
+            Each sum starts at zero.
         :rtype: int | float | dict[str, int | float]
         """
         values = self.records.get("Global", {}).values()
@@ -639,8 +636,7 @@ class ModuleCounter(BaseCounter[_Count]):
         * **中文**
 
         用 ``("forward", module_type)`` 或 ``("backward", module_type)`` 注册模块规则。
-        规则接收 ``(module, args, kwargs, out)``。与 :class:`BaseCounter` 一样，
-        默认返回整数或浮点数。子类声明非空的 ``metric_names`` 时，规则返回指标字典。
+        规则接收 ``(module, args, kwargs, out)``，返回值格式与 :class:`BaseCounter` 相同。
 
         :raises TypeError: ``metric_names`` 不是字符串元组。
         :raises ValueError: 指标名为空或重复。
@@ -653,8 +649,7 @@ class ModuleCounter(BaseCounter[_Count]):
 
         Register rules under ``("forward", module_type)`` or
         ``("backward", module_type)``. Each rule takes ``(module, args, kwargs, out)``.
-        As in :class:`BaseCounter`, rules return an integer or a float by default.
-        Subclasses with nonempty ``metric_names`` use dictionaries.
+        Rules use the same return format as :class:`BaseCounter`.
 
         :raises TypeError: ``metric_names`` is not a tuple of strings.
         :raises ValueError: A metric name is empty or repeated.

@@ -89,7 +89,7 @@ def test_dispatch_counter_reports_unsupported_ops_per_counter():
     with op_counter.DispatchCounterMode([counter]) as mode:
         torch.sin(torch.relu(x + x))
 
-    assert counter.get_total() == 4.25
+    assert counter.get_total() == x.numel() + 0.25
     assert mode.get_unsupported(counter) == {"aten.sin.default": 1}
 
 
@@ -99,7 +99,8 @@ def test_named_counts_by_scope_and_operation():
 
     counter = Activity()
     relu, sigmoid = torch.ops.aten.relu.default, torch.ops.aten.sigmoid.default
-    counter.rules[relu] = lambda *args: {"events": 2**60 + 1}
+    events = 2**60 + 1  # A float would lose the last event.
+    counter.rules[relu] = lambda *args: {"events": events}
     counter.rules[sigmoid] = lambda *args: {"energy_pj": 0.75}
     model = nn.Sequential(nn.ReLU(), nn.Sigmoid())
     x = torch.ones(1)
@@ -108,13 +109,13 @@ def test_named_counts_by_scope_and_operation():
         model(x)
 
     counts = counter.get_counts()
-    assert counts["Sequential.0"] == {relu: {"events": 2**61 + 2, "energy_pj": 0}}
+    assert counts["Sequential.0"] == {relu: {"events": 2 * events, "energy_pj": 0}}
     counts["Global"][relu]["events"] = 0
     with pytest.raises(KeyError, match="typo"):
         counter.record("Global", relu, {"events": 1, "typo": 2})
     with pytest.raises(TypeError):
         counter.record("Global", relu, {"events": 1, "energy_pj": x})
-    assert counter.get_total() == {"events": 2**61 + 2, "energy_pj": 1.5}
+    assert counter.get_total() == {"events": 2 * events, "energy_pj": 1.5}
     counter.reset()
     assert counter.get_total() == {"events": 0, "energy_pj": 0}
     assert counter.get_counts() == {}
