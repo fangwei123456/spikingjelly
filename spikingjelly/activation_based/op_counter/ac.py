@@ -164,7 +164,7 @@ def _ac_avg_pool2d(args, kwargs, out):
 
 def _ac_reduction(args, kwargs, out):
     x = args[0]
-    return x.numel() - out.numel()
+    return max(0, x.numel() - out.numel())
 
 
 def _ac_sigmoid(args, kwargs, out):

@@ -23,6 +23,14 @@ depends-on: [neuron]
 ## Boundary
 
 - Attaches through Torch dispatch and function modes plus module hooks.
+- Each cost has one owner. For a dispatch-based counter the executed operator
+  owns the cost. Function and module context can identify operand roles,
+  scopes, ignored subtrees and time dimensions. Reusing a parameter in a second
+  call incurs a second access. Counter probes must stay out of the trace.
+- Share event classification and ignore rules across dispatch counters. Keep
+  formulas and coverage decisions local to each estimator. Lemaire uses layer
+  boundaries for SRAM capacity and addressing. Standalone module counters
+  retain their module-event interface.
 - In evaluation, [OTTT and DPET pairs](online-learning.md) execute the original
   projection once. Lemaire and SpikeSim treat the remaining dynamics as one LIF.
   Reset the model before profiling an independent sequence. The inference models
@@ -30,7 +38,7 @@ depends-on: [neuron]
   projection hook. Lemaire rejects them before the forward in strict mode
   and reports the missing projection energy otherwise. SpikeSim rejects
   a training-mode model in strict mode and warns in non-strict mode.
-- The logical memory counter charges an online pair for projection reads during
+- The standalone logical memory counter charges an online pair for projection reads during
   training and the projection itself during evaluation. The neuron state counter
   tracks each layer's initial voltage even when other state tensors are live.
 - Dispatch ignore rules also apply to a training pair's functional matrix or
@@ -45,6 +53,34 @@ depends-on: [neuron]
   mistaken for state. Custom neurons can override counts with `extra_state_rules`.
 - `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
   reports them.
+
+## Simple runtime coverage
+
+- Simple counts MAC, AC and logical memory from dispatch events. SynOp is a
+  subset of AC and contributes no extra energy. A convolution identifies its
+  own weight and optional bias. During `F.linear`, function mode labels matrix
+  operands and any separate bias add. Only the executed operations charge bytes,
+  including projections inside subclasses, user hooks and online pairs.
+- The first included dispatch event in each BaseNode call identifies a logical
+  state update. Hooks supply scopes, step count and the sizes of the final local
+  tensor states, including states initialized during the call. Reading a report
+  or leaving the context resolves completed events into one read and one write
+  per state per step. Repeated reads never replay an event.
+- Audit compute and logical memory separately. Explicitly excluded layout,
+  allocation, padding and signal movement, zero work and zero unit costs do not
+  imply missing coverage. Unsupported arithmetic, unsupported scaling, copies
+  and precision conversions, unmodeled parameter reads, BatchNorm buffers and
+  transposed convolutions produce diagnostics. Sigmoid and mean keep their
+  existing AC approximations.
+- With `strict=False`, return partial totals and group omissions by scope,
+  operator and reason with a call count. With `strict=True`, `get_report()`
+  rejects any gap, empty context or interrupted execution. Re-entry starts a
+  fresh profile. Identity-only execution is valid and costs zero.
+- Matrix products without established roles keep their compute counts and
+  report missing memory attribution. This includes decomposed projections
+  hidden inside functions such as `multi_head_attention_forward`. Direct native
+  neuron transitions lack module state metadata. The audit covers visible
+  operations only and does not track arbitrary parameter transformations.
 
 ## NeuroMC runtime counting
 

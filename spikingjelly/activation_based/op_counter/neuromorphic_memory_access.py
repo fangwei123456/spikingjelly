@@ -23,6 +23,12 @@ _MEMORY_METRICS = (
 _SYNAPTIC_MODULES = (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d)
 
 
+def _linear_weight_uses(x: torch.Tensor, output: torch.Tensor, fanout: int) -> int:
+    if is_binary_tensor(x):
+        return int(x.count_nonzero().item()) * fanout
+    return output.numel() * x.shape[-1]
+
+
 def _spike_conv_weight_uses_from_tensors(
     x: torch.Tensor,
     w: torch.Tensor,
@@ -42,33 +48,20 @@ def _spike_conv_weight_uses_from_tensors(
             dtype=torch.float32,
             device=x.device,
         )
-        occupancy = torch.ops.aten.convolution.default(
-            x.float(),
-            group_kernel,
-            None,
-            stride,
-            padding,
-            dilation,
-            False,
-            tuple(0 for _ in stride),
-            groups,
+        conv = (F.conv1d, F.conv2d, F.conv3d)[w.ndim - 3]
+        occupancy = conv(
+            x.float(), group_kernel, None, stride, padding, dilation, groups
         )
-    return int(occupancy.sum(dtype=torch.float64).item()) * (int(w.shape[0]) // groups)
+        hits = int(occupancy.sum(dtype=torch.float64).item())
+    return hits * (int(w.shape[0]) // groups)
 
 
 def _spike_conv_weight_uses(module: nn.Module, x: torch.Tensor) -> int:
     if getattr(module, "step_mode", "s") == "m":
         x = x.flatten(0, 1)
     padding = module.padding
-    if isinstance(padding, str) or module.padding_mode != "zeros":
-        mode = "constant" if module.padding_mode == "zeros" else module.padding_mode
-        with (
-            torch.no_grad(),
-            torch._C._ExcludeDispatchKeyGuard(
-                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-            ),
-        ):
-            x = F.pad(x, module._reversed_padding_repeated_twice, mode)
+    if module.padding_mode != "zeros":
+        x = F.pad(x, module._reversed_padding_repeated_twice, module.padding_mode)
         padding = tuple(0 for _ in module.stride)
     return _spike_conv_weight_uses_from_tensors(
         x,
@@ -141,6 +134,22 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
         }
         self._pending_metrics: dict[str, int] = {}
 
+    def _parameter_reads(self, weight, bias, output, weight_uses) -> int:
+        if weight is not None:
+            self._pending_metrics["weight_read_bytes"] = (
+                weight_uses * weight.element_size()
+            )
+        if bias is not None:
+            self._pending_metrics["bias_read_bytes"] = (
+                output.numel() * bias.element_size()
+            )
+        return sum(self._pending_metrics.values())
+
+    def _state_access(self, state_bytes: int) -> int:
+        self._pending_metrics["neuron_state_read_bytes"] = state_bytes
+        self._pending_metrics["neuron_state_write_bytes"] = state_bytes
+        return sum(self._pending_metrics.values())
+
     def _count_synaptic(
         self,
         module: nn.Module,
@@ -148,30 +157,27 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
         kwargs: dict[str, Any],
         output: torch.Tensor,
     ) -> int:
-        x = (
-            inputs[0]
-            if inputs
-            else next(value for value in kwargs.values() if torch.is_tensor(value))
-        )
-        if is_binary_tensor(x):
-            if isinstance(module, nn.Linear):
-                weight_uses = int(x.count_nonzero().item()) * module.out_features
-            else:
-                weight_uses = _spike_conv_weight_uses(module, x)
-        elif isinstance(module, nn.Linear):
-            weight_uses = int(output.numel()) * module.in_features
-        else:
-            weight_uses = int(output.numel()) * int(prod(module.weight.shape[1:]))
-
-        self._pending_metrics = {
-            "weight_read_bytes": weight_uses * int(module.weight.element_size()),
-            "bias_read_bytes": (
-                0
-                if module.bias is None
-                else int(output.numel()) * int(module.bias.element_size())
+        with (
+            torch.no_grad(),
+            torch._C._ExcludeDispatchKeyGuard(
+                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
             ),
-        }
-        return sum(self._pending_metrics.values())
+        ):
+            x = (
+                inputs[0]
+                if inputs
+                else next(value for value in kwargs.values() if torch.is_tensor(value))
+            )
+            if isinstance(module, nn.Linear):
+                weight_uses = _linear_weight_uses(x, output, module.out_features)
+            elif is_binary_tensor(x):
+                weight_uses = _spike_conv_weight_uses(module, x)
+            else:
+                weight_uses = int(output.numel()) * int(prod(module.weight.shape[1:]))
+
+            return self._parameter_reads(
+                module.weight, module.bias, output, weight_uses
+            )
 
     def _count_neuron(
         self,
@@ -199,9 +205,7 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
             and not isinstance(module.projection, tuple(self.ignore_modules))
         ):
             self._count_synaptic(module.projection, inputs, kwargs, output)
-        self._pending_metrics["neuron_state_read_bytes"] = state_bytes
-        self._pending_metrics["neuron_state_write_bytes"] = state_bytes
-        return sum(self._pending_metrics.values())
+        return self._state_access(state_bytes)
 
     def record(self, scope: str, func: Any, value: int) -> None:
         for name, metric_value in self._pending_metrics.items():

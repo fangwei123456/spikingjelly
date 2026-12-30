@@ -293,15 +293,41 @@ Simple Runtime Energy
 
 Its main assumptions are:
 
-* ``NeuromorphicMemoryAccessCounter`` independently counts weights and biases
-  that are actually used, plus one read and one write per timestep for persistent
-  neuron states;
-* input currents and output spikes are treated as on-chip signal flow, not memory;
-* it does not model FIFOs, addressing, routing, cache reuse, or hardware mapping;
-* ``SynOps`` is an auxiliary subset of AC and is not charged a second time;
-* defaults use Horowitz 2014 FP32 arithmetic and STEP Table 9's
-  ``24.96 pJ/byte`` memory cost; SpikingJelly defines the traffic formula;
-* FP16 and INT8 presets change arithmetic costs but do not quantize the model.
+* parameter traffic includes the weights and biases used by each projection.
+  Binary inputs read weights along active connections. Dense inputs use the
+  full fanout. Each persistent neuron tensor is read and written once per step.
+* input currents and output spikes flow on chip. The estimate excludes FIFOs,
+  addressing, routing, cache reuse and hardware mapping.
+* ``SynOps`` is a subset of AC and contributes no extra energy.
+* the defaults use Horowitz 2014 FP32 arithmetic and STEP Table 9's
+  ``24.96 pJ/byte``. FP16 and INT8 presets change arithmetic costs only.
+  The runtime dtype determines the number of bytes.
+
+Simple coverage and strict mode
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A module call and a direct ``F.linear`` or ``F.conv2d`` call with the same
+operands incur the same logical reads. For example, a biased FP32 projection
+from two inputs to three outputs reads 12 bytes of weights and 12 bytes of
+bias for ``[[1., 0.]]``. Calling it twice doubles both counts, even if the two
+calls share parameters. Simple counts the executed ATen operations. Hooks
+supply module scopes and neuron state sizes. For standalone module counts,
+use ``NeuromorphicMemoryAccessCounter`` with ``ModuleCounterMode``.
+
+Check ``report.warnings`` before comparing totals. By default, Simple reports
+the costs it can estimate and lists gaps by scope, operator and frequency.
+For example, a LIF layer can have valid state counts while its multiplication,
+division and comparison costs are missing. With ``strict=True``, reading such
+a report raises ``RuntimeError`` after the forward has updated the model.
+An empty or interrupted profile also fails this check. Identity and supported
+layout operations can return zero energy without warnings.
+
+Raw matrix products and projections inside composite functions such as
+``multi_head_attention_forward`` can lack weight or bias information.
+Simple reports the gap and omits uncertain parameter traffic. Coverage depends
+on the operations exposed by PyTorch, including under ``inference_mode()``.
+Compiled and fused internals, autocast and arbitrary weight transformations
+can hide work. Native functional neuron calls bypass the state hooks.
 
 Lemaire Analytical Inference Energy
 ------------------------------------

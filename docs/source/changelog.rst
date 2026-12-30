@@ -193,6 +193,9 @@ spikingjelly.activation_based.profiler
 spikingjelly.activation_based.op_counter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+- Simple Energy counts each executed linear or convolution projection once, including functional calls, and excludes its own probes. Recompute affected energy comparisons.
+- Simple Energy now reports missing costs even when other operations were counted. Use ``strict=False`` (the default) for partial estimates with warnings.
+- Empty reductions now contribute zero additions to ``ACCounter`` and Simple Energy.
 - NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.
 - NeuroMC counts module and functional convolutions and linear products once through ATen, including their gradients. Use ATen names and the effective batch size in reports.
 - NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.

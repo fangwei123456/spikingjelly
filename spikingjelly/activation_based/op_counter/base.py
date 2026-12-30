@@ -15,6 +15,28 @@ from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 
 _arrow = chr(0x2937)
 
+_MATRIX_OPS = {
+    torch.ops.aten.mm.default,
+    torch.ops.aten.addmm.default,
+    torch.ops.aten.bmm.default,
+    torch.ops.aten.baddbmm.default,
+    torch.ops.aten.mv.default,
+    torch.ops.aten.dot.default,
+    torch.ops.aten.linear.default,
+}
+_CONVOLUTION_OPS = {
+    torch.ops.aten.convolution.default,
+    torch.ops.aten.conv1d.default,
+    torch.ops.aten.conv2d.default,
+    torch.ops.aten.conv3d.default,
+    torch.ops.aten.conv1d.padding,
+    torch.ops.aten.conv2d.padding,
+    torch.ops.aten.conv3d.padding,
+}
+_PROJECTION_OPS = (
+    _MATRIX_OPS | _CONVOLUTION_OPS | {torch.ops.aten.convolution_backward.default}
+)
+
 
 __all__ = [
     "ActiveModuleTracker",
@@ -822,6 +844,28 @@ class _CounterMode:
             return f"{phase}:{module_type.__module__}.{module_type.__qualname__}"
         return resolve_name(subject)
 
+    @staticmethod
+    def _is_ignored(
+        counter: BaseCounter,
+        active_modules: set[nn.Module],
+        *,
+        projection: bool = False,
+    ) -> bool:
+        if not counter.ignore_modules:
+            return False
+        ignored = tuple(counter.ignore_modules)
+        # Training pairs run their projection without entering its module scope.
+        return any(
+            isinstance(module, ignored)
+            or (
+                projection
+                and isinstance(module, (OTTTProjLIF, DPETProjLIF))
+                and module.training
+                and isinstance(module.projection, ignored)
+            )
+            for module in active_modules
+        )
+
     def _should_skip(
         self,
         counter: BaseCounter,
@@ -833,22 +877,8 @@ class _CounterMode:
             if active_modules is None
             else active_modules
         )
-        # Training pairs run the projection without its module hooks.
-        if counter.ignore_modules and func in (
-            torch.ops.aten.mm.default,
-            torch.ops.aten.addmm.default,
-            torch.ops.aten.bmm.default,
-            torch.ops.aten.convolution.default,
-            torch.ops.aten.convolution_backward.default,
-        ):
-            active_modules = active_modules | {
-                module.projection
-                for module in active_modules
-                if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training
-            }
-        if any(
-            isinstance(module, tuple(counter.ignore_modules))
-            for module in active_modules
+        if counter.ignore_modules and self._is_ignored(
+            counter, active_modules, projection=func in _PROJECTION_OPS
         ):
             logger.debug("{} ignored by {}", _arrow, counter.__class__.__name__)
             return True
