@@ -161,13 +161,24 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.op_counter
 
+- Simple Energy, Lemaire and logical memory count each supported projection once, including functional calls. Recompute affected comparisons.
+- Simple Energy lists missing costs even when other operations were counted. The default `strict=False` returns a partial estimate with warnings.
+- Simple Energy excludes backward operations and rejects backward-only profiles in strict mode. Simple Energy, logical memory and Lemaire skip checkpoint replay during backward.
+- Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip unused bias reads when `beta=0`.
+- Lemaire rejects scaled linear projections and bias additions in strict mode and warns otherwise.
+- SpikeSim counts functional Conv2d inference with `groups=1` and gradients disabled. Different convolution geometries use separate stages.
+- FLOP, memory and arithmetic counters recognize native inference projections and BatchNorm. Grouped convolution FLOPs follow the requested gradients.
+- Roofline counters charge memory traffic for reshapes and `to` conversions only when they copy data.
+- `ModuleCounterMode` stops counting backward hooks when their original context exits, even for retained graphs.
+- Empty reductions contribute zero additions to `ACCounter` and Simple Energy.
+- NeuronState honors `extra_state_rules` for registered neuron operators on CPU and CUDA. NeuroMC reports soma forward events with `source="trace"`.
 - NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.
 - NeuroMC counts module and functional convolutions and linear products once through ATen, including their gradients. Use ATen names and the effective batch size in reports.
 - NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
-- Lemaire energy estimation accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
+- Lemaire preserves per-step SRAM capacity for projections with child modules and accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode.
 - Lemaire requires OTTT and DPET pairs in evaluation mode and warns about omitted projection energy when `strict=False` encounters a training pair.
-- Corrected first-step neuron state counts across layers and included training-mode OTTT and DPET projection reads in Simple Energy.
-- Ignoring an online projection now also excludes its training arithmetic, and neuron state counts exclude temporary zero tensors.
+- Corrected first-step neuron state counts across layers, excluded temporary zero tensors and included training-mode OTTT and DPET projection reads in Simple Energy.
+- Ignoring an online projection excludes its training arithmetic and separate bias addition while preserving neuron arithmetic.
 
 #### spikingjelly.activation_based.neuron
 

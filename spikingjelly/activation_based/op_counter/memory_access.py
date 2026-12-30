@@ -1,10 +1,16 @@
-from collections import defaultdict
 from functools import partial
 from typing import Any, Callable
 
 import torch
 import torch.nn as nn
 
+from ._aten import (
+    _RESHAPE_OPS,
+    _TO_OPS,
+    _convolution_args,
+    _matrix_args,
+    _projection_rules,
+)
 from .base import BaseCounter
 
 aten = torch.ops.aten
@@ -19,114 +25,17 @@ def _memory_null(args, kwargs, out):
     return 0
 
 
-def _memory_mm(args, kwargs, out):
-    """Estimate memory access for matrix multiplication.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated memory access
-    :rtype: int
-    """
-    x, y = args[:2]
-    _, k = x.shape
-    kk, _ = y.shape
-    if k != kk:
-        raise AssertionError(f"mm: inner dimensions mismatch [{x.shape} and {y.shape}]")
-    return _bytes(x) + _bytes(y) + _bytes(out)
+def _memory_matrix(op, args, kwargs, out):
+    x, w, bias = _matrix_args(op, args)
+    reads = _bytes(x) + _bytes(w)
+    if kwargs.get("beta", 1) != 0:
+        reads += _bytes(bias)
+    return reads + _bytes(out)
 
 
-def _memory_addmm(args, kwargs, out):
-    """Estimate memory access for ``out = beta * bias + alpha * (x @ y)``.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated memory access
-    :rtype: int
-    """
-    bias, x, y = args[:3]
-    _, k = x.shape
-    kk, _ = y.shape
-    if k != kk:
-        raise AssertionError(
-            f"addmm: inner dimensions mismatch [{x.shape} and {y.shape}]"
-        )
-
-    m = _bytes(x) + _bytes(y) + _bytes(out)
-    beta = kwargs.get("beta", 1.0)
-    if beta != 0:
-        m += _bytes(bias)
-    return m
-
-
-def _memory_bmm(args, kwargs, out):
-    """Estimate memory access for batched matrix multiplication.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated memory access
-    :rtype: int
-    """
-    x, y = args[:2]
-    b, _, k = x.shape
-    bb, kk, _ = y.shape
-    if b != bb or k != kk:
-        raise AssertionError(
-            f"bmm: batch or inner dimensions mismatch [{x.shape} and {y.shape}]"
-        )
-    return _bytes(x) + _bytes(y) + _bytes(out)
-
-
-def _memory_baddbmm(args, kwargs, out):
-    """Estimate memory access for batched add-batched-matmul.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated memory access
-    :rtype: int
-    """
-    bias, x, y = args[:3]
-    b, m, k = x.shape
-    bb, kk, n = y.shape
-    if b != bb or k != kk:
-        raise AssertionError(
-            f"baddmm: batch or inner dimensions mismatch [{x.shape}, {y.shape}]"
-        )
-
-    m = _bytes(x) + _bytes(y) + _bytes(out)
-    beta = kwargs.get("beta", 1.0)
-    if beta != 0:
-        m += _bytes(bias)
-    return m
-
-
-def _memory_convolution(args, kwargs, out):
-    """Estimate memory access for convolution.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated memory access
-    :rtype: int
-    """
-    x, w, bias = args[:3]
-    m = _bytes(x) + _bytes(w) + _bytes(out)
-    if bias is not None:
-        m += _bytes(bias)
-    return m
+def _memory_convolution(op, args, kwargs, out):
+    conv = _convolution_args(op, args)
+    return _bytes(conv.x) + _bytes(conv.weight) + _bytes(conv.bias) + _bytes(out)
 
 
 def _memory_convolution_backward(args, kwargs, out):
@@ -196,6 +105,10 @@ def _memory_read_write(args, kwargs, out):
     return _bytes(x) + _bytes(out)
 
 
+def _memory_maybe_copy(args, kwargs, out):
+    return 0 if torch._C._is_alias_of(args[0], out) else _bytes(args[0]) + _bytes(out)
+
+
 def _memory_read_write_tuple(args, kwargs, out):
     return _bytes(args[0]) + sum(_bytes(y) for y in out)
 
@@ -252,13 +165,11 @@ def _memory_sdpa_backward(args, kwargs, out, *, bias_index):
 
 
 def _memory_native_batch_norm(args, kwargs, out):
-    x, mean, var, gamma, beta, train = args[:6]
-    m = _bytes(x) + _bytes(mean) + _bytes(var) + _bytes(gamma) + _bytes(beta)
-    if train:
-        m += _bytes(out[0]) + _bytes(out[1]) + _bytes(out[2])  # write x, mean, var
-    else:
-        m += _bytes(out[0])  # write only x
-    return m
+    reads = sum(_bytes(t) for t in args[:5])
+    if torch.is_tensor(out):
+        return reads + _bytes(out)
+    writes = out[:3] if args[5] else out[:1]
+    return reads + sum(_bytes(t) for t in writes)
 
 
 def _memory_native_batch_norm_backward(args, kwargs, out):
@@ -420,14 +331,11 @@ class MemoryAccessCounter(BaseCounter):
             total_bytes = memory_counter.get_total()
             print(f"Total memory access: {total_bytes / 1024:.2f} KB")
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
-            aten.mm.default: _memory_mm,
-            aten.addmm.default: _memory_addmm,
-            aten.bmm.default: _memory_bmm,
-            aten.baddbmm.default: _memory_baddbmm,
-            aten.convolution.default: _memory_convolution,
+        super().__init__()
+        self.rules = {
+            **_projection_rules(_memory_matrix, _memory_convolution),
             aten.convolution_backward.default: _memory_convolution_backward,
+            aten.batch_norm.default: _memory_native_batch_norm,
             aten.native_batch_norm.default: _memory_native_batch_norm,
             aten.native_batch_norm_backward.default: _memory_native_batch_norm_backward,
             aten.cudnn_batch_norm.default: _memory_cudnn_batch_norm,
@@ -436,10 +344,12 @@ class MemoryAccessCounter(BaseCounter):
             aten.dropout_.default: partial(_memory_dropout, inplace=True),
             aten.native_dropout.default: _memory_native_dropout,
             aten.native_dropout_backward.default: _memory_element_wise_binary,
+            aten.max_pool2d.default: _memory_read_write,
             aten.max_pool2d_with_indices.default: _memory_max_pool2d_with_indices,
             aten.max_pool2d_with_indices_backward.default: _memory_max_pool2d_with_indices_backward,
             aten.avg_pool2d.default: _memory_read_write,
             aten.avg_pool2d_backward.default: _memory_read_write,
+            aten.adaptive_avg_pool2d.default: _memory_read_write,
             aten._adaptive_avg_pool2d.default: _memory_read_write,
             aten._adaptive_avg_pool2d_backward.default: _memory_read_write,
             aten.adaptive_max_pool2d.default: _memory_read_write_tuple,
@@ -509,6 +419,7 @@ class MemoryAccessCounter(BaseCounter):
             aten.repeat.default: _memory_read_write,
             aten.copy_.default: _memory_copy_,
             aten.scatter.src: _memory_scatter_src,
+            **dict.fromkeys(_RESHAPE_OPS | _TO_OPS, _memory_maybe_copy),
             aten.clone.default: _memory_read_write,
             aten._to_copy.default: _memory_read_write,
             aten.full_like.default: _memory_full_like,
@@ -538,7 +449,6 @@ class MemoryAccessCounter(BaseCounter):
             aten.t.default: _memory_null,
             aten.expand.default: _memory_null,
         }
-        self.ignore_modules = []
         for name in (
             "_scaled_dot_product_flash_attention_for_cpu",
             "_scaled_dot_product_flash_attention",

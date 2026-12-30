@@ -17,16 +17,17 @@ Overview
 Runtime Counting Modes
 ----------------------
 
-``op_counter`` observes runtime calls through three context managers:
+Built-in counters observe the ATen operations that PyTorch executes.
+A call to ``nn.Linear`` counts once, even though it calls ``F.linear``.
+Calling the same layer twice counts both projections.
 
-* ``DispatchCounterMode`` intercepts ATen operators;
-* ``FunctionCounterMode`` intercepts ``torch.*`` functions;
-* ``ModuleCounterMode`` records executed ``nn.Module`` forward and backward events.
+* ``DispatchCounterMode`` intercepts ATen operators.
+* ``FunctionCounterMode`` runs custom rules for ``torch.*`` functions.
+* ``ModuleCounterMode`` binds counters to a model and supports custom module rules.
 
-The modes observe calls inside their contexts. The model still runs normally,
-so its neuron state and training buffers can change. Multiple counters can observe
-the same execution. Runtime counting distinguishes binary spikes from dense
-activations and reflects input sparsity and execution stage.
+Several counters can share a run. An operation contributes to ``Global``
+and each enclosing module. Read ``Global`` for the total. The forward pass
+can update neuron state and training buffers.
 
 Basic Counting Workflow
 ++++++++++++++++++++++++
@@ -83,10 +84,16 @@ operators.
 Using ``ModuleCounterMode``
 ---------------------------
 
-Module-counter rule keys are ``("forward" | "backward", module_type)``.
-``ModuleCounterMode`` manages hooks, scopes, and exception cleanup, but does not
-reset counters. Scopes start with ``Global``, followed by the root module type
-and qualified child paths.
+``NeuromorphicMemoryAccessCounter`` counts logical reads and writes during
+the bound model's forward pass, including functional projections. Hooks
+identify the active modules, time steps and state sizes. If a matrix product
+leaves the weight unidentified, the counter records an unsupported operation
+or raises with ``strict=True``.
+
+Custom rules use ``("forward" | "backward", module_type)`` as keys.
+Run both passes in the same ``ModuleCounterMode`` context to count gradients.
+Exiting the context removes hooks and preserves counts. Module scopes use
+the root class name and qualified child paths.
 
 .. code-block:: python
 
@@ -288,43 +295,65 @@ the estimator, execution stages, cost configuration, input type, and sparsity.
 Simple Runtime Energy
 ---------------------
 
-``estimate_simple_energy`` runs one forward pass and converts runtime counts with
+``estimate_simple_energy`` runs one forward pass. Its energy estimate is
 ``MAC * E_MAC + AC * E_AC + bytes * E_memory``.
 
-Its main assumptions are:
+* Binary inputs read weights along active connections. Other inputs use the
+  full fanout. Each persistent neuron tensor incurs one read and write per step.
+* The estimate treats input currents and output spikes as on-chip signals.
+  It excludes FIFOs, addressing, routing, cache reuse and hardware mapping.
+* ``SynOps`` is a subset of AC and contributes no extra energy.
+* The defaults use Horowitz 2014 FP32 arithmetic and STEP Table 9's
+  ``24.96 pJ/byte``. FP16 and INT8 presets change arithmetic costs only.
+  Runtime dtype determines bytes.
 
-* ``NeuromorphicMemoryAccessCounter`` independently counts weights and biases
-  that are actually used, plus one read and one write per timestep for persistent
-  neuron states;
-* input currents and output spikes are treated as on-chip signal flow, not memory;
-* it does not model FIFOs, addressing, routing, cache reuse, or hardware mapping;
-* ``SynOps`` is an auxiliary subset of AC and is not charged a second time;
-* defaults use Horowitz 2014 FP32 arithmetic and STEP Table 9's
-  ``24.96 pJ/byte`` memory cost; SpikingJelly defines the traffic formula;
-* FP16 and INT8 presets change arithmetic costs but do not quantize the model.
+Simple coverage and strict mode
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For the same operands, a module and a direct ``F.linear`` or ``F.conv2d`` call
+incur the same logical reads. In a biased FP32 linear layer with two inputs
+and three outputs, ``[[1., 0.]]`` activates three connections. The layer reads
+12 bytes of weights and 12 bytes of bias. A second call doubles both counts.
+
+Check ``report.warnings`` before comparing totals. By default, Simple returns
+a partial estimate and lists missing costs by scope, operator and frequency.
+A LIF layer may expose state sizes while hiding its multiplication, division
+or comparison costs. A matrix product inside ``multi_head_attention_forward``
+may expose arithmetic without identifying the weights. Simple keeps the
+known costs in both cases.
+
+With ``strict=True``, reading an incomplete report raises ``RuntimeError``.
+Empty or interrupted profiles also fail. A context with only backward work
+or tensor allocations outside the model counts as empty. An identity or
+a supported layout change can cost zero. A failed report leaves state changes
+from the forward pass in place.
+
+A manual ``SimpleEnergyProfiler`` context includes forward work such as loss
+construction and excludes backward operations and checkpoint replay. Direct functional
+neuron transitions bypass state hooks. Coverage depends on the operations
+PyTorch exposes under ``inference_mode()``, compilation, fusion, autocast
+and weight transformations.
 
 Lemaire Analytical Inference Energy
 ------------------------------------
 
-``estimate_lemaire_energy`` runs one forward pass and maps synaptic operations,
-MAC/AC work, addressing, neuron state, and per-layer SRAM accesses to the
-Lemaire equations. Its main limits are:
+``estimate_lemaire_energy`` applies the Lemaire equations to one forward
+inference pass. It estimates arithmetic, addressing and memory costs without
+simulating hardware cycles.
 
-* forward inference only;
-* analytical estimation, not cycle-accurate hardware simulation;
-* operations and accesses keep the paper's fixed 32-bit regime regardless of the
-  host tensor dtype;
-* parameter, FIFO, and potential accesses are priced against each layer's local
-  SRAM capacity before energy is aggregated;
-* binary inputs use the SNN event formulas, while sparse non-binary inputs remain
-  on the dense FNN path;
-* grouped and depthwise convolutions use output channels per group for spike fanout;
-* neuron modules are limited to the paper's IF/LIF scope; other ``BaseNode`` types
-  are rejected by default;
-* SNN FIFOs hold 1000 messages by default; override
-  ``snn_fifo_capacity_elements`` for another assumption;
-* ``strict=True`` is the default and rejects unsupported transposed convolutions;
-  explicitly setting it to ``False`` warns and omits them.
+* Each layer's weights and bias determine its local parameter SRAM capacity
+  for both module and functional projections. A separate bias add belongs to
+  that layer. The model prices each layer's parameter, FIFO and potential
+  accesses before summing energy.
+* Operations and accesses use the paper's 32-bit precision regardless of the
+  tensor dtype. Each SNN FIFO holds 1000 messages by default. Set
+  ``snn_fifo_capacity_elements`` to change it.
+* Binary inputs use the SNN event formulas. Non-binary inputs use dense FNN
+  formulas even when sparse. Spike fanout for grouped and depthwise
+  convolutions uses output channels per group.
+* The default ``strict=True`` rejects matrix products with unknown weight roles,
+  transposed convolutions and ``BaseNode`` types outside the paper's IF/LIF
+  model. Setting it to ``False`` warns and omits unsupported costs.
 
 NeuroMC Runtime Energy
 -----------------------
@@ -352,6 +381,9 @@ and ``T=1``. For a convolution over four steps of two samples, ``B=8``.
 For a matrix product, ``B`` counts all rows across the batch. BatchNorm keeps
 the names ``bn.forward`` and ``bn.backward`` with ``source="trace"``.
 Multi-step BatchNorm keeps its time dimension for per-step statistics.
+A neuron call produces one ``soma.forward`` entry with ``source="trace"``.
+This includes recognized opaque neuron operators. The full backward hook
+provides the soma gradient boundary, with ``source="module"``.
 
 The author code uses ZigZag to derive MAC, partial-sum, and memory traffic from
 static workloads and mappings. SpikingJelly does not invoke ZigZag at runtime;
@@ -391,19 +423,20 @@ Its main limits are:
 SpikeSim Runtime Energy
 -----------------------
 
-``estimate_spikesim_energy`` counts executed Conv2d inference stages. The default
-``dense`` mode uses the author-code PE-cycle formula; ``event`` uses a sparse
-formula defined by SpikingJelly. Here, ``dense`` means charging the full PE
-cycles for an executed convolution; it does not mean a fully connected layer,
-and zero-valued inputs do not reduce its energy. Its main limits are:
+``estimate_spikesim_energy`` counts ``nn.Conv2d`` and ``F.conv2d`` inference
+stages with gradients disabled. Put the model in ``eval`` mode. Functional
+calls in the same scope accumulate by kernel shape, stride, padding, dilation
+and spatial input size. Repeated calls to the same ``nn.Conv2d`` layer still
+require consistent input and output shapes.
 
-* the model should be in ``eval`` mode; with the default ``strict=True``,
-  unsupported Conv2d stages and empty reports fail;
-* only supported Conv2d forward stages enter the main energy path;
-* with the default ``activity_mode="dense"``, runtime spike sparsity does not reduce energy;
-* ``activity_mode="event"`` selects ``spikingjelly_spikesim_event_v1``
-  model using SpikeSim constants and SpikingJelly's documented A/R/Z sparse formula;
-* The default ``require_if_lif_neurons=True`` accepts only IF/LIF-style neurons.
+* The default ``activity_mode="dense"`` uses the original SpikeSim PE-cycle
+  formula. Input zeros do not reduce the number of cycles.
+* ``activity_mode="event"`` selects ``spikingjelly_spikesim_event_v1``. It uses
+  SpikeSim constants and SpikingJelly's A/R/Z formula for binary inputs.
+  Other inputs use the dense formula.
+* The model excludes grouped and transposed convolutions. With the default
+  ``strict=True``, an unsupported stage or an empty report raises an error.
+  The default ``require_if_lif_neurons=True`` accepts only IF/LIF-style neurons.
 
 Validation and Sources
 ++++++++++++++++++++++

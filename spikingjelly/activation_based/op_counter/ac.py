@@ -1,25 +1,23 @@
-from collections import defaultdict
 from math import prod
 from typing import Any, Callable
 
 import torch
 import torch.nn as nn
 
-from .base import BaseCounter
-from .neuromorphic_memory_access import _spike_conv_weight_uses_from_tensors
+from ._aten import (
+    _adaptive_pool_window_elements,
+    _convolution_args,
+    _matrix_args,
+    _projection_rules,
+)
+from .base import BaseCounter, is_binary_tensor
 
 aten = torch.ops.aten
 __all__ = ["ACCounter"]
 
 
 def _spike_nnz(x: torch.Tensor) -> int | None:
-    """Return the number of non-zero elements if *x* is a binary spike tensor, else None."""
-    if x.dtype == torch.bool:
-        return int(x.count_nonzero().item())
-    is_binary = bool(x.eq(0).logical_or_(x.eq(1)).all().item())
-    if not is_binary:
-        return None
-    return int(x.count_nonzero().item())
+    return int(x.count_nonzero().item()) if is_binary_tensor(x) else None
 
 
 def _ac_element_wise(args, kwargs, out):
@@ -34,127 +32,42 @@ def _ac_element_wise(args, kwargs, out):
         return out.numel()
 
 
-def _spike_mm(args, kwargs, out):
-    x, y = args[:2]
-    nnz_x = _spike_nnz(x)
-    nnz_y = _spike_nnz(y)
-    if nnz_x is not None and nnz_y is not None:
-        return int(out.sum(dtype=torch.float64).item())
-    elif nnz_x is not None:
-        return nnz_x * y.shape[1]
-    elif nnz_y is not None:
-        return nnz_y * x.shape[0]
-    else:
-        return 0
-
-
-def _spike_addmm(args, kwargs, out):
-    _, x, y = args[:3]
-    alpha = kwargs.get("alpha", 1)
-    nnz_x = _spike_nnz(x)
-    nnz_y = _spike_nnz(y)
-    if nnz_x is not None and nnz_y is not None:
-        with torch.no_grad():
-            with torch._C._ExcludeDispatchKeyGuard(
-                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-            ):
-                result = torch.ops.aten.mm.default(x.double(), y.double())
-        return int(result.sum().item())
-    elif alpha != 1:
-        return 0
-    elif nnz_x is not None:
-        return nnz_x * y.shape[1]
-    elif nnz_y is not None:
-        return nnz_y * x.shape[0]
-    else:
-        return 0
-
-
-def _spike_bmm(args, kwargs, out):
-    x, y = args[:2]
-    nnz_x = _spike_nnz(x)
-    nnz_y = _spike_nnz(y)
-    if nnz_x is not None and nnz_y is not None:
-        return int(out.sum(dtype=torch.float64).item())
-    elif nnz_x is not None:
-        return nnz_x * y.shape[2]
-    elif nnz_y is not None:
-        return nnz_y * x.shape[1]
-    else:
-        return 0
-
-
-def _spike_baddbmm(args, kwargs, out):
-    _, x, y = args[:3]
-    alpha = kwargs.get("alpha", 1)
-    nnz_x = _spike_nnz(x)
-    nnz_y = _spike_nnz(y)
-    if nnz_x is not None and nnz_y is not None:
-        with torch.no_grad():
-            with torch._C._ExcludeDispatchKeyGuard(
-                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-            ):
-                result = torch.ops.aten.bmm.default(x.double(), y.double())
-        return int(result.sum().item())
-    elif alpha != 1:
-        return 0
-    elif nnz_x is not None:
-        return nnz_x * y.shape[2]
-    elif nnz_y is not None:
-        return nnz_y * x.shape[1]
-    else:
-        return 0
-
-
-def _spike_convolution(args, _kwargs, out):
-    x, w, _, stride, padding, dilation, transposed, output_padding, groups = args[:9]
-    nnz_x = _spike_nnz(x)
-    nnz_w = _spike_nnz(w)
+def _spike_matrix(op, args, kwargs, out):
+    x, w, bias = _matrix_args(op, args)
+    nnz_x, nnz_w = _spike_nnz(x), _spike_nnz(w)
     if nnz_x is not None and nnz_w is not None:
-        with torch.no_grad():
-            with torch._C._ExcludeDispatchKeyGuard(
-                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-            ):
-                result = torch.ops.aten.convolution.default(
-                    x.double(),
-                    w.double(),
-                    None,
-                    stride,
-                    padding,
-                    dilation,
-                    transposed,
-                    output_padding,
-                    groups,
-                )
-        return int(result.sum(dtype=torch.float64).item())
-    elif nnz_x is not None:
-        if transposed:
-            with (
-                torch.no_grad(),
-                torch._C._ExcludeDispatchKeyGuard(
-                    torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-                ),
-            ):
-                result = torch.ops.aten.convolution.default(
-                    x.float(),
-                    torch.ones_like(w, dtype=torch.float32),
-                    None,
-                    stride,
-                    padding,
-                    dilation,
-                    True,
-                    output_padding,
-                    groups,
-                )
-            return int(result.sum(dtype=torch.float64).item())
-        return _spike_conv_weight_uses_from_tensors(
-            x, w, stride, padding, dilation, groups
-        )
-    elif nnz_w is not None:
-        ref = x if transposed else out
-        return nnz_w * ref.shape[0] * prod(ref.shape[2:])
-    else:
+        if bias is not None:
+            # The observed result includes bias, which is not a synaptic event.
+            with torch.no_grad():
+                right = w.t() if op is aten.linear.default else w
+                out = x.double() @ right.double()
+        return int(out.sum(dtype=torch.float64).item())
+    if kwargs.get("alpha", 1) != 1:
         return 0
+    if nnz_x is not None:
+        return nnz_x * (out.shape[-1] if w.ndim > 1 else 1)
+    if nnz_w is not None:
+        rows = x.shape[-2] if w.ndim == 3 else prod(x.shape[:-1])
+        return nnz_w * rows
+    return 0
+
+
+def _spike_convolution(op, args, kwargs, out):
+    conv = _convolution_args(op, args)
+    if is_binary_tensor(conv.x):
+        if is_binary_tensor(conv.weight):
+            with torch.no_grad():
+                hits = conv.apply_without_bias(conv.x.double(), conv.weight.double())
+                return int(hits.sum().item())
+        return conv.spike_uses()
+    nnz_w = _spike_nnz(conv.weight)
+    if nnz_w is not None:
+        ref = conv.x if conv.transposed else out
+        channel_axis = ref.ndim - conv.weight.ndim + 1
+        return (
+            nnz_w * prod(ref.shape[:channel_axis]) * prod(ref.shape[channel_axis + 1 :])
+        )
+    return 0
 
 
 def _ac_avg_pool2d(args, kwargs, out):
@@ -162,9 +75,13 @@ def _ac_avg_pool2d(args, kwargs, out):
     return out.numel() * (prod(kernel_size) - 1)
 
 
+def _ac_adaptive_avg_pool2d(args, kwargs, out):
+    return _adaptive_pool_window_elements(args[0], out, 2) - out.numel()
+
+
 def _ac_reduction(args, kwargs, out):
     x = args[0]
-    return x.numel() - out.numel()
+    return max(0, x.numel() - out.numel())
 
 
 def _ac_sigmoid(args, kwargs, out):
@@ -290,14 +207,13 @@ class ACCounter(BaseCounter):
 
             print(f"Total ACs: {ac_counter.get_total()}")  # only the 1st layer counts
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
-            aten.mm.default: _spike_mm,
-            aten.addmm.default: _spike_addmm,
-            aten.bmm.default: _spike_bmm,
-            aten.baddbmm.default: _spike_baddbmm,
-            aten.convolution.default: _spike_convolution,
+        super().__init__()
+        self.rules = {
+            **_projection_rules(_spike_matrix, _spike_convolution),
+            aten.batch_norm.default: _ac_native_batch_norm,
             aten.native_batch_norm.default: _ac_native_batch_norm,
+            aten.adaptive_avg_pool2d.default: _ac_adaptive_avg_pool2d,
+            aten._adaptive_avg_pool2d.default: _ac_adaptive_avg_pool2d,
             aten.avg_pool2d.default: _ac_avg_pool2d,
             aten.sum.default: _ac_reduction,
             aten.sum.dim_IntList: _ac_reduction,
@@ -314,8 +230,6 @@ class ACCounter(BaseCounter):
             aten.rsub.Scalar: _ac_element_wise,
             aten.sigmoid.default: _ac_sigmoid,
             aten.sigmoid_.default: _ac_sigmoid,
-            # other aten ops do not involve AC operations
         }
-        self.ignore_modules = []
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

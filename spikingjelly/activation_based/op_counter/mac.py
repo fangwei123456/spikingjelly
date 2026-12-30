@@ -1,74 +1,27 @@
-from collections import defaultdict
-from math import prod
 from typing import Any, Callable
 
 import torch
 import torch.nn as nn
 
-from .base import BaseCounter
+from ._aten import _convolution_args, _matrix_args, _projection_rules
+from .base import BaseCounter, is_binary_tensor
 
 aten = torch.ops.aten
 __all__ = ["MACCounter"]
 
 
-def _is_spike(x: torch.Tensor) -> bool:
-    """Return ``True`` if ``x`` is a binary spike tensor.
-    :param x: Input tensor
-    :type x: torch.Tensor
-    :return: Whether ``x`` is a spike tensor
-    :rtype: bool
-    """
-    if x.dtype == torch.bool:
-        return True
-    return bool(x.eq(0).logical_or_(x.eq(1)).all().item())
-
-
-def _mac_mm(args, kwargs, out):
-    x, y = args[:2]
-    if _is_spike(x) or _is_spike(y):
+def _mac_matrix(op, args, kwargs, out):
+    x, w, _ = _matrix_args(op, args)
+    if is_binary_tensor(x) or is_binary_tensor(w):
         return 0
-    m, k = x.shape
-    _, n = y.shape
-    return m * n * k
+    return out.numel() * x.shape[-1]
 
 
-def _mac_addmm(args, kwargs, out):
-    _, x, y = args[:3]
-    if _is_spike(x) or _is_spike(y):
+def _mac_convolution(op, args, kwargs, out):
+    conv = _convolution_args(op, args)
+    if is_binary_tensor(conv.x) or is_binary_tensor(conv.weight):
         return 0
-    m, k = x.shape
-    _, n = y.shape
-    return m * n * k
-
-
-def _mac_bmm(args, kwargs, out):
-    x, y = args[:2]
-    if _is_spike(x) or _is_spike(y):
-        return 0
-    b, m, k = x.shape
-    _, _, n = y.shape
-    return b * m * n * k
-
-
-def _mac_baddbmm(args, kwargs, out):
-    _, x, y = args[:3]
-    if _is_spike(x) or _is_spike(y):
-        return 0
-    b, m, k = x.shape
-    _, _, n = y.shape
-    return b * m * n * k
-
-
-def _mac_convolution(args, _kwargs, out):
-    x, w, transposed = args[0], args[1], args[6]
-    if _is_spike(x) or _is_spike(w):
-        return 0
-    b = x.shape[0]
-    spatial_shape = x.shape[2:] if transposed else out.shape[2:]
-    c_out, c_in, *kernel_shape = w.shape
-
-    mac_per_position = c_in * prod(kernel_shape)
-    return mac_per_position * prod(spatial_shape) * c_out * b
+    return conv.dense_uses(out)
 
 
 def _mac_native_batch_norm(args, kwargs, out):
@@ -193,16 +146,11 @@ class MACCounter(BaseCounter):
 
             print(f"Total MACs: {mac_counter.get_total()}")  # only the 2nd layer counts
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
-            aten.mm.default: _mac_mm,
-            aten.addmm.default: _mac_addmm,
-            aten.bmm.default: _mac_bmm,
-            aten.baddbmm.default: _mac_baddbmm,
-            aten.convolution.default: _mac_convolution,
+        super().__init__()
+        self.rules = {
+            **_projection_rules(_mac_matrix, _mac_convolution),
+            aten.batch_norm.default: _mac_native_batch_norm,
             aten.native_batch_norm.default: _mac_native_batch_norm,
-            # other aten ops do not involve MAC operations
         }
-        self.ignore_modules = []
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

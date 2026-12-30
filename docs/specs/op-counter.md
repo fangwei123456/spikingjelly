@@ -7,44 +7,126 @@ parent: activation-based
 depends-on: [neuron]
 ---
 
-## Responsibility
+## What gets counted
 
-`op_counter` measures one real execution along two axes, and never changes the model.
+`op_counter` observes a real execution. A forward pass can update neuron state
+and training buffers. Reset the network before profiling an independent sequence.
 
-- **GPU performance analysis and optimization.** `FlopCounter` and
-  `MemoryAccessCounter` quantify compute and data movement. Their ratio, arithmetic
-  intensity in FLOPs per byte, places a workload on a roofline chart, and the caller
-  supplies hardware peak FLOPs and bandwidth. The counts use an idealized model.
-- **SNN inference operation counts and energy estimation.** `ACCounter`, `MACCounter`,
-  `SynOpCounter`, `NeuronStateCounter` and `NeuromorphicMemoryAccessCounter` count the
-  operations of spiking inference, and the energy estimators turn those counts into
-  cost estimates. Estimators are separate cost models and are not interchangeable.
+- For roofline analysis, divide `FlopCounter` FLOPs by `MemoryAccessCounter`
+  bytes. This gives arithmetic intensity. The caller supplies peak compute and
+  bandwidth. The byte count assumes ideal tensor accesses.
+- For energy estimates, each model applies its own formulas to the observed
+  work. Simple counts logical parameter and state accesses. Lemaire prices
+  accesses by local SRAM capacity. Neither measures DRAM traffic.
 
-## Boundary
+## From dispatch to report
 
-- Attaches through Torch dispatch and function modes plus module hooks.
-- In evaluation, [OTTT and DPET pairs](online-learning.md) execute the original
-  projection once. Lemaire and SpikeSim treat the remaining dynamics as one LIF.
-  Reset the model before profiling an independent sequence. The inference models
-  do not estimate the cost of training traces. Training pairs bypass the
-  projection hook. Lemaire rejects them before the forward in strict mode
-  and reports the missing projection energy otherwise. SpikeSim rejects
-  a training-mode model in strict mode and warns in non-strict mode.
-- The logical memory counter charges an online pair for projection reads during
-  training and the projection itself during evaluation. The neuron state counter
-  tracks each layer's initial voltage even when other state tensors are live.
-- Dispatch ignore rules also apply to a training pair's functional matrix or
-  convolution operation, including batched matmul and convolution backward,
-  when the projection type is ignored. Neuron operations
-  remain counted. Scalar voltage detection follows BaseNode's `full_like`
-  initialization and does not classify `zeros_like` scratch tensors as state.
-- Module ignore attribution uses the executed module hooks and the current
-  training mode. It does not track mode changes between forward and backward or
-  infer module ownership for direct native functional transitions. Initial-state
-  detection is heuristic, so custom `full_like` scratch allocations can be
-  mistaken for state. Custom neurons can override counts with `extra_state_rules`.
-- `strict` decides whether unsupported operations fail. Otherwise `get_unsupported`
-  reports them.
+**Count each operation once, after it succeeds.** A call to `nn.Linear` runs
+`F.linear`. Both lead to the same ATen work. Reusing a weight in a second call
+incurs a second set of reads.
+
+1. `_aten.py` decodes the dispatched overload and operands, including native
+   Linear and Conv1d/2d/3d, decomposed products and grouped convolutions.
+   It also lists the state operands of registered neuron operators.
+2. `base.py` invokes the rules and keeps their probes out of enclosing counts.
+   Raw dispatch counters record the original overload in `Global` and
+   each enclosing module scope. Read `Global` for the total.
+3. Each counter applies its own formula. Reports aggregate those records.
+   A rule can match and return zero. Standalone counters accumulate until
+   reset. Entering an energy profiler starts a fresh report.
+
+### Scope and lifetime
+
+- Hooks supply module names, time steps and state sizes. A scope includes
+  local forward hooks. Recursive calls track depth so a parent receives each
+  event once. Each backward graph task has its own scopes. A nested or failed
+  backward must leave subsequent operations in the right scope.
+- `ModuleCounterMode` and `FunctionCounterMode` support explicit user rules
+  for module and function calls. A backward hook belongs to the context that
+  observed its forward, even if the graph outlives that context. Explicit
+  module callbacks on a logical memory counter run separately from the
+  built-in byte accounting.
+- Ignoring a module excludes its active subtree. During training,
+  [OTTT and DPET](online-learning.md) bypass the projection module. Ignoring
+  its type still excludes the matrix or convolution, a separate bias add and
+  convolution gradients. Neuron arithmetic remains visible. Keep the training
+  mode fixed between forward and backward.
+
+### Linear projections
+
+A matrix product alone does not identify a weight. Use the declared linear
+operands when PyTorch lowers a projection to a product. The split bias add
+must consume the declared bias and the product or a view of it in the same call.
+
+For a fused `addmm` or `linear`, AC sees no separate addition. For `bmm`
+followed by `add`, AC counts the addition and GPU memory includes the
+intermediate. Simple counts one read per output element when a bias is used.
+With `beta=0`, a fused product discards its bias. Lemaire then excludes the
+bias from additions, reads and SRAM capacity. Otherwise the bias shares the
+weight's local SRAM. Lemaire requires `alpha=1` and `beta` of zero or one.
+Other scales raise in strict mode. Otherwise Lemaire warns and skips the
+scaled operation.
+
+### Neuron updates
+
+The first eligible dispatch inside a neuron call establishes one logical
+update. Hooks supply the final output or state metadata. Match nested calls
+in stack order. Direct functional transitions outside a module lack this
+metadata.
+
+`NeuronStateCounter` follows live state tensors through primitive operations.
+It recognizes scalar voltage initialization by `full_like`. Custom neurons
+that also allocate scratch tensors this way can supply `extra_state_rules`.
+For a registered opaque operator, the counter uses the declared state
+operands and time dimension. Its internal arithmetic remains unknown.
+A non-`None` result from `extra_state_rules` overrides either default.
+
+## Simple runtime coverage
+
+`NeuromorphicMemoryAccessCounter` observes the bound model's forward pass.
+`SimpleEnergyProfiler` also includes forward work done directly in its
+context, such as loss construction. Both exclude autograd backward operations
+and checkpoint replay during backward. Tensor allocation alone outside a model
+call does not establish a forward pass. Autograd can allocate an implicit
+gradient before it starts the backward graph.
+
+- Binary inputs read weights along active connections. Other inputs use the
+  dense fanout. Runtime dtype determines bytes. Each local tensor state,
+  including a lazily initialized one, incurs one read and write per step.
+  Reading a report twice leaves counts unchanged.
+- Simple prices `MACCounter` and `ACCounter` operations. `SynOpCounter`
+  reports a subset of AC. Sigmoid and mean retain their AC approximations.
+- Check compute and memory separately. A registered neuron can expose state
+  sizes while hiding compute. A product inside attention can expose compute
+  while hiding parameter roles. Keep the known cost and report the gap.
+- Unmodeled arithmetic or parameter reads, BatchNorm buffers, explicit copies,
+  precision conversions, transposed convolution reads and unsupported scaling
+  produce diagnostics. Layout, allocation, padding, signal movement, inactive
+  dropout and identity casts are excluded.
+- By default, group gaps by scope, operator and reason with a call count.
+  With `strict=True`, `get_report()` rejects gaps, empty contexts and
+  interrupted execution. An executed identity can cost zero.
+
+## Lemaire and SpikeSim
+
+Both estimate forward inference only.
+
+- Lemaire uses 32-bit words, the paper's fanout at borders, grouped
+  addressing, per-layer FIFO sizes and per-step potential capacity. A supported
+  IF/LIF call contributes its paper cost once. An unclassified matrix product,
+  an unsupported projection or an unknown leaf raises in strict mode and
+  warns otherwise. Built-in identity, flatten, unflatten and evaluation
+  dropout are exempt. Strict mode rejects training online pairs before they
+  run. Non-strict mode omits their projection. Unused branches cost nothing.
+  A multi-step projection supplies its time dimension even when it owns
+  submodules. Checkpoint replay does not add a second forward cost.
+- SpikeSim counts each eligible module or functional Conv2d stage in evaluation
+  mode with gradients disabled. Dense mode prices full PE cycles. Event mode
+  uses activity-dependent tile counts. Grouped, transposed and non-2D stages
+  fall outside the model. Strict mode rejects training.
+  Functional stages in one scope use kernel shape, stride, padding, dilation
+  and spatial input size. Repeated calls with the same geometry accumulate.
+  A shape change in a named Conv2d stage still triggers a diagnostic.
 
 ## NeuroMC runtime counting
 
@@ -66,7 +148,10 @@ depends-on: [neuron]
 - ATen also owns BatchNorm costs. Multi-step module hooks supply the time and
   batch dimensions before flattening. A backward node reuses its own recorded
   forward, so different backward orders and retained graphs preserve precision.
-  Neuron hooks identify state updates and optimizer stages use parameter groups.
+  The first eligible dispatch opens one `soma.forward` trace event per neuron
+  call. The output hook supplies the final layout. A recognized opaque neuron
+  forward belongs to this event. Soma gradients keep `source="module"` and
+  optimizer stages use parameter groups.
 - The convenience estimator excludes loss construction from forward cost while
   capturing matrix and BatchNorm metadata needed by backward. Explicitly
   suspended operations supply no such metadata.
@@ -82,11 +167,12 @@ do the same.
 | Lemaire | Paper | 45 nm, arXiv 2210.13107 |
 | SpikeSim dense | Reference code | 65 nm, author code |
 | SpikeSim event | SpikingJelly-defined | 65 nm, separate sparse model |
-| NeuroMC | Source-aligned | 32 nm, author code; BN and optimizer costs lack external validation |
+| NeuroMC | Source-aligned | 32 nm, author code. BN and optimizer costs lack external validation |
 
-## Known limitations
+## Coverage limits
 
-- Lemaire and SpikeSim estimate forward inference only, and SpikeSim covers `Conv2d`.
-- Lemaire treats `Flatten`, `Unflatten`, `Identity` and eval-mode dropout as zero cost;
-  in strict mode any other leaf outside the paper scope raises.
-- NeuroMC fails on unsupported runtime operations and returns no partial result.
+Compilation, fusion, mixed precision and weight transformations can hide
+operations from the dispatcher. Raw dispatch checks each counter's rule table.
+With `strict=False`, inspect `mode.get_unsupported(counter)`. Each estimator
+checks its own scope. NeuroMC rejects unsupported runtime operations and
+returns no partial result.

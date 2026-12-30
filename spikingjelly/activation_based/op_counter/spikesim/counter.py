@@ -1,38 +1,24 @@
 from __future__ import annotations
+
 import math
 from collections import defaultdict
 from dataclasses import asdict, dataclass
-from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
+from .._aten import _CONVOLUTION_OPS, _convolution_args
 from ..base import BaseCounter, is_binary_tensor
 from .config import SpikeSimEnergyConfig
 
 
 __all__ = ["SpikeSimCounter"]
-aten = torch.ops.aten
 
 
 def _shape_tuple(x: torch.Tensor) -> tuple[int, ...]:
     return tuple(int(v) for v in x.shape)
-
-
-def _pair_tuple(x: int | Sequence[int]) -> tuple[int, int]:
-    if isinstance(x, int):
-        return (int(x), int(x))
-    if len(x) != 2:
-        raise ValueError(f"expected a pair, but got {x}.")
-    return (int(x[0]), int(x[1]))
-
-
-def _exclude_python_dispatch_guard():
-    return torch._C._ExcludeDispatchKeyGuard(
-        torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-    )
 
 
 @dataclass
@@ -115,7 +101,7 @@ class SpikeSimCounter(BaseCounter):
             tuple[int, int, int, torch.device], torch.Tensor
         ] = {}
         self.rules = {
-            aten.convolution.default: self._count_convolution,
+            op: partial(self._count_convolution, op) for op in _CONVOLUTION_OPS
         }
 
     def reset(self) -> None:
@@ -192,12 +178,11 @@ class SpikeSimCounter(BaseCounter):
         )
 
     def _warn_or_raise(self, key: str, message: str) -> None:
-        if key in self._warning_keys:
-            return
-        self._warning_keys.add(key)
         if self.strict:
             raise NotImplementedError(message)
-        self.warnings.append(message)
+        if key not in self._warning_keys:
+            self._warning_keys.add(key)
+            self.warnings.append(message)
 
     def _leaf_scope(self, parent_names: set[str] | None) -> str:
         names = [name for name in (parent_names or set()) if name != "Global"]
@@ -272,17 +257,9 @@ class SpikeSimCounter(BaseCounter):
                 (num_tiles, 1, k_h, k_w)
             )
         ones_kernel = self._ones_kernel_cache[cache_key]
-        with torch.no_grad():
-            with _exclude_python_dispatch_guard():
-                occupancy = F.conv2d(
-                    tile_sums,
-                    ones_kernel,
-                    None,
-                    stride,
-                    padding,
-                    dilation,
-                    num_tiles,
-                )
+        occupancy = F.conv2d(
+            tile_sums, ones_kernel, None, stride, padding, dilation, num_tiles
+        )
 
         active_patch = occupancy.gt(0)
         active_patch_tile_count = int(active_patch.sum().item())
@@ -330,22 +307,12 @@ class SpikeSimCounter(BaseCounter):
                 input_tile_channels=self._input_tile_channels(int(w.shape[1])),
             )
             self.stage_metadata[scope] = metadata
-        else:
-            same_shape = (
-                metadata.input_shape == _shape_tuple(x)
-                and metadata.output_shape == _shape_tuple(out)
-                and metadata.kernel_size == (int(w.shape[2]), int(w.shape[3]))
-                and metadata.stride == stride
-                and metadata.padding == padding
-                and metadata.dilation == dilation
+        elif metadata.input_shape != x.shape or metadata.output_shape != out.shape:
+            metadata.shape_mismatch_detected = True
+            self._warn_or_raise(
+                f"shape-mismatch:{scope}",
+                f"SpikeSim stage '{scope}' was invoked with inconsistent shapes.",
             )
-            if not same_shape:
-                metadata.shape_mismatch_detected = True
-                self._warn_or_raise(
-                    f"shape-mismatch:{scope}",
-                    f"SpikeSim stage '{scope}' was invoked with inconsistent shapes; "
-                    "runtime energy is accumulated across calls anyway.",
-                )
 
         metadata.total_calls += 1
         dense_a, dense_r, dense_r_by_tile, dense_z = self._dense_event_counts(
@@ -400,33 +367,36 @@ class SpikeSimCounter(BaseCounter):
         stats.dense_output_tile_site_count += dense_z
         return dense_pe_cycles
 
-    def _handle_convolution(
+    def _count_convolution(
         self,
-        scope: str,
-        args: tuple[Any, ...],
+        func,
+        args,
+        kwargs,
         out,
-        active_modules: set[nn.Module] | None,
+        *,
+        active_modules=None,
+        parent_names=None,
     ) -> int:
-        x, w = args[0], args[1]
-        stride, padding, dilation = args[3], args[4], args[5]
-        transposed = bool(args[6])
-        groups = int(args[8])
+        scope = self._leaf_scope(parent_names)
+        conv = _convolution_args(func, args)
+        x, w = conv.x, conv.weight
+        if x.ndim == 3 and w.ndim == 4:
+            x, out = x.unsqueeze(0), out.unsqueeze(0)
 
-        if transposed:
+        if conv.transposed:
             self._warn_or_raise(
                 f"transposed-conv:{scope}",
                 "SpikeSim energy only covers original SpikeSim Conv2d inference "
                 f"stages; transposed convolutions are outside scope: {scope}.",
             )
             return 0
-        if not self._is_forward_inference_conv(active_modules):
+        if torch.is_grad_enabled() or any(m.training for m in (active_modules or ())):
             self._warn_or_raise(
                 f"outside-scope:{scope}",
-                "SpikeSim energy only covers Conv2d forward inference stages from "
-                f"nn.Conv2d modules: {scope}.",
+                f"SpikeSim requires Conv2d inference in eval mode without gradients: {scope}.",
             )
             return 0
-        if groups != 1:
+        if conv.groups != 1:
             self._warn_or_raise(
                 f"grouped-conv:{scope}",
                 "SpikeSim event energy does not support grouped/depthwise "
@@ -442,11 +412,39 @@ class SpikeSimCounter(BaseCounter):
             )
             return 0
 
-        stride = _pair_tuple(stride)
-        padding = _pair_tuple(padding)
-        dilation = _pair_tuple(dilation)
-        spike_like_input = is_binary_tensor(x)
-        dense_pe_cycles = self._update_stage(
+        stride = conv.stride
+        dilation = conv.dilation
+        if conv.padding == "same":
+            total = tuple((k - 1) * d for k, d in zip(w.shape[2:], dilation))
+            padding = tuple(p // 2 for p in total)
+            if any(p % 2 for p in total):
+                x = F.pad(x, (0, total[1] % 2, 0, total[0] % 2))
+        else:
+            padding = (0, 0) if conv.padding == "valid" else conv.padding
+
+        metadata = self.stage_metadata.get(scope)
+        if metadata is not None:
+            # Functional projections can share a module scope.
+            kernel = (
+                metadata.out_channels,
+                metadata.in_channels,
+                *metadata.kernel_size,
+            )
+            if kernel != tuple(w.shape):
+                scope += f"[{','.join(map(str, w.shape))}]"
+            if (metadata.stride, metadata.padding, metadata.dilation) != (
+                stride,
+                padding,
+                dilation,
+            ):
+                scope += f"[stride={stride},padding={padding},dilation={dilation}]"
+            # ATen can lower asymmetric "same" padding to a larger input.
+            if metadata.input_shape[2:] != x.shape[2:] and not any(
+                isinstance(m, torch.nn.Conv2d) for m in (active_modules or ())
+            ):
+                scope += f"[input={tuple(x.shape[2:])}]"
+
+        return self._update_stage(
             scope=scope,
             x=x,
             w=w,
@@ -454,30 +452,8 @@ class SpikeSimCounter(BaseCounter):
             stride=stride,
             padding=padding,
             dilation=dilation,
-            spike_like_input=spike_like_input,
+            spike_like_input=is_binary_tensor(x),
         )
-        return dense_pe_cycles
-
-    def _count_convolution(
-        self,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        out,
-        *,
-        active_modules=None,
-        parent_names=None,
-    ) -> int:
-        return self._handle_convolution(
-            self._leaf_scope(parent_names), args, out, active_modules
-        )
-
-    def _is_forward_inference_conv(self, active_modules: set[nn.Module] | None) -> bool:
-        modules = active_modules or set()
-        conv2d_modules = [module for module in modules if isinstance(module, nn.Conv2d)]
-        if len(conv2d_modules) != 1:
-            return False
-        conv = conv2d_modules[0]
-        return (not conv.training) and (not torch.is_grad_enabled())
 
     def get_stage_stats(self) -> dict[str, dict[str, Any]]:
         return {stage: asdict(stats) for stage, stats in self.stage_stats.items()}

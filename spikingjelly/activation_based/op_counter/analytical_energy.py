@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import warnings
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from math import ceil, isfinite, prod
 from numbers import Real
@@ -16,10 +17,19 @@ from ..layer.stateless_wrapper import Flatten
 from ..neuron.base_node import BaseNode
 from ..neuron.integrate_and_fire import IFNode
 from ..neuron.lif import LIFNode
+from ._aten import (
+    _CONVOLUTION_OPS,
+    _MATRIX_OPS,
+    _SIGNAL_OPS,
+    _is_identity,
+    _LinearContext,
+    _convolution_args,
+    _has_scaled_operands,
+)
 from .base import (
     EnergyModelInfo,
-    ModuleCounter,
-    ModuleCounterMode,
+    DispatchCounterMode,
+    _exclude_dispatch,
     call_model,
     is_binary_tensor,
 )
@@ -32,7 +42,7 @@ __all__ = [
     "estimate_lemaire_energy",
 ]
 
-_LEMAIRE_ACCESS_WIDTH_BYTES = 4.0
+_LEMAIRE_ACCESS_WIDTH_BYTES = 4
 
 _LEMAIRE_MODEL_INFO = EnergyModelInfo(
     model_id="lemaire_2022_runtime_v1",
@@ -46,12 +56,6 @@ _LEMAIRE_MODEL_INFO = EnergyModelInfo(
     scope="runtime Conv/Linear forward inference under the Lemaire analytical model",
 )
 
-_SUPPORTED_LEMAIRE_MEMORY_MODULES = (
-    nn.Linear,
-    nn.Conv1d,
-    nn.Conv2d,
-    nn.Conv3d,
-)
 _LEMAIRE_LIF_NEURONS = (LIFNode, OTTTProjLIF, DPETProjLIF)
 _SUPPORTED_LEMAIRE_NEURONS = (IFNode, *_LEMAIRE_LIF_NEURONS)
 # Leaves without arithmetic: they add no Lemaire energy and need no warning.
@@ -72,11 +76,6 @@ _EVAL_IDENTITY_LEMAIRE_MODULES = (
     nn.FeatureAlphaDropout,
     Dropout,
     Dropout2d,
-)
-_UNSUPPORTED_LEMAIRE_MEMORY_MODULES = (
-    nn.ConvTranspose1d,
-    nn.ConvTranspose2d,
-    nn.ConvTranspose3d,
 )
 
 
@@ -191,7 +190,7 @@ class LemaireEnergyConfig:
 
     控制 inference-only、Lemaire 对齐能耗分析器的行为。
 
-    :param strict: 遇到论文范围外的 module 时是否抛出异常。不做运算的内置模块
+    :param strict: 遇到论文范围外的操作或模块时是否抛出异常。不做运算的内置模块
         （``Flatten``、``Unflatten``、``Identity`` 以及推理模式下的 Dropout）
         不计能耗，也不会触发异常或警告；这些类型的自定义子类不在豁免范围内
     :type strict: bool
@@ -212,7 +211,7 @@ class LemaireEnergyConfig:
 
     Controls the inference-only, Lemaire-aligned energy profiler.
 
-    :param strict: Whether modules outside the paper scope raise. Built-in modules
+    :param strict: Whether operations or modules outside the paper scope raise. Built-in modules
         without arithmetic (``Flatten``, ``Unflatten``, ``Identity`` and dropout in
         eval mode) add no energy and never raise or warn; user subclasses of these
         types are not exempt
@@ -302,13 +301,24 @@ class LemaireEnergyReport:
     config: LemaireEnergyConfig
 
 
-class _LemaireCounter(ModuleCounter):
-    def __init__(self, *, strict: bool, fifo_capacity_elements: int):
-        super().__init__()
-        self.strict = strict
-        self.fifo_capacity_elements = fifo_capacity_elements
+@dataclass
+class _LayerCall:
+    module: nn.Module
+    steps: int
+    observed: bool = False
+    elements: int = 0
+    spikes: int = 0
+
+
+class _LemaireCounter(DispatchCounterMode):
+    def __init__(self, config):
+        super().__init__([], config.strict)
+        self.linear = _LinearContext()
+        self._layers: list[_LayerCall] = []
+        self._neurons: list[_LayerCall] = []
+        self._dense_outputs: list[int] = []
+        self.fifo_capacity_elements = config.snn_fifo_capacity_elements
         self.warnings: list[str] = []
-        self._warned_module_types: set[type[nn.Module]] = set()
         self._accesses: list[tuple[str, int, int]] = []
         self.paper_ac = 0
         self.paper_mac = 0
@@ -317,48 +327,31 @@ class _LemaireCounter(ModuleCounter):
         self.paper_mac_addr = 0
 
     def _warn_or_raise_unsupported(self, module: nn.Module, message: str = ""):
-        module_type = type(module)
-        if module_type in self._warned_module_types:
-            return
-        self._warned_module_types.add(module_type)
         message = message or (
-            f"Lemaire formulas do not support {module_type.__name__}; "
-            "its energy is omitted."
+            f"Lemaire formulas do not support {type(module).__name__}. "
+            "Its energy is omitted."
         )
         if self.strict:
             raise ValueError(message)
+        if message in self.warnings:
+            return
         self.warnings.append(message)
         warnings.warn(message, RuntimeWarning, stacklevel=2)
-
-    def reset(self):
-        super().reset()
-        self.warnings.clear()
-        self._warned_module_types.clear()
-        self._accesses.clear()
-        self.paper_ac = 0
-        self.paper_mac = 0
-        self.paper_synop = 0
-        self.paper_acc_addr = 0
-        self.paper_mac_addr = 0
-
-    def _record(self, name: str, access_bytes: int, capacity_bytes: int):
-        self._accesses.append((name, access_bytes, capacity_bytes))
-
-    @staticmethod
-    def _time_steps(module: nn.Module, x: torch.Tensor) -> int:
-        if getattr(module, "step_mode", "s") == "m":
-            return int(x.shape[0])
-        return 1
 
     def summarize(
         self, cost: LemaireEnergyCostConfig
     ) -> tuple[dict[str, int], dict[str, int], dict[str, float]]:
         counts = {
+            "synop": self.paper_synop,
+            "mac": self.paper_mac,
+            "ac": self.paper_ac,
             "read_in_bytes": 0,
             "write_out_bytes": 0,
             "read_params_bytes": 0,
             "read_potential_bytes": 0,
             "write_potential_bytes": 0,
+            "acc_addr": self.paper_acc_addr,
+            "mac_addr": self.paper_mac_addr,
         }
         buffers = {
             "inout_buffer_bytes": 0,
@@ -366,7 +359,26 @@ class _LemaireCounter(ModuleCounter):
             "potential_buffer_bytes": 0,
         }
         energy = {"inout_pj": 0.0, "params_pj": 0.0, "potential_pj": 0.0}
-        for name, access_bytes, capacity_bytes in self._accesses:
+        accesses = list(self._accesses)
+        word = _LEMAIRE_ACCESS_WIDTH_BYTES
+        if not self._neurons:
+            accesses.extend(("write_out_bytes", n, n) for n in self._dense_outputs)
+        for call in self._neurons:
+            counts["ac"] += call.spikes
+            if isinstance(call.module, _LEMAIRE_LIF_NEURONS):
+                counts["mac"] += call.elements
+            steps = call.steps
+            capacity = call.elements // max(steps, 1) * word
+            accesses.append(("read_potential_bytes", capacity * steps, capacity))
+            accesses.append(("write_potential_bytes", capacity * steps, capacity))
+            accesses.append(
+                (
+                    "write_out_bytes",
+                    call.spikes * word,
+                    self.fifo_capacity_elements * word,
+                )
+            )
+        for name, access_bytes, capacity_bytes in accesses:
             counts[name] += access_bytes
             if name in ("read_in_bytes", "write_out_bytes"):
                 buffer_name, component = "inout_buffer_bytes", "inout_pj"
@@ -378,214 +390,191 @@ class _LemaireCounter(ModuleCounter):
             energy[component] += access_bytes * cost.memory_cost_pj(capacity_bytes)
         return counts, buffers, energy
 
-    def bind_model(self, model: nn.Module) -> None:
-        model_has_neurons = any(
-            isinstance(module, BaseNode) for module in model.modules()
+    def _enter_layer(self, module, args, kwargs):
+        if self.module_tracker.is_bw:
+            return
+        steps = 1
+        if getattr(module, "step_mode", "s") == "m":
+            x = (
+                args[0]
+                if args
+                else next(v for v in kwargs.values() if torch.is_tensor(v))
+            )
+            steps = x.shape[0]
+        self._layers.append(_LayerCall(module, steps))
+        if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
+            self._warn_or_raise_unsupported(
+                module,
+                f"Lemaire requires {type(module).__name__} in eval mode. "
+                "Training projection energy is omitted. Call model.eval() before profiling.",
+            )
+        elif isinstance(module, BaseNode) and not isinstance(
+            module, _SUPPORTED_LEMAIRE_NEURONS
+        ):
+            self._warn_or_raise_unsupported(module)
+
+    def _exit_layer(self, module, args, out):
+        if self.module_tracker.is_bw:
+            return
+        if not self._layers or self._layers[-1].module is not module:
+            return
+        call = self._layers.pop()
+        if out is None:
+            return
+        if not call.observed:
+            if isinstance(module, BaseNode) or not any(module.children()):
+                self._warn_or_raise_unsupported(module)
+        elif isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
+            # Only the neuron boundary exposes the final spike output.
+            output = out[0] if isinstance(out, (tuple, list)) else out
+            call.elements = output.numel()
+            with _exclude_dispatch():
+                call.spikes = int(output.count_nonzero().item())
+
+    def _record_counts(self, func, args, kwargs, out):
+        if (
+            func in _SIGNAL_OPS
+            or _is_identity(func, args, out)
+            or self.module_tracker.is_bw
+        ):
+            return
+        if self._modules.isdisjoint(self.module_tracker.active_modules):
+            return
+        neuron = False
+        if self._layers:
+            call = self._layers[-1]
+            module = call.module
+            if isinstance(module, BaseNode):
+                if not isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
+                    return
+                if not call.observed:
+                    self._neurons.append(call)
+                neuron = True
+            call.observed = True
+            if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
+                return
+        word = _LEMAIRE_ACCESS_WIDTH_BYTES
+        split_bias = self.linear.observe(func, args, out)
+        if func in _CONVOLUTION_OPS:
+            conv = _convolution_args(func, args)
+            if conv.transposed:
+                self._unsupported_op(func)
+                return
+            x, weight, bias = conv.x, conv.weight, conv.bias
+            kernel = weight.shape[2:]
+            fanout = weight.shape[0] // conv.groups
+            synapses = fanout * prod(
+                ceil(k / s) for k, s in zip(kernel, conv.stride, strict=True)
+            )
+            memory_fanout = fanout * prod(kernel)
+            dense_uses = conv.dense_uses(out)
+            kernel_addresses = weight.shape[0] * prod(kernel)
+            weight_size = weight.numel()
+            convolution = True
+        elif func in _MATRIX_OPS:
+            operands = self.linear.operands(func, args, kwargs)
+            if operands is None or _has_scaled_operands(kwargs):
+                self._unsupported_op(func)
+                return
+            x, weight, bias = operands
+            synapses = memory_fanout = out.shape[-1] if weight.ndim > 1 else 1
+            dense_uses = out.numel() * x.shape[-1]
+            weight_size = x.shape[-1] * synapses
+            kernel_addresses = 0
+            convolution = False
+        elif split_bias is not None:
+            if _has_scaled_operands(kwargs):
+                self._unsupported_op(func)
+                return
+            # Both parameter accesses use the capacity of this layer's SRAM.
+            name, read_bytes, capacity = self._accesses[-1]
+            self.paper_ac += out.numel()
+            self._accesses[-1] = (
+                name,
+                read_bytes + out.numel() * word,
+                capacity + split_bias.numel() * word,
+            )
+            return
+        else:
+            if not neuron:
+                self._unsupported_op(func)
+            return
+
+        out_bytes = out.numel() * word
+        bias_uses = out.numel() if bias is not None else 0
+        self.paper_ac += bias_uses
+        if is_binary_tensor(x):
+            spikes = int(x.count_nonzero().item())
+            weight_uses = spikes * memory_fanout
+            self.paper_ac += spikes * synapses
+            self.paper_synop += spikes * synapses
+            self.paper_acc_addr += weight_uses
+            if convolution:
+                self.paper_mac_addr += 2 * spikes
+            input_reads = spikes
+            capacity = self.fifo_capacity_elements * word
+            steps = self._layers[-1].steps if self._layers else 1
+            potential_capacity = out_bytes // max(steps, 1)
+            for metric in ("read_potential_bytes", "write_potential_bytes"):
+                self._accesses.append((metric, weight_uses * word, potential_capacity))
+        else:
+            weight_uses = dense_uses
+            self.paper_mac += dense_uses
+            self.paper_acc_addr += x.numel() + out.numel() + kernel_addresses
+            input_reads = dense_uses if convolution else x.numel()
+            capacity = x.numel() * word
+            self._dense_outputs.append(out_bytes)
+        self._accesses.append(("read_in_bytes", input_reads * word, capacity))
+        params = weight_size + (bias.numel() if bias is not None else 0)
+        self._accesses.append(
+            ("read_params_bytes", (weight_uses + bias_uses) * word, params * word)
         )
 
-        def synaptic_rule(
-            module: nn.Module,
-            inputs: tuple[torch.Tensor, ...],
-            kwargs: dict[str, Any],
-            output: torch.Tensor,
-        ) -> int:
-            x = (
-                inputs[0]
-                if inputs
-                else next(value for value in kwargs.values() if torch.is_tensor(value))
-            )
-            out = output
-            word_bytes = int(_LEMAIRE_ACCESS_WIDTH_BYTES)
+    def _unsupported_op(self, func):
+        module = max(
+            self.module_tracker.active_modules,
+            key=lambda m: self.module_tracker._get_mod_name(m).count("."),
+        )
+        self._warn_or_raise_unsupported(
+            module,
+            f"Lemaire formulas do not support {type(module).__name__} operation {func}. "
+            "Its energy is omitted.",
+        )
 
-            input_bytes = int(x.numel()) * word_bytes
-            output_bytes = int(out.numel()) * word_bytes
-            params_capacity = sum(
-                int(param.numel()) * word_bytes
-                for param in module.parameters(recurse=False)
-            )
-            with torch._C._ExcludeDispatchKeyGuard(
-                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-            ):
-                is_spike_input = is_binary_tensor(x)
-                active_inputs = int(x.count_nonzero().item()) if is_spike_input else 0
-            if isinstance(module, nn.Linear):
-                dense_weight_uses = int(out.numel()) * module.in_features
-                event_synops = active_inputs * module.out_features
-                event_memory_fanout = event_synops
-            else:
-                out_channels_per_group = module.out_channels // module.groups
-                dense_weight_uses = int(out.numel()) * int(
-                    prod(module.weight.shape[1:])
-                )
-                event_synops = (
-                    active_inputs
-                    * out_channels_per_group
-                    * prod(
-                        ceil(kernel / stride)
-                        for kernel, stride in zip(
-                            module.kernel_size, module.stride, strict=True
-                        )
-                    )
-                )
-                event_memory_fanout = (
-                    active_inputs * out_channels_per_group * prod(module.kernel_size)
-                )
-
-            weight_uses = event_memory_fanout if is_spike_input else dense_weight_uses
-            bias_read_bytes = (
-                0 if module.bias is None else int(out.numel()) * word_bytes
-            )
-            if is_spike_input:
-                self.paper_ac += event_synops
-                self.paper_synop += event_synops
-                if isinstance(module, nn.Linear):
-                    self.paper_acc_addr += active_inputs * module.out_features
-                else:
-                    self.paper_acc_addr += (
-                        active_inputs
-                        * (module.out_channels // module.groups)
-                        * prod(module.kernel_size)
-                    )
-                    # Each spike needs two multiplies to locate its first output.
-                    self.paper_mac_addr += active_inputs * 2
-            else:
-                self.paper_mac += dense_weight_uses
-                if isinstance(module, nn.Linear):
-                    self.paper_acc_addr += int(x.numel()) + int(out.numel())
-                else:
-                    self.paper_acc_addr += (
-                        int(x.numel())
-                        + int(out.numel())
-                        + module.out_channels * prod(module.kernel_size)
-                    )
-            if module.bias is not None:
-                self.paper_ac += int(out.numel())
-            if is_spike_input:
-                read_in_bytes = active_inputs * word_bytes
-                input_capacity = self.fifo_capacity_elements * word_bytes
-            elif isinstance(module, nn.Linear):
-                read_in_bytes = input_bytes
-                input_capacity = input_bytes
-            else:
-                read_in_bytes = dense_weight_uses * word_bytes
-                input_capacity = input_bytes
-            self._record(
-                "read_in_bytes",
-                read_in_bytes,
-                input_capacity,
-            )
-            self._record(
-                "read_params_bytes",
-                weight_uses * word_bytes + bias_read_bytes,
-                params_capacity,
-            )
-
-            if is_spike_input:
-                time_steps = self._time_steps(module, x)
-                potential_capacity = output_bytes // max(time_steps, 1)
-                potential_access_bytes = event_memory_fanout * word_bytes
-                self._record(
-                    "read_potential_bytes",
-                    potential_access_bytes,
-                    potential_capacity,
-                )
-                self._record(
-                    "write_potential_bytes",
-                    potential_access_bytes,
-                    potential_capacity,
-                )
-            elif not model_has_neurons:
-                self._record("write_out_bytes", output_bytes, output_bytes)
-            return 0
-
-        def neuron_rule(
-            module: BaseNode,
-            inputs: tuple[Any, ...],
-            kwargs: dict[str, Any],
-            output: Any,
-        ) -> int:
-            out = (
-                output[0]
-                if isinstance(output, (tuple, list)) and len(output) > 0
-                else output
-            )
-            if not torch.is_tensor(out):
-                return 0
-            x = (
-                inputs[0]
-                if inputs
-                else next(value for value in kwargs.values() if torch.is_tensor(value))
-            )
-            time_steps = self._time_steps(module, x)
-            word_bytes = int(_LEMAIRE_ACCESS_WIDTH_BYTES)
-            potential_capacity = int(out.numel()) // max(time_steps, 1) * word_bytes
-            potential_access_bytes = potential_capacity * time_steps
-            self._record(
-                "read_potential_bytes", potential_access_bytes, potential_capacity
-            )
-            self._record(
-                "write_potential_bytes", potential_access_bytes, potential_capacity
-            )
-            with torch._C._ExcludeDispatchKeyGuard(
-                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-            ):
-                output_spike_bytes = int(out.count_nonzero().item()) * word_bytes
-            self.paper_ac += output_spike_bytes // word_bytes
-            if isinstance(module, _LEMAIRE_LIF_NEURONS):
-                self.paper_mac += int(out.numel())
-            self._record(
-                "write_out_bytes",
-                output_spike_bytes,
-                self.fifo_capacity_elements * word_bytes,
-            )
-            return 0
-
-        self.rules = {
-            **{
-                ("forward", module_type): synaptic_rule
-                for module_type in _SUPPORTED_LEMAIRE_MEMORY_MODULES
-            },
-            **{
-                ("forward", module_type): neuron_rule
-                for module_type in _SUPPORTED_LEMAIRE_NEURONS
-            },
-        }
-
-    def validate_model(self, model: nn.Module) -> None:
-        neuron_internals = {
+    @contextmanager
+    def profile(self, model):
+        self._modules = set(model.modules())
+        neuron_children = {
             child
-            for module in model.modules()
-            if isinstance(module, BaseNode)
-            for child in module.modules()
-            if child is not module
+            for node in self._modules
+            if isinstance(node, BaseNode)
+            for child in node.modules()
+            if child is not node
         }
-        for module in model.modules():
-            if module in neuron_internals:
-                continue
-            module_type = type(module)
-            if module_type in _ZERO_COST_LEMAIRE_MODULES or (
-                module_type in _EVAL_IDENTITY_LEMAIRE_MODULES and not module.training
-            ):
-                continue
-            if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
-                self._warn_or_raise_unsupported(
-                    module,
-                    f"Lemaire requires {module_type.__name__} in eval mode. "
-                    "Training bypasses the projection hook, omitting its energy. "
-                    "Call model.eval() before profiling.",
+        self.module_tracker._get_mod_name(model)
+        with self, self.linear, ExitStack() as stack:
+            for module in self._modules:
+                typ = type(module)
+                if typ in _ZERO_COST_LEMAIRE_MODULES or (
+                    typ in _EVAL_IDENTITY_LEMAIRE_MODULES and not module.training
+                ):
+                    continue
+                if not isinstance(module, BaseNode):
+                    if module in neuron_children:
+                        continue
+                    if any(module.children()) and not isinstance(
+                        module, (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d)
+                    ):
+                        continue
+                stack.enter_context(
+                    module.register_forward_pre_hook(
+                        self._enter_layer, with_kwargs=True
+                    )
                 )
-            elif isinstance(module, _UNSUPPORTED_LEMAIRE_MEMORY_MODULES):
-                self._warn_or_raise_unsupported(module)
-            elif isinstance(module, BaseNode):
-                if not isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
-                    self._warn_or_raise_unsupported(module)
-            elif not any(module.children()) and not isinstance(
-                module, _SUPPORTED_LEMAIRE_MEMORY_MODULES
-            ):
-                self._warn_or_raise_unsupported(module)
-
-    def record(self, scope: str, func: Any, value: int) -> None:
-        pass
+                stack.enter_context(
+                    module.register_forward_hook(self._exit_layer, always_call=True)
+                )
+            yield self
 
 
 class LemaireEnergyProfiler:
@@ -602,7 +591,8 @@ class LemaireEnergyProfiler:
 
         * **中文**
 
-        基于 ``ModuleCounterMode`` 动态采集 module event 的 Lemaire 前向能耗分析器。
+        按实际执行的 ATen 投影和 IF/LIF 神经元更新估计 Lemaire 前向能耗。
+        模块和函数式投影共用计数规则。模块钩子提供时间步数和输出脉冲信息。
 
         Lemaire 论文未公开源代码。论文将 ``theta_in`` 定义为输入脉冲数，但
         Eq. (2) 在 FC 的输入脉冲 fanout 之外又乘一次 ``N_in``；同文的
@@ -618,8 +608,9 @@ class LemaireEnergyProfiler:
 
         * **English**
 
-        Inference-only Lemaire profiler driven by runtime module events from
-        ``ModuleCounterMode``.
+        Estimate Lemaire inference energy from ATen projections and IF/LIF
+        updates. Module and functional projections use the same formulas.
+        Module hooks provide time steps and output spike information.
 
         No author source code is public. The paper defines ``theta_in`` as the
         input-spike count, but Eq. (2) multiplies the FC fanout by ``N_in`` again;
@@ -630,12 +621,9 @@ class LemaireEnergyProfiler:
         :type config: LemaireEnergyConfig | None
         """
         self.config = copy.deepcopy(config or LemaireEnergyConfig())
-        self._warnings: list[str] = []
-        self.lemaire_counter = _LemaireCounter(
-            strict=self.config.strict,
-            fifo_capacity_elements=self.config.snn_fifo_capacity_elements,
-        )
-        self._module_mode: ModuleCounterMode | None = None
+        self.lemaire_counter = _LemaireCounter(self.config)
+        self._model: nn.Module | None = None
+        self._context = None
 
     def bind_model(self, model: nn.Module) -> None:
         r"""
@@ -648,12 +636,11 @@ class LemaireEnergyProfiler:
 
         * **中文**
 
-        绑定模型并准备 Lemaire module 规则。
+        绑定模型。分析器在执行前向传播时检查是否支持各个操作。
 
         :param model: 待分析模型
         :type model: torch.nn.Module
         :raises RuntimeError: 分析器处于活跃 context 时抛出
-        :raises ValueError: 严格模式遇到不支持的神经元类型时抛出
 
         ----
 
@@ -661,36 +648,36 @@ class LemaireEnergyProfiler:
 
         * **English**
 
-        Bind a model and prepare the Lemaire module rules.
+        Bind a model. The profiler checks operation support during forward.
 
         :param model: Model to profile
         :type model: torch.nn.Module
         :raises RuntimeError: Raised while the profiler context is active
-        :raises ValueError: Raised for an unsupported neuron type in strict mode
         """
-        if self._module_mode is not None and self._module_mode._active:
+        if self._context is not None:
             raise RuntimeError(
                 "LemaireEnergyProfiler.bind_model() cannot run while profiling."
             )
-        self._warnings.clear()
-        self.lemaire_counter.bind_model(model)
-        self._module_mode = ModuleCounterMode(
-            [self.lemaire_counter],
-            model=model,
-        )
+        self._model = model
 
     def __enter__(self):
-        self.lemaire_counter.reset()
-        if self._module_mode is None:
+        if self._model is None:
             raise RuntimeError(
                 "LemaireEnergyProfiler.bind_model() must be called before entering."
             )
-        self.lemaire_counter.validate_model(self._module_mode.model)
-        self._module_mode.__enter__()
+        if self._context is not None:
+            raise RuntimeError("LemaireEnergyProfiler is already active.")
+        self.lemaire_counter = _LemaireCounter(self.config)
+        context = self.lemaire_counter.profile(self._model)
+        context.__enter__()
+        self._context = context
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        return self._module_mode.__exit__(exc_type, exc, tb)
+        try:
+            return self._context.__exit__(exc_type, exc, tb)
+        finally:
+            self._context = None
 
     def get_report(self) -> LemaireEnergyReport:
         r"""
@@ -720,15 +707,7 @@ class LemaireEnergyProfiler:
         :rtype: LemaireEnergyReport
         """
         cost = self.config.cost_config
-        memory_counts, buffers, memory_breakdown = self.lemaire_counter.summarize(cost)
-        counts = {
-            "synop": self.lemaire_counter.paper_synop,
-            "mac": self.lemaire_counter.paper_mac,
-            "ac": self.lemaire_counter.paper_ac,
-            **memory_counts,
-            "acc_addr": self.lemaire_counter.paper_acc_addr,
-            "mac_addr": self.lemaire_counter.paper_mac_addr,
-        }
+        counts, buffers, memory_breakdown = self.lemaire_counter.summarize(cost)
         ops_pj = counts["ac"] * cost.e_add_pj + counts["mac"] * (
             cost.e_mul_pj + cost.e_add_pj
         )
@@ -740,7 +719,6 @@ class LemaireEnergyProfiler:
         potential_pj = memory_breakdown["potential_pj"]
         memory_pj = inout_pj + params_pj + potential_pj
         total_pj = ops_pj + addressing_pj + memory_pj
-        warnings_list = list(self._warnings) + list(self.lemaire_counter.warnings)
         return LemaireEnergyReport(
             total_pj=total_pj,
             breakdown_pj={
@@ -753,7 +731,7 @@ class LemaireEnergyProfiler:
             },
             counts=counts,
             buffer_sizes_bytes=buffers,
-            warnings=warnings_list,
+            warnings=list(self.lemaire_counter.warnings),
             model_info=_LEMAIRE_MODEL_INFO,
             config=copy.deepcopy(self.config),
         )
@@ -791,7 +769,7 @@ def estimate_lemaire_energy(
 
     :return: Lemaire 对齐的解析式能耗报告
     :rtype: LemaireEnergyReport
-    :raises ValueError: 严格模式下存在不支持的模块或训练态配对层。
+    :raises ValueError: 严格模式下存在不支持的操作、模块或训练态配对层。
 
     ----
 
@@ -815,7 +793,7 @@ def estimate_lemaire_energy(
 
     :return: Lemaire-aligned analytical energy report
     :rtype: LemaireEnergyReport
-    :raises ValueError: Strict mode encounters an unsupported module or an
+    :raises ValueError: Strict mode encounters an unsupported operation, module or an
         online pair in training mode.
     """
 

@@ -395,3 +395,52 @@ def test_neuron_state_counter_copy_does_not_count_state_target_as_read():
     expected_bytes = x.numel() * x.element_size()
     assert metrics["state_reads"] == 0
     assert metrics["state_writes"] >= expected_bytes
+
+
+def test_registered_cpu_neuron_counts_each_state_step_without_noop_casts():
+    node = neuron.IFNode(step_mode="m").eval()
+    x = torch.rand(3, 2, 5)
+    counter = op_counter.NeuronStateCounter()
+    with torch.inference_mode(), op_counter.DispatchCounterMode([counter]):
+        node(x)
+    metrics = counter.get_metric_counts()["Global"]
+    assert (
+        metrics["state_reads"]
+        == metrics["state_writes"]
+        == x.numel() * x.element_size()
+    )
+    assert metrics["neuron_logical_steps"] == x.numel()
+    assert metrics["state_adds"] == 0
+
+
+def test_reentrant_neuron_accounts_for_two_executed_updates():
+    class Twice(neuron.IFNode):
+        def forward(self, x, inner=False):
+            if not inner:
+                x = self(x, True)
+            return super().forward(x)
+
+    x = torch.ones(1, 3)
+    size = x.numel() * x.element_size()
+    simple = op_counter.estimate_simple_energy(Twice().eval(), x)
+    assert simple.counts["neuron_state_read_bytes"] == 2 * size
+    assert simple.counts["neuron_state_write_bytes"] == 2 * size
+    lemaire = op_counter.estimate_lemaire_energy(Twice().eval(), x)
+    assert lemaire.counts["read_potential_bytes"] == 2 * size
+    neuromc = op_counter.estimate_neuromc_runtime_energy(Twice().eval(), x)
+    assert [event["op_name"] for event in neuromc.mapping_summary] == [
+        "soma.forward"
+    ] * 2
+
+
+def test_custom_state_rule_overrides_registered_neuron_estimate():
+    def override(module, func, args, kwargs, out, keys):
+        if str(func) == "sj_if.forward.default":
+            assert keys
+            return {"state_reads": 37}
+
+    counter = op_counter.NeuronStateCounter(extra_state_rules={neuron.IFNode: override})
+    model = neuron.IFNode(step_mode="m").eval()
+    with torch.inference_mode(), op_counter.DispatchCounterMode([counter]):
+        model(torch.ones(3, 2, 5))
+    assert counter.get_metric_counts()["Global"] == {"state_reads": 37}

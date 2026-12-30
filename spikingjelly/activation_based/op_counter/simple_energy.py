@@ -2,18 +2,28 @@ from __future__ import annotations
 
 import copy
 import math
+import sys
+from collections import Counter
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any
 
-import torch.nn as nn
 import torch
+import torch.nn as nn
 
 from spikingjelly.logger import logger
 
+from ._aten import (
+    _ALLOCATION_OPS,
+    _BIAS_ADD_OPS,
+    _PROJECTION_OPS,
+    _TO_OPS,
+    _has_scaled_operands,
+)
 from .ac import ACCounter
-from .base import DispatchCounterMode, EnergyModelInfo, ModuleCounterMode, call_model
+from .base import EnergyModelInfo, call_model
 from .mac import MACCounter
-from .neuromorphic_memory_access import NeuromorphicMemoryAccessCounter
+from .neuromorphic_memory_access import NeuromorphicMemoryAccessCounter, _MemoryMode
 from .synop import SynOpCounter
 
 
@@ -36,6 +46,69 @@ _SIMPLE_MODEL_INFO = EnergyModelInfo(
     precision="configurable comparison regime; runtime bytes use observed dtype",
     scope="runtime MAC/AC plus SpikingJelly logical parameter and neuron-state traffic",
 )
+
+
+aten = torch.ops.aten
+
+
+class _SimpleDispatchMode(_MemoryMode):
+    def __init__(self, profiler):
+        super().__init__(
+            profiler.memory_counter,
+            [profiler.mac_counter, profiler.ac_counter, profiler.synop_counter],
+        )
+        self.profiler = profiler
+
+    def _missing(self, op, reason, scopes=None):
+        if scopes is None:
+            _, scopes = self.module_tracker._current_scopes()
+        scope = max(scopes, key=lambda s: (s != "Global", s.count("."), len(s), s))
+        self.profiler._issues[(scope, str(op), reason)] += 1
+
+    def _mark_execution(self, module, args, out):
+        if self.module_tracker.is_bw:
+            return
+        if out is None and sys.exception() is not None:
+            self._missing(type(module).__name__, "interrupted model call")
+        else:
+            self.profiler._seen_execution = True
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        try:
+            out = super().__torch_dispatch__(func, types, args, kwargs)
+        except Exception:
+            if not self.module_tracker.is_bw:
+                self._missing(func, "interrupted operation")
+            raise
+        # backward() can allocate an implicit gradient before entering autograd.
+        if func not in _ALLOCATION_OPS and not self.module_tracker.is_bw:
+            self.profiler._seen_execution = True
+        return out
+
+    def _observe(self, func, args, kwargs, out):
+        super()._observe(func, args, kwargs, out)
+        mac, ac = self.profiler.mac_counter, self.profiler.ac_counter
+        if mac.has_rule(func) or ac.has_rule(func):
+            if _has_scaled_operands(kwargs):
+                self._missing(func, "compute: unsupported alpha/beta")
+        elif func in _TO_OPS or func in (aten.copy_.default, aten._to_copy.default):
+            self._missing(func, "copy or precision conversion")
+        else:
+            self._missing(func, "compute")
+
+        if func in _PROJECTION_OPS or (
+            func in _BIAS_ADD_OPS and self.linear.bias is not None
+        ):
+            return
+        if func in (aten.native_batch_norm.default, aten.batch_norm.default):
+            if any(t is not None for t in args[1:3]):
+                self._missing(func, "parameter memory")
+            if any(t is not None for t in args[3:5]):
+                self._missing(func, "persistent buffer memory")
+        elif func is aten.embedding.default or any(
+            isinstance(t, nn.Parameter) for t in args
+        ):
+            self._missing(func, "parameter memory")
 
 
 @dataclass
@@ -133,9 +206,17 @@ class SimpleEnergyConfig:
 
     * **中文**
 
-    控制 Simple Energy 分析器行为的配置。
+    Simple Energy 分别检查计算与访存成本。
 
-    默认 ``cost_config`` 使用 ``SimpleEnergyCostConfig.fp32()`` 对应的口径。
+    :param strict: 默认 ``False``，返回已知成本，在 ``report.warnings`` 中列出缺项。
+        设为 ``True`` 时，若报告有缺项、上下文为空或执行中断，
+        ``get_report()`` 抛出 ``RuntimeError``。
+    :type strict: bool
+    :param cost_config: MAC、AC 和每字节访存的单位成本，默认使用
+        ``SimpleEnergyCostConfig.fp32()``。单价为零时仍会检查缺项。
+    :type cost_config: SimpleEnergyCostConfig
+    :param extra_ignore_modules: 默认 ``None``；按实际执行上下文忽略额外模块子树。
+    :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
     ----
 
@@ -143,12 +224,19 @@ class SimpleEnergyConfig:
 
     * **English**
 
-    Configuration for the Simple Energy profiler.
+    Simple Energy checks compute and memory costs separately.
 
-    The default ``cost_config`` matches ``SimpleEnergyCostConfig.fp32()``.
-    ``strict`` only applies to profiler-level validation added by this wrapper.
-    The internal ``DispatchCounterMode`` is intentionally kept non-strict because
-    it composes multiple specialized counters with non-identical rule coverage.
+    :param strict: By default (``False``), return known costs and list gaps in
+        ``report.warnings``. If ``True``, ``get_report()`` raises ``RuntimeError``
+        for missing costs, an empty context or interrupted execution.
+    :type strict: bool
+    :param cost_config: Costs per MAC, AC and byte of logical memory traffic.
+        Defaults to ``SimpleEnergyCostConfig.fp32()``. Coverage checks still
+        apply when a unit cost is zero.
+    :type cost_config: SimpleEnergyCostConfig
+    :param extra_ignore_modules: Additional module subtrees ignored according to
+        executed context; defaults to ``None``.
+    :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
     """
 
     strict: bool = False
@@ -195,7 +283,7 @@ class SimpleEnergyReport:
     :type breakdown_pj: dict[str, float]
     :param counts: 运行时操作数和逻辑访存字节数
     :type counts: dict[str, int]
-    :param warnings: 未匹配模型路径的告警
+    :param warnings: 未覆盖事件、缺失分量或中断执行的告警
     :type warnings: list[str]
     :param model_info: 模型来源与适用范围
     :type model_info: EnergyModelInfo
@@ -236,7 +324,7 @@ class SimpleEnergyReport:
     :type breakdown_pj: dict[str, float]
     :param counts: Runtime operation counts and logical memory bytes
     :type counts: dict[str, int]
-    :param warnings: Warnings for unmatched model paths
+    :param warnings: Warnings for uncovered events, missing components or interrupted execution
     :type warnings: list[str]
     :param model_info: Model provenance and applicability
     :type model_info: EnergyModelInfo
@@ -257,8 +345,8 @@ class SimpleEnergyReport:
 
 
 class SimpleEnergyProfiler:
-    def __init__(self, *, config: SimpleEnergyConfig | None = None):
-        """
+    def __init__(self, *, config: SimpleEnergyConfig | None = None) -> None:
+        r"""
         .. rubric:: API Language
 
         :ref:`中文 <SimpleEnergyProfiler-cn>` |
@@ -270,10 +358,12 @@ class SimpleEnergyProfiler:
 
         * **中文**
 
-        基于 public counter 组装的 Simple Energy 分析器。
+        Simple Energy 按 ATen 事件统计计算和访存。函数观察器标记线性投影的
+        权重和偏置，模块钩子提供作用域、时间步和状态大小。
+        仅统计前向操作。若神经元只暴露状态读写而隐藏内部算术，报告会注明缺少计算成本。
 
-        用法与其他能耗分析器一致：以 context manager 方式包住一次真实前向传播，
-        然后调用 ``get_report()``。
+        先调用 ``bind_model(model)``，再在上下文内执行前向传播，退出后调用
+        ``get_report()``。每次进入上下文会清空上次的计数和告警，模型状态由调用者管理。
 
         :param config: 能耗配置，若为 ``None`` 则使用默认配置
         :type config: SimpleEnergyConfig | None
@@ -284,10 +374,15 @@ class SimpleEnergyProfiler:
 
         * **English**
 
-        Simple Energy profiler composed from public counters.
+        Simple Energy counts compute and memory from ATen events. Function mode
+        identifies linear weights and biases. Module hooks supply scopes, step
+        counts and state sizes. Only forward operations count. When a neuron
+        exposes its state traffic but hides its arithmetic, the report flags
+        missing compute costs.
 
-        Use it like the other energy profilers: wrap one real forward pass in the
-        context manager and call ``get_report()`` afterwards.
+        Call ``bind_model(model)``, run the forward pass in the context, then call
+        ``get_report()``. Each entry clears previous counts and warnings. The
+        caller manages model state.
 
         :param config: Energy configuration. If ``None``, uses the default configuration
         :type config: SimpleEnergyConfig | None
@@ -300,59 +395,83 @@ class SimpleEnergyProfiler:
         self.memory_counter = NeuromorphicMemoryAccessCounter(
             extra_ignore_modules=ignore_modules
         )
-        self._dispatch_mode = DispatchCounterMode(
-            [
-                self.mac_counter,
-                self.ac_counter,
-                self.synop_counter,
-            ],
-            strict=False,
-        )
-        self._module_mode: ModuleCounterMode | None = None
+        self._issues: Counter[tuple[str, str, str]] = Counter()
+        self._seen_execution = False
+        self._contexts: ExitStack | None = None
+        self._model: nn.Module | None = None
         self._summary_logged = False
 
     def bind_model(self, model: nn.Module) -> None:
         r"""
-        绑定待统计模型。手动使用 context manager 前必须调用本方法。
+        **API Language** - :ref:`中文 <SimpleEnergyProfiler.bind_model-cn>` |
+        :ref:`English <SimpleEnergyProfiler.bind_model-en>`
 
-        Bind the model to profile. Manual context-manager usage must call this
-        method first.
+        ----
 
-        :param model: 待统计模型 / Model to profile
+        .. _SimpleEnergyProfiler.bind_model-cn:
+
+        * **中文**
+
+        在进入上下文前绑定模型。分析器在进入时安装钩子，退出时移除。
+
+        :param model: 待统计的模型。
         :type model: torch.nn.Module
+        :raises RuntimeError: 在分析过程中调用本方法。
+
+        ----
+
+        .. _SimpleEnergyProfiler.bind_model-en:
+
+        * **English**
+
+        Bind the model before entering the context. The profiler installs hooks
+        on entry and removes them on exit.
+
+        :param model: Model to profile.
+        :type model: torch.nn.Module
+        :raises RuntimeError: Called while profiling.
         """
-        if self._module_mode is not None and self._module_mode._active:
+        if self._contexts is not None:
             raise RuntimeError(
                 "SimpleEnergyProfiler.bind_model() cannot run while profiling."
             )
-        self._module_mode = ModuleCounterMode(
-            [self.memory_counter],
-            model=model,
-        )
+        self._model = model
 
     def __enter__(self):
-        self.mac_counter.reset()
-        self.ac_counter.reset()
-        self.synop_counter.reset()
-        self.memory_counter.reset()
-        self._summary_logged = False
-        if self._module_mode is None:
+        if self._model is None:
             raise RuntimeError(
                 "SimpleEnergyProfiler.bind_model() must be called before entering."
             )
-        self._module_mode.__enter__()
-        try:
-            self._dispatch_mode.__enter__()
-        except BaseException:
-            self._module_mode.__exit__(None, None, None)
-            raise
+        if self._contexts is not None:
+            raise RuntimeError("SimpleEnergyProfiler is already active.")
+        for counter in (
+            self.mac_counter,
+            self.ac_counter,
+            self.synop_counter,
+            self.memory_counter,
+        ):
+            counter.reset()
+        self._issues.clear()
+        self._seen_execution = False
+        self._summary_logged = False
+        with ExitStack() as stack:
+            mode = _SimpleDispatchMode(self)
+            stack.enter_context(mode.profile(self._model, bound_only=False))
+            stack.enter_context(
+                self._model.register_forward_hook(
+                    mode._mark_execution, always_call=True
+                )
+            )
+            self._contexts = stack.pop_all()
         return self
 
     def __exit__(self, exc_type, exc, tb):
         try:
-            return self._dispatch_mode.__exit__(exc_type, exc, tb)
+            return self._contexts.__exit__(exc_type, exc, tb)
         finally:
-            self._module_mode.__exit__(exc_type, exc, tb)
+            self._contexts = None
+            if exc_type is not None:
+                self._issues[("Global", "execution", "interrupted profile")] += 1
 
     def get_report(self) -> SimpleEnergyReport:
         r"""
@@ -365,10 +484,12 @@ class SimpleEnergyProfiler:
 
         * **中文**
 
-        返回最近一次运行的 Simple Energy 报告。
+        返回最近一次运行的 Simple Energy 报告。非严格模式的告警列出未覆盖的
+        事件、作用域、分量和次数；明确排除的纯布局路径可以返回零能耗。
 
         :return: 计算、访存、计数、告警和来源信息
         :rtype: SimpleEnergyReport
+        :raises RuntimeError: 严格模式下存在未覆盖分量、空执行或中断执行。
 
         ----
 
@@ -376,10 +497,14 @@ class SimpleEnergyProfiler:
 
         * **English**
 
-        Return the Simple Energy report for the latest run.
+        Return the Simple Energy report for the latest run. Non-strict warnings
+        identify uncovered events, scopes, components and call counts. Explicitly
+        excluded layout-only paths can return zero energy.
 
         :return: Compute, memory, counts, warnings, and provenance
         :rtype: SimpleEnergyReport
+        :raises RuntimeError: Strict mode encounters uncovered components, an empty
+            execution or an interrupted execution.
         """
         mac = self.mac_counter.get_total()
         ac = self.ac_counter.get_total()
@@ -395,20 +520,16 @@ class SimpleEnergyProfiler:
         memory_access_bytes = parameter_read_bytes + neuron_state_access_bytes
         cost = self.config.cost_config
 
-        warnings_list: list[str] = []
-        matched_counter_rules = len(
-            set(self.mac_counter.get_counts().get("Global", {}))
-            | set(self.ac_counter.get_counts().get("Global", {}))
-            | set(self.synop_counter.get_counts().get("Global", {}))
-        )
-        if matched_counter_rules == 0 and not memory_scopes:
-            message = (
-                "SimpleEnergyProfiler did not match any supported operators. "
-                "The model may not contain supported operators for this estimator."
+        warnings_list = [
+            f"{scope}: {op}: missing {reason} (calls={count})."
+            for (scope, op, reason), count in sorted(self._issues.items())
+        ]
+        if not self._seen_execution:
+            warnings_list.append("SimpleEnergyProfiler did not observe any execution.")
+        if self.config.strict and warnings_list:
+            raise RuntimeError(
+                "SimpleEnergyProfiler incomplete report: " + " ".join(warnings_list)
             )
-            if self.config.strict:
-                raise RuntimeError(message)
-            warnings_list.append(message)
 
         energy_mac_pj = mac * cost.e_mac_pj
         energy_ac_pj = ac * cost.e_ac_pj
@@ -448,12 +569,17 @@ class SimpleEnergyProfiler:
             config=copy.deepcopy(self.config),
         )
         if not self._summary_logged:
+            matched_ops = {
+                op
+                for counter in (self.mac_counter, self.ac_counter, self.synop_counter)
+                for op in counter.records.get("Global", {})
+            }
             logger.info(
                 "Counting completed: counter={} total_operations={} memory_access_bytes={} matched_counter_rules={} warnings={}",
                 type(self).__name__,
                 mac + ac,
                 memory_access_bytes,
-                matched_counter_rules,
+                len(matched_ops),
                 len(warnings_list),
             )
             self._summary_logged = True
@@ -484,20 +610,24 @@ def estimate_simple_energy(
 
     * **中文**
 
-    Simple Energy 能耗估计的便捷入口。该函数执行一次真实前向传播，
-    并返回 MAC、AC、访存和总能耗计数。
+    在 ``torch.no_grad()`` 下运行一次前向传播，估计 MAC、AC、逻辑访存和总能耗。
+    线性层与卷积层按实际执行次数读取参数，包括直接调用 ``F.linear`` 和
+    ``F.conv1d/2d/3d``。默认报告在 ``warnings`` 中列出缺项。函数保留模型原有的
+    训练或评估模式，前向产生的状态变化会保留。
 
     默认使用 Horowitz 2014 的 FP32 成本口径；若需要 FP16 或 INT8 比较，
     请显式传入对应 preset。
 
     :param model: 待统计模型
     :type model: torch.nn.Module
-    :param inputs: 模型输入；若为 tuple/list 则按 ``model(*inputs)`` 调用
+    :param inputs: 模型输入。tuple/list 展开为位置参数，dict 展开为关键字参数，
+        其他值作为单个参数传入。张量的形状、类型和设备须符合模型要求。
     :type inputs: Any
     :param config: simple 能耗配置
     :type config: SimpleEnergyConfig | None
     :return: Simple Energy 运行时能耗报告
     :rtype: SimpleEnergyReport
+    :raises RuntimeError: 严格模式发现未覆盖事件。
 
     ----
 
@@ -505,20 +635,26 @@ def estimate_simple_energy(
 
     * **English**
 
-    Convenience entry for Simple Energy estimation.
-    It runs one real forward pass and returns the energy report.
+    Run one forward pass under ``torch.no_grad()`` to estimate MAC, AC, logical
+    memory traffic and total energy. Each linear or convolution call incurs
+    parameter reads, including direct ``F.linear`` and ``F.conv1d/2d/3d`` calls.
+    The default report lists gaps in ``warnings``. The model keeps its current
+    training or evaluation mode and any state changes from the forward pass.
 
     The default comparison regime is Horowitz 2014 FP32. For FP16 or INT8
     comparisons, pass an explicit preset cost configuration.
 
     :param model: model to profile
     :type model: torch.nn.Module
-    :param inputs: model input; tuple/list will be passed as ``model(*inputs)``
+    :param inputs: A tuple/list supplies positional arguments, a dict supplies
+        keyword arguments and any other value is a single argument. Tensor
+        shapes, dtypes and devices must match the model's requirements.
     :type inputs: Any
     :param config: simple energy configuration
     :type config: SimpleEnergyConfig | None
     :return: Runtime Simple Energy report
     :rtype: SimpleEnergyReport
+    :raises RuntimeError: Strict mode finds uncovered events.
     """
     profiler = SimpleEnergyProfiler(config=config)
     profiler.bind_model(model)

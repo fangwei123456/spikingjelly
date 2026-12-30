@@ -164,17 +164,14 @@ class SpikeSimEnergyProfiler:
 
         * **中文**
 
-        Runtime SpikeSim-aligned energy profiler.
+        在关闭梯度的上下文中执行处于评估模式的模型，然后调用
+        ``get_report()``。模块和函数式二维卷积均要求 ``groups=1``。
+        每次进入上下文都会清空上次的结果。
 
-        使用方式：
-
-        - 以 context manager 方式包住一次真实前向传播
-        - 结束后调用 ``get_report()`` 获取能耗报告
-
-        每次进入 context 都会清空上一次的统计结果。
-
-        :param config: SpikeSim 能耗配置；默认使用 ``SpikeSimEnergyConfig()``
-        :param strict: 是否在 unsupported 情况下直接抛异常
+        :param config: 能耗配置，默认为 ``SpikeSimEnergyConfig()``
+        :type config: Optional[SpikeSimEnergyConfig]
+        :param strict: 遇到不支持的卷积或空报告时是否报错，默认为 ``True``
+        :type strict: bool
 
         ----
 
@@ -182,18 +179,15 @@ class SpikeSimEnergyProfiler:
 
         * **English**
 
-        Runtime SpikeSim-aligned energy profiler.
+        Run an evaluation-mode model with gradients disabled, then call
+        ``get_report()``. Module and functional 2D convolutions require
+        ``groups=1``. Entering the context clears previous results.
 
-        Usage:
-
-        - wrap one real forward pass in the profiler context
-        - call ``get_report()`` afterwards to build the energy report
-
-        Entering the context starts a fresh profiling result.
-
-        :param config: SpikeSim energy config; defaults to ``SpikeSimEnergyConfig()``
-        :param strict: whether to raise immediately on unsupported behaviors
-
+        :param config: Energy configuration, defaults to ``SpikeSimEnergyConfig()``
+        :type config: Optional[SpikeSimEnergyConfig]
+        :param strict: Whether to raise for unsupported convolutions or an empty
+            report. Defaults to ``True``
+        :type strict: bool
         """
         self.config = (config or SpikeSimEnergyConfig()).copy()
         self.config.validate()
@@ -390,20 +384,21 @@ def estimate_spikesim_energy(
 
     * **中文**
 
-    SpikeSim runtime 能耗估计的便捷入口。
-
-    该函数会执行一次真实前向传播并返回能耗报告。
+    调用 ``model.eval()`` 后，用此函数在关闭梯度的情况下执行一次前向传播。
+    ``nn.Conv2d`` 和 ``F.conv2d`` 均要求 ``groups=1``，按实际执行次数计入报告。
 
     :param model: 待统计模型
     :type model: torch.nn.Module
-    :param inputs: 模型输入；若为 tuple/list 则按 ``model(*inputs)`` 调用
+    :param inputs: 模型输入。元组和列表按位置参数展开，字典按关键字参数展开。
     :type inputs: Any
-    :param config: SpikeSim 能耗配置
+    :param config: SpikeSim 能耗配置。``None`` 使用默认值。
     :type config: SpikeSimEnergyConfig | None
-    :param strict: 是否在 unsupported 情况下直接抛异常
+    :param strict: 默认 ``True``，遇到不支持的情况时抛出异常。设为 ``False`` 时返回带告警的报告。
     :type strict: bool
-    :return: SpikeSim runtime 能耗报告
+    :return: SpikeSim 推理能耗报告
     :rtype: SpikeSimEnergyReport
+    :raises ValueError: 严格模式下模型处于训练态、神经元不受支持或报告为空。
+    :raises NotImplementedError: 严格模式下卷积阶段不受支持或同一阶段的输入输出形状不一致。
 
     ----
 
@@ -411,21 +406,26 @@ def estimate_spikesim_energy(
 
     * **English**
 
-    Convenience entry for runtime SpikeSim energy estimation.
-    It runs one real forward pass and returns the energy report.
+    Call ``model.eval()`` first. This function runs one forward pass with
+    gradients disabled and counts each execution of ``nn.Conv2d`` or ``F.conv2d``
+    with ``groups=1``.
 
-    :param model: model to profile
+    :param model: Model to profile
     :type model: torch.nn.Module
-    :param inputs: model input; tuple/list will be passed as
-        ``model(*inputs)``
+    :param inputs: Model inputs. Tuples and lists supply positional arguments.
+        Dictionaries supply keyword arguments.
     :type inputs: Any
-    :param config: SpikeSim energy config
+    :param config: SpikeSim energy configuration. ``None`` uses the defaults.
     :type config: SpikeSimEnergyConfig | None
-    :param strict: whether to raise immediately on unsupported behaviors
+    :param strict: By default (``True``), raise on unsupported cases. Set to
+        ``False`` to return a report with warnings.
     :type strict: bool
-    :return: Runtime SpikeSim energy report
+    :return: SpikeSim inference energy report
     :rtype: SpikeSimEnergyReport
-
+    :raises ValueError: In strict mode, the model is training, a neuron is
+        unsupported or the report is empty.
+    :raises NotImplementedError: In strict mode, a convolution stage is unsupported
+        or its input or output shape changes between calls.
     """
     profiler = SpikeSimEnergyProfiler(config=config, strict=strict)
     cfg = profiler.config
