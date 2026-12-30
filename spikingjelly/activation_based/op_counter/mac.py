@@ -37,7 +37,7 @@ def _mac_native_batch_norm(args, kwargs, out):
     return mac
 
 
-class MACCounter(BaseCounter):
+class MACCounter(BaseCounter[int | float]):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,

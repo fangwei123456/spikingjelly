@@ -103,6 +103,45 @@ English version: :doc:`../en/op_counter`
 三种模式都可在上下文结束后调用 ``mode.get_unsupported(counter)``，查看非严格
 模式跳过的目标。
 
+自定义计数规则
+----------------
+
+``BaseCounter`` 和 ``ModuleCounter`` 的规则默认返回一个整数或浮点数。
+例如，连续两次返回 ``0.75`` 会得到 ``1.5``。旧版会把每次增量转成整数，
+需要保留这种行为时，请在规则中显式调用 ``int()``。
+如果结果是单元素张量，用 ``tensor.item()`` 取出数值再返回。
+
+要同时统计多个量，在子类的 ``metric_names`` 中声明名称。
+下面的规则一次统计 ReLU 输出的元素数和大小。
+
+.. code-block:: python
+
+    import torch
+    from spikingjelly.activation_based import op_counter
+
+
+    class OutputStats(op_counter.BaseCounter):
+        metric_names = ("elements", "output_kib")
+
+
+    def measure(args, kwargs, out):
+        return {"elements": out.numel(), "output_kib": out.nbytes / 1024}
+
+
+    counter = OutputStats()
+    relu = torch.ops.aten.relu.default
+    counter.rules[relu] = measure
+    x = torch.ones(128, dtype=torch.float32)
+    with op_counter.DispatchCounterMode([counter], strict=True):
+        torch.relu(x)
+
+    assert counter.get_total() == {"elements": 128, "output_kib": 0.5}
+    assert counter.get_counts()["Global"][relu] == counter.get_total()
+
+只声明一个名称，如 ``("elements",)``，规则也要返回字典。
+省略的指标按零累加，写错指标名会抛出 ``KeyError``。
+``reset()`` 会清空记录，保留规则和指标名。此后 ``get_total()`` 的各项都为零。
+
 可用的计数器
 ----------------
 

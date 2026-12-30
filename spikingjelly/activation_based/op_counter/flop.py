@@ -249,7 +249,7 @@ def _flop_upsample_nearest_backward(args, kwargs, out):
     return additions
 
 
-class FlopCounter(BaseCounter):
+class FlopCounter(BaseCounter[int | float]):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,

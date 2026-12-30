@@ -457,7 +457,7 @@ class _TraceMode(TorchDispatchMode):
         return out
 
 
-class NeuroMCEnergyProfiler(ModuleCounter):
+class NeuroMCEnergyProfiler(ModuleCounter[int | float]):
     def __init__(
         self,
         *,
@@ -769,8 +769,41 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         )
         return 0
 
-    def record(self, scope: str, func: Any, value: int) -> None:
-        pass
+    def record(self, scope: str, func: Any, value: int | float) -> None:
+        r"""
+        **API Language** - :ref:`中文 <NeuroMCEnergyProfiler.record-cn>` |
+        :ref:`English <NeuroMCEnergyProfiler.record-en>`
+
+        ----
+
+        .. _NeuroMCEnergyProfiler.record-cn:
+
+        * **中文**
+
+        NeuroMC 在模块规则中记录计算阶段，跳过按作用域重复累加的步骤。
+
+        :param scope: 模块作用域，忽略。
+        :type scope: str
+        :param func: 模块事件，忽略。
+        :type func: Any
+        :param value: 规则返回的标量，忽略。
+        :type value: int | float
+
+        ----
+
+        .. _NeuroMCEnergyProfiler.record-en:
+
+        * **English**
+
+        NeuroMC records stages in the module rule and skips per-scope accumulation.
+
+        :param scope: Module scope, ignored.
+        :type scope: str
+        :param func: Module event, ignored.
+        :type func: Any
+        :param value: Scalar rule result, ignored.
+        :type value: int | float
+        """
 
     def _make_loop_dims(
         self,

@@ -9,7 +9,7 @@ from .base import BaseCounter
 __all__ = ["SynOpCounter"]
 
 
-class SynOpCounter(BaseCounter):
+class SynOpCounter(BaseCounter[int | float]):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,

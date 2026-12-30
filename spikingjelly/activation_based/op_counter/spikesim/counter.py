@@ -53,7 +53,7 @@ class _StageMetadata:
     shape_mismatch_detected: bool = False
 
 
-class SpikeSimCounter(BaseCounter):
+class SpikeSimCounter(BaseCounter[int]):
     def __init__(
         self,
         *,
@@ -167,14 +167,12 @@ class SpikeSimCounter(BaseCounter):
         :rtype: int
         :raises NotImplementedError: Raised when encountering an unregistered operator
         """
-        return int(
-            self.rules[func](
-                args,
-                kwargs,
-                out,
-                active_modules=active_modules,
-                parent_names=parent_names,
-            )
+        return self.rules[func](
+            args,
+            kwargs,
+            out,
+            active_modules=active_modules,
+            parent_names=parent_names,
         )
 
     def _warn_or_raise(self, key: str, message: str) -> None:

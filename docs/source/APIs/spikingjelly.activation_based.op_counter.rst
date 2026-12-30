@@ -21,6 +21,10 @@ need a specific cost model; the estimators are not interchangeable.
 Use ``DispatchCounterMode`` for ATen rules, ``FunctionCounterMode`` for custom
 ``torch.*`` rules, and ``ModuleCounterMode`` for module forward/backward rules.
 
+Custom rules can return an integer or a float. To accumulate several
+quantities separately, set ``metric_names`` on a ``BaseCounter`` or ``ModuleCounter``
+subclass and return dictionaries. See :doc:`../tutorials/en/op_counter` for an example.
+
 Base Classes and Context Managers
 ++++++++++++++++++++++++++++++++++++++
 

@@ -171,7 +171,7 @@ class _MemoryMode(DispatchCounterMode):
                 record["bias_read_bytes"] += out.numel() * bias.element_size()
 
 
-class NeuromorphicMemoryAccessCounter(ModuleCounter):
+class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
     def __init__(
         self,
         *,

@@ -101,6 +101,11 @@ Changes since `2.0.0.dev0`. For older releases, see
 - NIR export converts adaptive average pooling with uniform windows and strides and skips Identity and evaluation-mode dropout.
 - Single-layer NIR exports now save a complete graph, and importing a standalone node returns a graph module with explicit state.
 
+#### spikingjelly.activation_based.op_counter
+
+- `BaseCounter` and `ModuleCounter` preserve fractional counts and require numeric rule results. Use `tensor.item()` for scalar tensors or `int()` to keep truncating increments.
+- Set `metric_names` on a counter subclass to sum named values separately with `get_total()`.
+
 ### Fixes
 
 #### spikingjelly.activation_based.quantize

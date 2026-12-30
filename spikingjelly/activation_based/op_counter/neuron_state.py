@@ -132,7 +132,7 @@ def _bytes_tree(tree: Any) -> int:
     return sum(dense_bytes(x) for x in _collect_tensors(tree))
 
 
-class NeuronStateCounter(BaseCounter):
+class NeuronStateCounter(BaseCounter[int]):
     def __init__(
         self,
         *,

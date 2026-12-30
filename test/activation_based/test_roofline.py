@@ -8,6 +8,116 @@ from spikingjelly.activation_based import neuron, op_counter
 from _op_counter_test_utils import TinySNN
 
 
+def test_scalar_rules_preserve_fractions_and_large_integers():
+    fraction = op_counter.BaseCounter()
+    fraction.rules[torch.relu] = lambda args, kwargs, out: 0.75
+    integer = op_counter.BaseCounter()
+    integer.rules[torch.relu] = lambda args, kwargs, out: 2**60 + 1
+    x = torch.ones(1)
+    with op_counter.FunctionCounterMode([fraction, integer], strict=True):
+        torch.relu(x)
+        torch.relu(x)
+
+    assert fraction.get_total() == 1.5
+    assert integer.get_total() == 2**61 + 2
+    assert isinstance(integer.get_total(), int)
+
+
+def test_float_extra_rule_preserves_builtin_counts():
+    relu = torch.ops.aten.relu.default
+    counter = op_counter.FlopCounter(extra_rules={relu: lambda *args: 0.25})
+    x = torch.ones(2)
+    with op_counter.DispatchCounterMode([counter], strict=True):
+        torch.relu(x + x)
+    assert counter.get_total() == 2.25
+    assert counter.get_counts()["Global"][relu] == 0.25
+
+
+def test_named_metrics_accumulate_by_scope_and_operator():
+    class Activity(op_counter.BaseCounter):
+        metric_names = ("events", "energy_pj")
+
+    counter = Activity()
+    relu, sigmoid = torch.ops.aten.relu.default, torch.ops.aten.sigmoid.default
+    counter.rules[relu] = lambda args, kwargs, out: {"events": out.numel()}
+    counter.rules[sigmoid] = lambda args, kwargs, out: {"energy_pj": 0.75}
+    model = nn.Sequential(nn.ReLU(), nn.Sigmoid())
+    x = torch.ones(3)
+    assert counter.get_total() == {"events": 0, "energy_pj": 0}
+    with op_counter.DispatchCounterMode([counter], strict=True):
+        model(x)
+        model(x)
+
+    counts = counter.get_counts()
+    expected = {
+        relu: {"events": 6, "energy_pj": 0},
+        sigmoid: {"events": 0, "energy_pj": 1.5},
+    }
+    assert counts["Global"] == counts["Sequential"] == expected
+    assert counts["Sequential.0"] == {relu: counts["Global"][relu]}
+    counts["Global"][relu]["events"] = -1
+    assert counter.get_total() == {"events": 6, "energy_pj": 1.5}
+    counter.reset()
+    assert counter.get_total() == {"events": 0, "energy_pj": 0}
+    assert counter.get_counts() == {}
+
+
+def test_module_rules_distinguish_scalar_and_single_named_metric():
+    class Energy(op_counter.ModuleCounter):
+        metric_names = ("energy_pj",)
+
+    model = nn.ReLU()
+    key = ("forward", nn.Module)
+    energy, scalar = Energy(), op_counter.ModuleCounter()
+    energy.rules[key] = lambda *args: {"energy_pj": 0.25}
+    scalar.rules[key] = lambda *args: 0.25
+    with op_counter.ModuleCounterMode([energy, scalar], model=model, strict=True):
+        model(torch.ones(1))
+
+    assert scalar.get_total() == 0.25
+    assert energy.get_total() == {"energy_pj": 0.25}
+    assert energy.get_counts()["Global"] == {key: {"energy_pj": 0.25}}
+
+
+@pytest.mark.parametrize(
+    "names, error",
+    [
+        ("ac", TypeError),
+        (("ac", 1), TypeError),
+        (("",), ValueError),
+        (("ac", "ac"), ValueError),
+    ],
+)
+def test_invalid_metric_names(names, error):
+    class Custom(op_counter.BaseCounter):
+        metric_names = names
+
+    with pytest.raises(error, match="metric_names"):
+        Custom()
+
+
+@pytest.mark.parametrize(
+    "names, value, error",
+    [
+        ((), torch.tensor(0.5), TypeError),
+        ((), {"ac": 1}, TypeError),
+        (("ac",), 1, TypeError),
+        (("ac",), {"ac": 1, "typo": 2}, KeyError),
+        (("ac", "mac"), {"ac": 1, "mac": "2"}, TypeError),
+    ],
+)
+def test_invalid_rule_result_leaves_no_partial_counts(names, value, error):
+    class Custom(op_counter.BaseCounter):
+        metric_names = names
+
+    counter = Custom()
+    counter.rules[torch.ops.aten.relu.default] = lambda *args: value
+    x = torch.ones(1)
+    with op_counter.DispatchCounterMode([counter]), pytest.raises(error):
+        torch.relu(x)
+    assert counter.get_counts() == {}
+
+
 def test_dispatch_counter_basic():
     net = TinySNN()
     x = torch.randn(2, 2, 3, 8, 8)

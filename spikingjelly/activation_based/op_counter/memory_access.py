@@ -208,7 +208,7 @@ def _memory_dropout(args, kwargs, out, *, inplace=False):
     return 6 * data_bytes
 
 
-class MemoryAccessCounter(BaseCounter):
+class MemoryAccessCounter(BaseCounter[int | float]):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,
