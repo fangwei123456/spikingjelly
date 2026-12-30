@@ -26,6 +26,7 @@ from ._aten import (
     _convolution_args,
     _has_scaled_operands,
 )
+from ._sparse_memory import active_element_count
 from .base import (
     EnergyModelInfo,
     DispatchCounterMode,
@@ -429,7 +430,7 @@ class _LemaireCounter(DispatchCounterMode):
             output = out[0] if isinstance(out, (tuple, list)) else out
             call.elements = output.numel()
             with _exclude_dispatch():
-                call.spikes = int(output.count_nonzero().item())
+                call.spikes = active_element_count(output)
 
     def _record_counts(self, func, args, kwargs, out):
         if (
@@ -504,7 +505,7 @@ class _LemaireCounter(DispatchCounterMode):
         bias_uses = out.numel() if bias is not None else 0
         self.paper_ac += bias_uses
         if is_binary_tensor(x):
-            spikes = int(x.count_nonzero().item())
+            spikes = active_element_count(x)
             weight_uses = spikes * memory_fanout
             self.paper_ac += spikes * synapses
             self.paper_synop += spikes * synapses

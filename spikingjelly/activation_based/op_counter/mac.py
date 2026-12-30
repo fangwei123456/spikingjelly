@@ -42,7 +42,7 @@ class MACCounter(BaseCounter):
         self,
         extra_rules: dict[Any, Callable] | None = None,
         extra_ignore_modules: list[type[nn.Module]] | None = None,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <MACCounter.__init__-cn>` | :ref:`English <MACCounter.__init__-en>`
 
@@ -52,37 +52,21 @@ class MACCounter(BaseCounter):
 
         * **中文**
 
-        硬件级乘累加（MAC）计数器。
+        用 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        统计乘累加（MAC）次数。矩阵乘法或卷积的任一乘数只含 0 和 1 时，
+        该投影的 MAC 为零。脉冲触发的累加由
+        :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>` 统计。
 
-        该计数器统计网络中的 MAC 操作次数，并与
-        :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`
-        形成互补视角，用于近似刻画硬件上的乘累加开销。具体构造参数见
-        :meth:`__init__ <MACCounter.__init__-cn>`。
+        默认计入 BatchNorm 内的乘累加。推理时若已将 BatchNorm 融入前一层，
+        无需单独处理。也可以通过 ``extra_ignore_modules`` 忽略该模块。
 
-        硬件级乘累加（Multiply-Accumulate，MAC）操作计数器，统计网络中所有 MAC 操作次数。
+        默认规则面向前向传播，无法覆盖全部反向算子。
 
-        MAC 乘法结果立即累加到累加器（如矩阵内积），而非写入新的内存位置。MAC与AC互斥：若一个计算步骤
-        计入 MAC，则不会计入 AC；反之亦然。
-
-        ``MACCounter`` 应与 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>` 搭配使用。
-
-        .. warning::
-
-            ``MACCounter`` 只能统计前向传播期间的 MAC 数量。部分专用于反向传播的算子还未覆盖。
-
-            目前，``MACCounter`` 支持的 aten 操作类型有限。查看源代码以获取操作列表。如需添加新操作，
-            可以使用 ``extra_rules`` 参数；也欢迎提交 pull request 来完善默认的 :attr:`rules`！
-
-        .. warning::
-
-            ``MACCounter`` 会如实考虑 BN 内部的 MAC 操作。如果想在推理时忽略 BN 内部的 MAC，请将 BN
-            融合到线性层中；或者使用 ``extra_ignore_modules`` 参数将 BN 模块加入忽略列表。
-
-        :param extra_rules: 额外的操作规则，格式为 ``{aten_op: func}``，
-            其中 ``func`` 是一个函数，接受 ``(args, kwargs, out)`` 并返回 MAC 次数
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: 额外需要忽略的模块类型列表，这些模块中的操作不会被计数
+        :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
+            ``func(args, kwargs, out)`` 返回 MAC 次数。默认 ``None``，只用内置规则。
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: 要跳过的模块类型。其子模块也会跳过。
+            默认 ``None``，不额外排除模块。
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----
@@ -91,36 +75,23 @@ class MACCounter(BaseCounter):
 
         * **English**
 
-        Hardware-level multiply-accumulate (MAC) counter.
-
-        This counter tracks MAC operations in a network and complements
+        Use :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        to count multiply-accumulates (MACs). A matrix product or convolution
+        contributes zero MACs if either operand contains only zeros and ones.
         :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`
-        for approximate hardware-oriented compute analysis. See
-        :meth:`__init__ <MACCounter.__init__-en>` for constructor parameters.
+        counts the spike-driven additions.
 
-        Hardware-level Multiply-Accumulate (MAC) operation counter that counts all MAC operations
-        in a network.
+        BatchNorm contributes MACs unless you fuse it into the preceding layer
+        for inference or exclude it with ``extra_ignore_modules``.
 
-        MAC's multiply result is immediately accumulated into a running accumulator (not
-        written to a new memory location).
-        ``MACCounter`` is mutually exclusive with :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>` : if a computation step is counted as MAC, it will not be counted as AC, and vice versa.
+        The built-in rules cover the forward pass. Backward coverage is incomplete.
 
-        .. warning::
-
-            ``MACCounter`` can only count MACs during the forward pass. Some operators
-            dedicated to backward pass are not yet covered.
-
-            Currently, ``MACCounter`` supports a limited number of aten operations.
-            See the source code for the operation list.
-            If you want to add new operations, use the ``extra_rules`` parameter.
-            Welcome to submit a pull request to improve the default :attr:`rules`!
-
-        :param extra_rules: additional operation rules, format as ``{aten_op: func}``,
-            where ``func`` is a function that takes ``(args, kwargs, out)`` and returns the MAC count
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: additional module types to ignore.
-            Operations within these modules will not be counted
+        :param extra_rules: Add or replace rules with ``{aten_op: func}``.
+            ``func(args, kwargs, out)`` returns the MAC count.
+            The default ``None`` uses only the built-in rules.
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: Skip modules of these types and their children.
+            The default ``None`` excludes no additional modules.
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----

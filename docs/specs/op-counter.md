@@ -95,7 +95,10 @@ gradient before it starts the backward graph.
   including a lazily initialized one, incurs one read and write per step.
   Reading a report twice leaves counts unchanged.
 - Simple prices `MACCounter` and `ACCounter` operations. `SynOpCounter`
-  reports a subset of AC. Sigmoid and mean retain their AC approximations.
+  reports a subset of AC. A binary tensor contains only zeros and ones,
+  regardless of dtype. Either binary operand can trigger SynOps. When both
+  are binary, only pairs of ones contribute. A spike still reads a zero weight.
+  Sigmoid and mean retain their AC approximations.
 - Check compute and memory separately. A registered neuron can expose state
   sizes while hiding compute. A product inside attention can expose compute
   while hiding parameter roles. Keep the known cost and report the gap.

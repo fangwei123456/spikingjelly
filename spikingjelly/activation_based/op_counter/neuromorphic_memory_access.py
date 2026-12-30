@@ -16,7 +16,7 @@ from ._aten import (
     _LinearContext,
     _convolution_args,
 )
-from ._sparse_memory import dense_bytes
+from ._sparse_memory import active_element_count, dense_bytes
 from .base import DispatchCounterMode, ModuleCounter, is_binary_tensor
 
 __all__ = ["NeuromorphicMemoryAccessCounter"]
@@ -151,7 +151,7 @@ class _MemoryMode(DispatchCounterMode):
                 return
             x, weight, bias = operands
             if is_binary_tensor(x):
-                uses = int(x.count_nonzero().item()) * (
+                uses = active_element_count(x) * (
                     out.shape[-1] if weight.ndim > 1 else 1
                 )
             else:

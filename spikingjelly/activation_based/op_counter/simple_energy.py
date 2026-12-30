@@ -215,7 +215,8 @@ class SimpleEnergyConfig:
     :param cost_config: MAC、AC 和每字节访存的单位成本，默认使用
         ``SimpleEnergyCostConfig.fp32()``。单价为零时仍会检查缺项。
     :type cost_config: SimpleEnergyCostConfig
-    :param extra_ignore_modules: 默认 ``None``；按实际执行上下文忽略额外模块子树。
+    :param extra_ignore_modules: 要跳过的模块类型。执行这些模块时会一并跳过其子模块。
+        默认 ``None``，不额外排除模块。
     :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
     ----
@@ -234,8 +235,8 @@ class SimpleEnergyConfig:
         Defaults to ``SimpleEnergyCostConfig.fp32()``. Coverage checks still
         apply when a unit cost is zero.
     :type cost_config: SimpleEnergyCostConfig
-    :param extra_ignore_modules: Additional module subtrees ignored according to
-        executed context; defaults to ``None``.
+    :param extra_ignore_modules: Skip modules of these types and their children
+        during execution. The default ``None`` excludes no additional modules.
     :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
     """
 
@@ -258,16 +259,9 @@ class SimpleEnergyReport:
 
     * **中文**
 
-    Simple Energy 运行时能耗报告。
-
-    主结果 ``energy_total_pj`` 由 MAC、AC、参数读取和持久神经元状态读写组成。
-    访存计数表示简单神经形态推理假设下的逻辑访问，不表示宿主 GPU 的
-    cache load/store 次数。
-
-    ``SynOps`` 作为 AC 中脉冲突触操作的辅助统计返回，但不参与主能耗计算。
-
-    该估计器面向“统一比较口径”，而不是对真实 kernel、混合精度累加路径或
-    特定硬件微架构做精确建模。
+    ``energy_total_pj`` 包括 MAC、AC、参数读取和神经元状态读写的能耗。
+    SynOps 已计入 AC。访存字节数按逻辑读写计算，实际 GPU 流量取决于内核和缓存。
+    可用同一组单价比较模型。估算不区分硬件微架构或混合精度累加方式。
 
     :param energy_total_pj: 总能耗，单位为 pJ
     :type energy_total_pj: float
@@ -296,19 +290,11 @@ class SimpleEnergyReport:
 
     * **English**
 
-    Report for the Simple Energy runtime model.
-
-    The primary result ``energy_total_pj`` consists of MAC energy, AC energy,
-    parameter reads, and persistent neuron-state reads and writes. The memory
-    counts describe logical neuromorphic accesses rather than host-GPU cache
-    loads and stores.
-
-    ``SynOps`` is returned as an auxiliary diagnostic for the AC count and does
-    not contribute a second time to the primary energy estimate.
-
-    The estimator is intended as a normalized comparison regime rather than an
-    exact model of real kernels, mixed-precision accumulation paths, or a
-    specific hardware microarchitecture.
+    ``energy_total_pj`` covers MACs, ACs, parameter reads and neuron-state
+    reads and writes. ACs already include SynOps. Byte counts describe logical
+    accesses. Actual GPU traffic depends on the kernel and cache.
+    Use the same unit costs to compare models. The estimate omits
+    hardware-specific details and mixed-precision accumulation.
 
     :param energy_total_pj: Total energy in pJ
     :type energy_total_pj: float
@@ -615,15 +601,13 @@ def estimate_simple_energy(
     ``F.conv1d/2d/3d``。默认报告在 ``warnings`` 中列出缺项。函数保留模型原有的
     训练或评估模式，前向产生的状态变化会保留。
 
-    默认使用 Horowitz 2014 的 FP32 成本口径；若需要 FP16 或 INT8 比较，
-    请显式传入对应 preset。
-
     :param model: 待统计模型
     :type model: torch.nn.Module
     :param inputs: 模型输入。tuple/list 展开为位置参数，dict 展开为关键字参数，
         其他值作为单个参数传入。张量的形状、类型和设备须符合模型要求。
     :type inputs: Any
-    :param config: simple 能耗配置
+    :param config: 默认 ``None``，使用 Horowitz 2014 的 FP32 单价。
+        可在配置中指定 FP16 或 INT8 预设。
     :type config: SimpleEnergyConfig | None
     :return: Simple Energy 运行时能耗报告
     :rtype: SimpleEnergyReport
@@ -641,16 +625,14 @@ def estimate_simple_energy(
     The default report lists gaps in ``warnings``. The model keeps its current
     training or evaluation mode and any state changes from the forward pass.
 
-    The default comparison regime is Horowitz 2014 FP32. For FP16 or INT8
-    comparisons, pass an explicit preset cost configuration.
-
     :param model: model to profile
     :type model: torch.nn.Module
     :param inputs: A tuple/list supplies positional arguments, a dict supplies
         keyword arguments and any other value is a single argument. Tensor
         shapes, dtypes and devices must match the model's requirements.
     :type inputs: Any
-    :param config: simple energy configuration
+    :param config: The default ``None`` uses Horowitz 2014 FP32 costs.
+        Pass a configuration with the FP16 or INT8 preset to use those costs.
     :type config: SimpleEnergyConfig | None
     :return: Runtime Simple Energy report
     :rtype: SimpleEnergyReport

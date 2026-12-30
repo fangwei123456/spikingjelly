@@ -162,23 +162,22 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.op_counter
 
 - Simple Energy, Lemaire and logical memory count each supported projection once, including functional calls. Recompute affected comparisons.
-- Simple Energy lists missing costs even when other operations were counted. The default `strict=False` returns a partial estimate with warnings.
-- Simple Energy excludes backward operations and rejects backward-only profiles in strict mode. Simple Energy, logical memory and Lemaire skip checkpoint replay during backward.
-- Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip unused bias reads when `beta=0`.
-- Lemaire rejects scaled linear projections and bias additions in strict mode and warns otherwise.
-- SpikeSim counts functional Conv2d inference with `groups=1` and gradients disabled. Different convolution geometries use separate stages.
-- FLOP, memory and arithmetic counters recognize native inference projections and BatchNorm. Grouped convolution FLOPs follow the requested gradients.
-- Roofline counters charge memory traffic for reshapes and `to` conversions only when they copy data.
-- `ModuleCounterMode` stops counting backward hooks when their original context exits, even for retained graphs.
-- Empty reductions contribute zero additions to `ACCounter` and Simple Energy.
-- NeuronState honors `extra_state_rules` for registered neuron operators on CPU and CUDA. NeuroMC reports soma forward events with `source="trace"`.
-- NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.
-- NeuroMC counts module and functional convolutions and linear products once through ATen, including their gradients. Use ATen names and the effective batch size in reports.
-- NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
+- Simple Energy skips backward operations and returns partial estimates with warnings by default. With `strict=True`, reading an incomplete, interrupted or empty report raises `RuntimeError`.
+- Simple Energy, Lemaire and logical memory skip checkpoint replay during backward.
+- Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip bias reads when `beta=0`.
+- Simple Energy includes training-time OTTT and DPET projection reads. Ignoring the projection skips its arithmetic and bias addition but keeps neuron arithmetic.
+- Lemaire warns about scaled linear projections and scaled bias additions, or rejects them in strict mode.
 - Lemaire preserves per-step SRAM capacity for projections with child modules and accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode.
-- Lemaire requires OTTT and DPET pairs in evaluation mode and warns about omitted projection energy when `strict=False` encounters a training pair.
-- Corrected first-step neuron state counts across layers, excluded temporary zero tensors and included training-mode OTTT and DPET projection reads in Simple Energy.
-- Ignoring an online projection excludes its training arithmetic and separate bias addition while preserving neuron arithmetic.
+- Lemaire requires OTTT and DPET pairs in eval mode and warns about omitted projection energy in training mode with `strict=False`.
+- SpikeSim counts functional `conv2d` calls in eval mode with gradients disabled and `groups=1`, using separate stages for different convolution geometries.
+- FLOP, memory and arithmetic counters recognize native inference projections and BatchNorm. Grouped convolution FLOPs reflect the requested gradients.
+- Roofline counters charge for reshapes and `to` conversions only when they copy data.
+- Empty reductions contribute zero additions to `ACCounter` and Simple Energy.
+- `ModuleCounterMode` stops counting backward hooks when their original context exits, even for retained graphs.
+- `NeuronStateCounter` counts initial state in each layer, excludes temporary zero tensors and honors `extra_state_rules` for registered CPU and CUDA neuron operators.
+- NeuroMC counts module and functional linear and convolution operations and their gradients once. Reports use ATen names, effective batch sizes and `source="trace"` for soma forward events.
+- NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.
+- NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
 
 #### spikingjelly.activation_based.neuron
 

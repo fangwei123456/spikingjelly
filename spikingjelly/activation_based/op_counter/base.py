@@ -331,15 +331,9 @@ class BaseCounter:
 
         * **中文**
 
-        操作计数器的基类。所有具体的计数器实现都继承自此类。
-
-        该基类提供了计数器的核心属性：
-
-        - :attr:`records`: 存储计数记录，结构为 ``dict[scope][operation] = count``
-        - :attr:`rules`: 定义如何计算各个操作的计数的函数
-        - :attr:`ignore_modules`: 需要忽略的模块类型列表，这些模块中的操作不会被计数
-
-        子类需要实现具体的规则 ``rules`` 来定义如何计算特定操作的计数。
+        在 ``rules`` 中注册算子及其计数规则。
+        ``records[scope][operation]`` 保存各作用域的累计值。
+        ``ignore_modules`` 列出要跳过的模块类型。
 
         ----
 
@@ -347,17 +341,9 @@ class BaseCounter:
 
         * **English**
 
-        Base class for operation counters.
-        All concrete counter implementations inherit from this class.
-
-        This base class provides core attributes for counters:
-
-        - :attr:`records`: stores count records, structured as ``dict[scope][operation] = count``
-        - :attr:`rules`: functions that define how to calculate counts for each operation
-        - :attr:`ignore_modules`: module types to ignore. Operations within these modules will not be counted
-
-        Subclasses need to implement specific rule functions in :attr:`rules` to define
-        how to calculate counts for particular operations.
+        Register counting rules by operator in ``rules``.
+        ``records[scope][operation]`` stores the running count for each scope.
+        ``ignore_modules`` lists module types to skip.
         """
         self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
         self.rules: dict[Any, Callable] = {}
@@ -1064,27 +1050,15 @@ class DispatchCounterMode(_CounterMode, TorchDispatchMode):
 
         * **中文**
 
-        基于 PyTorch 的 Dispatch 机制的 **上下文管理器** ，用于计算aten操作对应计数。
+        在上下文中，每个 ATen 算子执行成功后，各计数器按自己的规则计数。
+        :class:`ActiveModuleTracker` 跟踪活跃模块。每次计数同时记入
+        ``Global`` 和各层模块作用域，读取总数时只需查看 ``Global``。
 
-        该类通过重写 ``__torch_dispatch__`` 方法来捕捉所有 PyTorch aten 操作的调用，并使用注册的计数器
-        来统计这些操作的某些计数。
-
-        **机制：**
-
-        1. 通过 :class:`ActiveModuleTracker` 追踪当前执行所在的模块层级
-        2. 对于每个被拦截的操作，检查是否有对应的计数规则
-        3. 如果存在规则且不在被忽略的模块中，则调用规则函数计算计数值
-        4. 将计数值记录到每一个父模块作用域中。
-
-        :param counters: 计数器列表
+        :param counters: 参与统计的计数器。每个计数器可单独忽略模块。
         :type counters: list[BaseCounter]
-
-        :param strict: 如果为 ``True`` ，当遇到未定义规则的操作时会报错；否则，未定义的操作将被跳过。
-            默认为 ``False``
+        :param strict: 默认 ``False``，用 ``get_unsupported(counter)`` 查看缺少规则的算子。
+            设为 ``True`` 时，任一计数器缺少规则都会抛出 ``NotImplementedError``。
         :type strict: bool
-
-        :return: 上下文管理器对象
-        :rtype: DispatchCounterMode
 
         ----
 
@@ -1092,27 +1066,16 @@ class DispatchCounterMode(_CounterMode, TorchDispatchMode):
 
         * **English**
 
-        **Context manager** based on PyTorch's Dispatch mechanism for counting aten operations.
-        It intercepts all PyTorch aten operations through overriding `__torch_dispatch__`
-        and uses registered counters to track these operations.
+        After each ATen operation succeeds, each counter applies its own rules.
+        :class:`ActiveModuleTracker` tracks the active modules. Counts appear in
+        ``Global`` and in every enclosing module. Read ``Global`` for the total.
 
-        **Working Mechanism:**
-
-        1. Tracks the current module hierarchy using :class:`ActiveModuleTracker`
-        2. For each intercepted operation, checks if there's a corresponding counting rule
-        3. If a rule exists and the operation is not in an ignored module, calls the rule function to calculate the count
-        4. Records the count to the parent module scope
-
-        :param counters: list of counters
+        :param counters: Counters to run. Each can exclude different modules.
         :type counters: list[BaseCounter]
-
-        :param strict: if ``True``, raises ``NotImplementedError`` when encountering
-            operations without defined rules; if ``False``, skip the operations without
-            defined rules. Default to ``False``.
+        :param strict: By default (``False``), inspect missing rules with
+            ``get_unsupported(counter)``. With ``True``, a missing rule in any counter
+            raises ``NotImplementedError``.
         :type strict: bool
-
-        :return: Context manager object
-        :rtype: DispatchCounterMode
 
         ----
 

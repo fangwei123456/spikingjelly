@@ -35,9 +35,9 @@ Basic Counting Workflow
 Using ``DispatchCounterMode``
 ------------------------------
 
-1. instantiate one or more counters;
-2. run one real forward or forward-backward pass inside ``DispatchCounterMode``;
-3. read per-scope counts from ``get_counts()`` or the global total from ``get_total()``.
+Pass the counters to ``DispatchCounterMode`` and run the forward pass inside
+the context. Call ``backward()`` there to include the backward pass.
+Use ``get_counts()`` for counts by scope or ``get_total()`` for the global total.
 
 Both ``train()`` and ``eval()`` can be counted. For modules such as dropout or
 batch normalization, use the mode that matches the target workload.
@@ -77,9 +77,8 @@ on large models, so enable them only while diagnosing counts:
 
     logger.enable("spikingjelly")
 
-The dispatch examples use ``strict=False`` and skip unsupported auxiliary
-operators. After confirming coverage, use ``strict=True`` to fail on unsupported
-operators.
+By default, each counter skips operators for which it has no rule.
+With ``strict=True``, a missing rule in any counter raises ``NotImplementedError``.
 
 Using ``ModuleCounterMode``
 ---------------------------
@@ -116,20 +115,24 @@ Available Counters
 -------------------
 
 * :class:`FlopCounter <spikingjelly.activation_based.op_counter.flop.FlopCounter>`:
-  counts floating-point operations. It is useful for ANN-style compute intensity analysis.
+  counts floating-point operations.
 * :class:`MemoryAccessCounter <spikingjelly.activation_based.op_counter.memory_access.MemoryAccessCounter>`:
-  counts runtime memory traffic in bytes.
+  estimates bytes read and written from tensor sizes.
 * :class:`SynOpCounter <spikingjelly.activation_based.op_counter.synop.SynOpCounter>`:
-  counts spike-driven synaptic additions. Dense floating-point inputs do not contribute to SynOps.
+  counts synaptic additions in projections such as matrix products and convolutions.
 * :class:`MACCounter <spikingjelly.activation_based.op_counter.mac.MACCounter>`:
-  counts multiply-accumulate operations.
+  counts multiply-accumulates (MACs).
 * :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`:
-  counts addition-like arithmetic work that is not modeled as MAC.
+  counts accumulations (ACs), including SynOps and residual additions.
 
-A MAC is a multiply followed by an addition; an AC is an addition. SynOps count
-spike-driven synaptic additions. The counters measure different work. A spike-driven linear layer may produce
-SynOps and ACs but no MACs. ``SynOpCounter`` counts only binary spike inputs;
-dense floating-point inputs produce zero SynOps.
+A tensor is binary if all its values are zero or one, even when its dtype is
+floating point. In a linear layer, each multiply-accumulate counts as a MAC
+when neither tensor is binary. If one tensor is binary, its ones trigger
+synaptic additions. If both are binary, only pairs of ones count as SynOps.
+
+For a single output with weights ``[0., 1.]``, the input ``[0.5, 0.2]`` gives
+one SynOp. The input ``[1., 0.]`` gives zero SynOps, although the layer still
+reads the first weight.
 
 .. code-block:: python
 

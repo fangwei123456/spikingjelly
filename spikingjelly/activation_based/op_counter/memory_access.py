@@ -6,6 +6,8 @@ import torch.nn as nn
 
 from ._aten import (
     _RESHAPE_OPS,
+    _SDPA_BACKWARD_BIAS,
+    _SDPA_OPS,
     _TO_OPS,
     _convolution_args,
     _matrix_args,
@@ -39,46 +41,16 @@ def _memory_convolution(op, args, kwargs, out):
 
 
 def _memory_convolution_backward(args, kwargs, out):
-    """Estimate memory access for convolution backward.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output tuple
-    :type out: tuple
-    :return: Estimated memory access
-    :rtype: int
-    """
-    (
-        grad_out,
-        x,
-        w,
-        bias,
-        _stride,
-        _padding,
-        _dilation,
-        _transposed,
-        _output_padding,
-        _groups,
-        output_mask,
-    ) = args
-    m = _bytes(grad_out)
-
-    if output_mask[0]:  # grad_x
-        grad_x = out[0]
-        m += _bytes(w)
-        m += _bytes(grad_x)
-
-    if output_mask[1]:  # grad_weight
-        grad_weight = out[1]
-        m += _bytes(x)
-        m += _bytes(grad_weight)
-
-    if output_mask[2]:  # grad_bias
-        grad_bias = out[2]
-        m += _bytes(grad_bias)
-
-    return m
+    grad_out, x, w = args[:3]
+    output_mask = args[-1]
+    total = _bytes(grad_out)
+    if output_mask[0]:
+        total += _bytes(w) + _bytes(out[0])
+    if output_mask[1]:
+        total += _bytes(x) + _bytes(out[1])
+    if output_mask[2]:
+        total += _bytes(out[2])
+    return total
 
 
 def _memory_max_pool2d_with_indices(args, kwargs, out):
@@ -251,29 +223,16 @@ class MemoryAccessCounter(BaseCounter):
 
         * **中文**
 
-        内存访问量估计计数器。
+        用 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        按算子读写的张量大小估算理想访存量下界，单位为字节。
+        视图操作无需搬运数据。实际硬件流量取决于内核实现和缓存。
 
-        该计数器以输入/输出张量的字节数为基础，估计算子的内存访问下界，
-        适合用于粗略分析不同网络结构的访存压力。具体构造参数见
-        :meth:`__init__ <MemoryAccessCounter.__init__-cn>`。
-
-        内存访问计数器，用于粗略估计深度神经网络的内存访问量。
-
-        该计数器统计操作所需的输入、输出张量的 **字节** 数，作为对内存访问量的 **下界估计** 。真实的内存访问量由算子的load store模式决定，取决于具体实现，在此不做考虑。
-
-        ``MemoryAccessCounter`` 应与 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>` 搭配使用。
-
-        .. warning::
-
-            目前，``MemoryAccessCounter`` 支持的 aten 操作类型有限。查看源代码以获取操作列表。如需添加新操作，
-            可以使用 ``extra_rules`` 参数；也欢迎提交 pull request 来完善默认的 :attr:`rules` ！
-
-        :param extra_rules: 额外的操作规则，格式为 ``{aten_op, func}``，
-            其中 ``func`` 是一个函数，接受 ``(args, kwargs, out)`` 并返回字节数
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: 额外需要忽略的模块类型列表，这些模块中的操作不会被计数
-        :type extra_ignore_modules: Optional[list[type[nn.Module]]]
+        :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
+            ``func(args, kwargs, out)`` 返回读写字节数。默认 ``None``，只用内置规则。
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: 要跳过的模块类型。其子模块也会跳过。
+            默认 ``None``，不额外排除模块。
+        :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----
 
@@ -281,31 +240,18 @@ class MemoryAccessCounter(BaseCounter):
 
         * **English**
 
-        Memory-access estimation counter.
+        Use :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        to estimate a lower bound on memory traffic in bytes from the tensors
+        each operator reads and writes. Views move no data. Actual hardware
+        traffic depends on the kernel and the cache.
 
-        The counter estimates a lower bound of operator memory access from the byte
-        size of input and output tensors, which is useful for coarse-grained memory
-        traffic analysis across network structures. See
-        :meth:`__init__ <MemoryAccessCounter.__init__-en>` for constructor
-        parameters.
-
-        Memory access counter for estimating memory access in deep networks.
-
-        This counter tracks the **byte** count of input and output tensors for operations as a **lower bound estimate** of memory access. Actual amount of memory access depends on the load store patterns of specific implementations, so it is not considered here.
-
-        ``MemoryAccessCounter`` should be used with :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`.
-
-        .. warning::
-
-            Currently, ``MemoryAccessCounter`` supports a limited number of aten operations. See the source code for the list of operations. If you want to add a new operation, you can use the ``extra_rules`` parameter. Welcome to submit a pull request to improve the default :attr:`rules`!
-
-        :param extra_rules: additional operation rules, format as ``{aten_op: func}``,
-            where ``func`` is a function that takes ``(args, kwargs, out)`` and returns byte count
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: additional module types to ignore.
-            Operations within these modules will not be counted
-        :type extra_ignore_modules: Optional[list[type[nn.Module]]]
+        :param extra_rules: Add or replace rules with ``{aten_op: func}``.
+            ``func(args, kwargs, out)`` returns the number of bytes read and written.
+            The default ``None`` uses only the built-in rules.
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: Skip modules of these types and their children.
+            The default ``None`` excludes no additional modules.
+        :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----
 
@@ -334,6 +280,11 @@ class MemoryAccessCounter(BaseCounter):
         super().__init__()
         self.rules = {
             **_projection_rules(_memory_matrix, _memory_convolution),
+            **dict.fromkeys(_SDPA_OPS, _memory_sdpa),
+            **{
+                op: partial(_memory_sdpa_backward, bias_index=index)
+                for op, index in _SDPA_BACKWARD_BIAS.items()
+            },
             aten.convolution_backward.default: _memory_convolution_backward,
             aten.batch_norm.default: _memory_native_batch_norm,
             aten.native_batch_norm.default: _memory_native_batch_norm,
@@ -449,25 +400,5 @@ class MemoryAccessCounter(BaseCounter):
             aten.t.default: _memory_null,
             aten.expand.default: _memory_null,
         }
-        for name in (
-            "_scaled_dot_product_flash_attention_for_cpu",
-            "_scaled_dot_product_flash_attention",
-            "_scaled_dot_product_efficient_attention",
-            "_scaled_dot_product_cudnn_attention",
-        ):
-            packet = getattr(aten, name, None)
-            if packet is not None:
-                self.rules[packet.default] = _memory_sdpa
-        for name, bias_index in (
-            ("_scaled_dot_product_flash_attention_for_cpu_backward", None),
-            ("_scaled_dot_product_flash_attention_backward", None),
-            ("_scaled_dot_product_efficient_attention_backward", 4),
-            ("_scaled_dot_product_cudnn_attention_backward", 8),
-        ):
-            packet = getattr(aten, name, None)
-            if packet is not None:
-                self.rules[packet.default] = partial(
-                    _memory_sdpa_backward, bias_index=bias_index
-                )
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

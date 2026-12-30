@@ -14,7 +14,7 @@ class SynOpCounter(BaseCounter):
         self,
         extra_rules: dict[Any, Callable] | None = None,
         extra_ignore_modules: list[type[nn.Module]] | None = None,
-    ):
+    ) -> None:
         r"""
         **API Language** - :ref:`中文 <SynOpCounter.__init__-cn>` | :ref:`English <SynOpCounter.__init__-en>`
 
@@ -24,27 +24,20 @@ class SynOpCounter(BaseCounter):
 
         * **中文**
 
-        突触操作（Synaptic Operations，SynOps）计数器，用于统计 SNN 中由 spike 驱动的突触权重累加次数。
+        用 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        统计矩阵和向量乘积、线性层及卷积中的突触累加次数（SynOps）。
+        输入或权重只含 0 和 1 时，值为 1 的位置触发累加。
+        若两者都只含 0 和 1，则只统计同时为 1 的位置。
+        :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`
+        还会统计残差相加和 BatchNorm 等操作。
 
-        与 :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>` 的区别：
-        ``ACCounter`` 除了权重层线性操作外，还会统计 BN、add/sub 等算子内部的加法；
-        ``SynOpCounter`` 只关注脉冲驱动的矩阵乘法和卷积，范围更窄但语义更直接。
-        例如，SEW ResNet 中残差连接处的加法操作将不会被计入 SynOps。
+        默认规则面向前向传播，无法覆盖全部反向算子。
 
-        ``SynOpCounter`` 应与 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>` 搭配使用。
-
-        .. warning::
-
-            ``SynOpCounter`` 只能统计前向传播期间的突触操作数量。部分专用于反向传播的算子还未覆盖。
-
-            ``SynOpCounter`` 支持矩阵乘法、向量乘积、线性和卷积投影。
-            如需添加新操作，可以使用 ``extra_rules`` 参数；也欢迎提交 pull request 来完善默认的 :attr:`rules`！
-
-        :param extra_rules: 额外的操作规则，格式为 ``{aten_op: func}``，
-            其中 ``func`` 是一个函数，接受 ``(args, kwargs, out)`` 并返回 SynOps 次数
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: 额外需要忽略的模块类型列表，这些模块中的操作不会被计数
+        :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
+            ``func(args, kwargs, out)`` 返回突触操作次数。默认 ``None``，只用内置规则。
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: 要跳过的模块类型。其子模块也会跳过。
+            默认 ``None``，不额外排除模块。
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----
@@ -53,30 +46,22 @@ class SynOpCounter(BaseCounter):
 
         * **English**
 
-        Synaptic Operations (SynOps) counter that tracks spike-driven weight accumulations in SNNs.
+        Use :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        to count synaptic additions (SynOps) in matrix and vector products,
+        linear layers and convolutions. If the input or weight tensor contains
+        only zeros and ones, its ones trigger additions. If both tensors are
+        binary, only pairs of ones count.
+        :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`
+        also counts additions in residual connections and BatchNorm.
 
-        Compared with :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`:
-        ``ACCounter`` also covers BN internals, add/sub, ...
-        ``SynOpCounter`` is narrower: only spike-driven matmul and conv are considered.
-        This makes it more directly aligned with the intuitive concept of "synaptic operations" in neuromorphic computing.
+        The built-in rules cover the forward pass. Backward coverage is incomplete.
 
-        ``SynOpCounter`` should be used with :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`.
-
-        .. warning::
-
-            ``SynOpCounter`` can only count SynOps during the forward pass. Some operators
-            dedicated to backward pass are not yet covered.
-
-            ``SynOpCounter`` supports matrix and vector products, linear projections and convolutions.
-            If you want to add new operations, use the ``extra_rules`` parameter.
-            Welcome to submit a pull request to improve the default :attr:`rules`!
-
-        :param extra_rules: additional operation rules, format as ``{aten_op: func}``,
-            where ``func`` is a function that takes ``(args, kwargs, out)`` and returns the SynOps count
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: additional module types to ignore.
-            Operations within these modules will not be counted
+        :param extra_rules: Add or replace rules with ``{aten_op: func}``.
+            ``func(args, kwargs, out)`` returns the SynOp count.
+            The default ``None`` uses only the built-in rules.
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: Skip modules of these types and their children.
+            The default ``None`` excludes no additional modules.
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----

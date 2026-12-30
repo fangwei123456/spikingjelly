@@ -8,6 +8,8 @@ import torch.nn as nn
 
 from ._aten import (
     _RESHAPE_OPS,
+    _SDPA_BACKWARD_BIAS,
+    _SDPA_OPS,
     _TO_OPS,
     _adaptive_pool_window_elements,
     _convolution_args,
@@ -43,29 +45,8 @@ def _flop_convolution(op, args, kwargs, out):
 
 
 def _flop_convolution_backward(args, kwargs, out):
-    """Compute FLOPs for convolution backward.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output tuple
-    :type out: tuple
-    :return: Estimated FLOPs
-    :rtype: int
-    """
-    (
-        grad_out,
-        x,
-        w,
-        bias,
-        _stride,
-        _padding,
-        _dilation,
-        transposed,
-        _output_padding,
-        _groups,
-        output_mask,
-    ) = args
+    grad_out, x, w, bias = args[:4]
+    transposed, _, _, output_mask = args[7:]
     # Each requested input/weight gradient traverses the forward connections once.
     sites = x if transposed else grad_out
     products = sites.numel() * prod(w.shape[1:])
@@ -283,29 +264,15 @@ class FlopCounter(BaseCounter):
 
         * **中文**
 
-        浮点运算次数（FLOPs）计数器。
+        用 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        统计已支持的前向和反向算子的浮点运算次数（FLOPs）。一次乘法和一次加法
+        各计 1 FLOP。逐元素运算也计入总数。
 
-        该计数器统计前向与部分反向算子在算术层面的浮点运算数量，用于粗略估计计算开销。
-
-        浮点运算计数器，用于计算深度神经网络中的浮点运算次数。
-
-        **FLOP（Floating Point Operations）** 是一个衡量计算复杂度的常用指标：
-
-        - 1 次乘法 = 1 FLOP；1 次加法 = 1 FLOP；......
-        - 逐元素操作的FLOP也会纳入考量。
-
-        ``FlopCounter`` 应与 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>` 搭配使用。
-
-        .. warning::
-
-            目前，``FlopCounter`` 支持的 aten 操作类型有限。查看源代码以获取操作列表。如需添加新操作，
-            可以使用 ``extra_rules`` 参数；也欢迎提交 pull request 来完善默认的 :attr:`rules` ！
-
-        :param extra_rules: 额外的操作规则，格式为 ``{aten_op: func}`` ，
-            其中 ``func`` 是一个函数，接受 ``(args, kwargs, out)`` 并返回计数值
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: 额外需要忽略的模块类型列表，这些模块中的操作不会被计数
+        :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
+            ``func(args, kwargs, out)`` 返回浮点运算次数。默认 ``None``，只用内置规则。
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: 要跳过的模块类型。其子模块也会跳过。
+            默认 ``None``，不额外排除模块。
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----
@@ -314,34 +281,17 @@ class FlopCounter(BaseCounter):
 
         * **English**
 
-        Floating-point operation (FLOP) counter.
+        Use :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
+        to count floating-point operations in supported forward and backward
+        operators. Each multiplication or addition costs one FLOP. The total
+        includes elementwise operations.
 
-        This counter tracks arithmetic FLOPs of forward operators and some backward
-        operators as a coarse estimate of compute cost. See
-        :meth:`__init__ <FlopCounter.__init__-en>` for constructor parameters.
-
-        FLOP counter for calculating the number of floating-point operations in deep networks.
-
-        FLOP (Floating Point Operations) is a common metric for measuring computational complexity:
-
-        - 1 multiplication = 1 FLOP; 1 addition = 1 FLOP; ......
-        - Element-wise operations are also considered.
-
-        ``FlopCounter`` should be used with :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>` .
-
-        .. warning::
-
-            Currently, ``FlopCounter`` supports a limited number of aten operations.
-            See the source code for the operation list.
-            If you want to add new operations, use the ``extra_rules`` parameter.
-            Welcome to submit a pull request to improve the default :attr:`rules` !
-
-        :param extra_rules: additional operation rules, format as ``{aten_op: func}``,
-            where ``func`` is a function that takes ``(args, kwargs, out)`` and returns the count value
-        :type extra_rules: dict[Any, Callable]
-
-        :param extra_ignore_modules: additional module types to ignore.
-            Operations within these modules will not be counted
+        :param extra_rules: Add or replace rules with ``{aten_op: func}``.
+            ``func(args, kwargs, out)`` returns the FLOP count.
+            The default ``None`` uses only the built-in rules.
+        :type extra_rules: Optional[dict[Any, Callable]]
+        :param extra_ignore_modules: Skip modules of these types and their children.
+            The default ``None`` excludes no additional modules.
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----
@@ -372,6 +322,8 @@ class FlopCounter(BaseCounter):
         super().__init__()
         self.rules = {
             **_projection_rules(_flop_matrix, _flop_convolution),
+            **dict.fromkeys(_SDPA_OPS, _flop_sdpa),
+            **dict.fromkeys(_SDPA_BACKWARD_BIAS, _flop_sdpa_backward),
             aten.convolution_backward.default: _flop_convolution_backward,
             aten.batch_norm.default: _flop_native_batch_norm,
             aten.native_batch_norm.default: _flop_native_batch_norm,
@@ -489,23 +441,5 @@ class FlopCounter(BaseCounter):
             aten.t.default: _flop_null,
             aten.expand.default: _flop_null,
         }
-        for name in (
-            "_scaled_dot_product_flash_attention_for_cpu",
-            "_scaled_dot_product_flash_attention",
-            "_scaled_dot_product_efficient_attention",
-            "_scaled_dot_product_cudnn_attention",
-        ):
-            packet = getattr(aten, name, None)
-            if packet is not None:
-                self.rules[packet.default] = _flop_sdpa
-        for name in (
-            "_scaled_dot_product_flash_attention_for_cpu_backward",
-            "_scaled_dot_product_flash_attention_backward",
-            "_scaled_dot_product_efficient_attention_backward",
-            "_scaled_dot_product_cudnn_attention_backward",
-        ):
-            packet = getattr(aten, name, None)
-            if packet is not None:
-                self.rules[packet.default] = _flop_sdpa_backward
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

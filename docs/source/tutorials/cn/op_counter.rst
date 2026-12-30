@@ -30,9 +30,9 @@ English version: :doc:`../en/op_counter`
 使用 ``DispatchCounterMode``
 ------------------------------
 
-1. 实例化一个或多个计数器；
-2. 在 ``DispatchCounterMode`` 内执行一次真实前向或前向加反向；
-3. 用 ``get_counts()`` 读取按作用域划分的计数，或用 ``get_total()`` 读取全局总数。
+把计数器传入 ``DispatchCounterMode``，在上下文里执行前向传播。
+要统计反向传播，也在这里调用 ``backward()``。用 ``get_counts()`` 查看各作用域的计数，
+用 ``get_total()`` 读取全局总数。
 
 ``train()`` 和 ``eval()`` 都可以统计。若模型包含随机失活或批归一化，
 应选择与目标场景一致的模式。
@@ -72,8 +72,8 @@ English version: :doc:`../en/op_counter`
 
     logger.enable("spikingjelly")
 
-上述算子分发示例使用 ``strict=False``，未支持的辅助算子会被跳过。确认计数器覆盖目标
-路径后，可改用 ``strict=True`` 让未支持的算子立即报错。
+默认情况下，每个计数器会跳过自己没有规则的算子。
+设为 ``strict=True`` 后，只要有一个计数器缺少规则，就会抛出 ``NotImplementedError``。
 
 使用 ``ModuleCounterMode``
 ----------------------------
@@ -107,20 +107,23 @@ English version: :doc:`../en/op_counter`
 ----------------
 
 * :class:`FlopCounter <spikingjelly.activation_based.op_counter.flop.FlopCounter>`：
-  统计浮点操作数，适合做 ANN 风格的计算强度分析。
+  统计浮点运算次数。
 * :class:`MemoryAccessCounter <spikingjelly.activation_based.op_counter.memory_access.MemoryAccessCounter>`：
-  按字节统计运行时访存流量。
+  按张量大小估算理想读写字节数。
 * :class:`SynOpCounter <spikingjelly.activation_based.op_counter.synop.SynOpCounter>`：
-  统计脉冲驱动的突触加法操作。稠密浮点输入不会贡献 SynOps。
+  统计矩阵乘法和卷积等投影中的突触累加次数。
 * :class:`MACCounter <spikingjelly.activation_based.op_counter.mac.MACCounter>`：
-  统计乘加操作。
+  统计乘累加次数（MAC）。
 * :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`：
-  统计未被建模为 MAC 的加法类算术工作。
+  统计累加次数（AC），包括 SynOps 和残差相加等操作。
 
-MAC 表示一次乘法及累加，AC 表示加法，SynOps 统计脉冲驱动的突触加法。
-这些计数器统计不同含义的工作量。例如，脉冲驱动的线性层可能产生 SynOps 和
-ACs，但不产生 MACs。``SynOpCounter`` 只把二值脉冲输入计为 SynOps；稠密浮点输入
-得到 0。
+计数器按张量的值判断输入和权重是否为二元张量。只要所有元素都是 0 或 1，
+即使是浮点张量也算。对于线性层，输入和权重都不是二元张量时，乘累加计入 MAC。
+其中一个是二元张量时，值为 1 的位置会触发突触累加。两者都是二元张量时，
+只有输入和权重同时为 1 的位置才计入 SynOps。
+
+例如，一个输出神经元的权重为 ``[0., 1.]``。输入 ``[0.5, 0.2]`` 时记 1 次 SynOp，
+输入 ``[1., 0.]`` 时记 0 次。后一种情况仍然需要读取第一个权重。
 
 .. code-block:: python
 

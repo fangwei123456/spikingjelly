@@ -35,6 +35,23 @@ _CONVOLUTION_OPS = _TRANSPOSED | {
 _PROJECTION_OPS = _MATRIX_OPS | _CONVOLUTION_OPS | {aten.convolution_backward.default}
 
 
+# Position of the optional bias in each kernel's backward operands.
+_SDPA_KERNELS = {
+    "_scaled_dot_product_flash_attention_for_cpu": None,
+    "_scaled_dot_product_flash_attention": None,
+    "_scaled_dot_product_efficient_attention": 4,
+    "_scaled_dot_product_cudnn_attention": 8,
+}
+_SDPA_OPS = tuple(
+    getattr(aten, name).default for name in _SDPA_KERNELS if hasattr(aten, name)
+)
+_SDPA_BACKWARD_BIAS = {
+    getattr(aten, name + "_backward").default: index
+    for name, index in _SDPA_KERNELS.items()
+    if hasattr(aten, name + "_backward")
+}
+
+
 _REGISTERED_NEURON_STATES = {
     "sj_if.forward.default": (1,),
     "sj_lif.forward.default": (1,),

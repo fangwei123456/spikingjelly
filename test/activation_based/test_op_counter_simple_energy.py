@@ -62,6 +62,24 @@ def test_simple_energy_spike_linear_counts_synop_as_auxiliary_only():
     assert report.energy_total_pj == pytest.approx(6 * 0.9 + 24 * 24.96)
 
 
+@pytest.mark.parametrize(
+    "values, synops, reads", [([1.0, 0.0], 0, 1), ([0.5, 0.2], 1, 2)]
+)
+def test_binary_weights_separate_synops_from_weight_reads(values, synops, reads):
+    model = nn.Conv2d(2, 1, 1, bias=False)
+    with torch.no_grad():
+        model.weight.copy_(torch.tensor([0.0, 1.0]).view_as(model.weight))
+
+    report = op_counter.estimate_simple_energy(
+        model,
+        torch.tensor(values).reshape(1, 2, 1, 1),
+        config=op_counter.SimpleEnergyConfig(strict=True),
+    )
+    assert report.counts["ac"] == report.counts["synop"] == synops
+    assert report.counts["mac"] == 0
+    assert report.counts["weight_read_bytes"] == reads * model.weight.element_size()
+
+
 def test_simple_energy_dense_linear_counts_mac():
     model = nn.Linear(4, 3, bias=False)
     x = torch.full((2, 4), 0.5)
