@@ -1,4 +1,3 @@
-from collections import defaultdict
 from typing import Any, Callable
 
 import torch.nn as nn
@@ -102,8 +101,7 @@ class SynOpCounter(BaseCounter):
 
             print(f"SynOp count: {counter.get_total()}")
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
+        super().__init__()
         self.rules = _projection_rules(_spike_matrix, _spike_convolution)
-        self.ignore_modules = []
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

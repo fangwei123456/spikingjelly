@@ -285,13 +285,26 @@ def test_module_counter_mode_cleans_hooks_and_does_not_implicitly_reset():
     for _ in range(2):
         with mode:
             model(torch.randn(2, 4))
-        assert not mode._handles
+        model(torch.randn(2, 4)).sum().backward()
     assert counter.get_total() == 12
 
     with pytest.raises(RuntimeError, match="boom"):
         with mode:
             raise RuntimeError("boom")
-    assert not mode._handles
+    model(torch.randn(2, 4)).sum().backward()
+    assert counter.get_total() == 12
+
+
+def test_backward_hook_expires_with_the_forward_context():
+    model = nn.Linear(4, 3)
+    counter = _LinearModuleCounter()
+    mode = op_counter.ModuleCounterMode([counter], model=model)
+    with mode:
+        result = model(torch.randn(2, 4, requires_grad=True))
+    result.sum().backward(retain_graph=True)
+    with mode:
+        result.sum().backward()
+    assert counter.get_counts()["Global"] == {("forward", nn.Linear): 6}
 
 
 def test_module_counter_mode_cleans_partial_enter(monkeypatch):
@@ -308,7 +321,8 @@ def test_module_counter_mode_cleans_partial_enter(monkeypatch):
     mode = op_counter.ModuleCounterMode([counter], model=model)
     with pytest.raises(RuntimeError, match="register failed"):
         mode.__enter__()
-    assert not mode._handles
+    model(torch.randn(2, 4)).sum().backward()
+    assert counter.get_total() == 0
 
 
 @pytest.mark.parametrize(("train", "expected_flops"), [(True, 960), (False, 192)])
@@ -524,3 +538,27 @@ def test_nested_backward_restores_ignored_outer_gradient_scope(abort):
         outer.register_hook(nested)
         outer.backward(grad)
     assert counter.get_counts()["Global"].get(torch.ops.aten.mm.default, 0) == 0
+
+
+def test_custom_memory_rules_run_without_adding_module_counts_to_bytes():
+    class Memory(op_counter.NeuromorphicMemoryAccessCounter):
+        def __init__(self):
+            super().__init__()
+            self.outputs = []
+            self.rules[("forward", nn.Linear)] = self.track
+
+        def track(self, module, args, kwargs, out):
+            self.outputs.append(out.numel())
+            return out.numel()
+
+    model = nn.Sequential(nn.Identity(), nn.Linear(2, 3, bias=False))
+    memory = Memory()
+    other = op_counter.ModuleCounter()
+    other.rules[("forward", nn.Identity)] = lambda *args: 1
+    with op_counter.ModuleCounterMode([memory, other], model=model, strict=True):
+        model(torch.tensor([[1.0, 0.0]]))
+    assert other.get_total() == 1
+    assert memory.outputs == [3]
+    assert (
+        memory.get_total() == memory.get_counts()["Global"]["weight_read_bytes"] == 12
+    )

@@ -508,7 +508,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._unsupported: Counter[str] = Counter()
         self._incomplete: str | None = None
         self._pending_backwards: dict[int, str | None] = {}
-        self._contexts = ExitStack()
+        self._contexts: ExitStack | None = None
         self._pending_forward: tuple[torch.Tensor, _Fragment] | None = None
         self._forwards: dict[int, tuple[dict, _Fragment]] = {}
         self._matrix_hooks: dict[
@@ -518,7 +518,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._somas: list[tuple[BaseNode, _Fragment | None]] = []
         self._fragments: list[_Fragment] = []
         self._bound_model: nn.Module | None = None
-        self._active = False
         self._capture = "model"
         self._optimizer: torch.optim.Optimizer | None = None
 
@@ -541,7 +540,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         self._optimizer = optimizer
 
     def __enter__(self):
-        if self._active:
+        if self._contexts is not None:
             raise RuntimeError("NeuroMCEnergyProfiler is already active.")
         self._stage_stack.clear()
         self._stage_options.clear()
@@ -581,14 +580,13 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                     )
             stack.enter_context(_TraceMode(self))
             self._contexts = stack.pop_all()
-        self._active = True
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        self._active = False
         try:
             return self._contexts.__exit__(exc_type, exc, tb)
         finally:
+            self._contexts = None
             self._somas.clear()
             self._pending_forward = None
             self._forwards.clear()
@@ -634,7 +632,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         :raises RuntimeError: 当 profiler 未激活或 stage 嵌套时抛出 / Raised
             outside an active profiler or for nested stages
         """
-        if not self._active:
+        if self._contexts is None:
             raise RuntimeError(
                 "stage() can only be used inside active profiler context."
             )
@@ -762,7 +760,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         kwargs: dict[str, Any],
         grad_output: tuple[Any, ...],
     ) -> int:
-        if not self._active or self._capture != "model":
+        if self._contexts is None or self._capture != "model":
             return 0
         self._fragments.append(
             self._make_soma_backward_fragment(

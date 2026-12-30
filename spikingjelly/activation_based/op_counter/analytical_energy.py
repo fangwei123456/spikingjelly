@@ -42,7 +42,7 @@ __all__ = [
     "estimate_lemaire_energy",
 ]
 
-_LEMAIRE_ACCESS_WIDTH_BYTES = 4.0
+_LEMAIRE_ACCESS_WIDTH_BYTES = 4
 
 _LEMAIRE_MODEL_INFO = EnergyModelInfo(
     model_id="lemaire_2022_runtime_v1",
@@ -338,18 +338,20 @@ class _LemaireCounter(DispatchCounterMode):
         self.warnings.append(message)
         warnings.warn(message, RuntimeWarning, stacklevel=2)
 
-    def _record(self, name: str, access_bytes: int, capacity_bytes: int):
-        self._accesses.append((name, access_bytes, capacity_bytes))
-
     def summarize(
         self, cost: LemaireEnergyCostConfig
     ) -> tuple[dict[str, int], dict[str, int], dict[str, float]]:
         counts = {
+            "synop": self.paper_synop,
+            "mac": self.paper_mac,
+            "ac": self.paper_ac,
             "read_in_bytes": 0,
             "write_out_bytes": 0,
             "read_params_bytes": 0,
             "read_potential_bytes": 0,
             "write_potential_bytes": 0,
+            "acc_addr": self.paper_acc_addr,
+            "mac_addr": self.paper_mac_addr,
         }
         buffers = {
             "inout_buffer_bytes": 0,
@@ -358,10 +360,13 @@ class _LemaireCounter(DispatchCounterMode):
         }
         energy = {"inout_pj": 0.0, "params_pj": 0.0, "potential_pj": 0.0}
         accesses = list(self._accesses)
-        word = int(_LEMAIRE_ACCESS_WIDTH_BYTES)
+        word = _LEMAIRE_ACCESS_WIDTH_BYTES
         if not self._neurons:
             accesses.extend(("write_out_bytes", n, n) for n in self._dense_outputs)
         for call in self._neurons:
+            counts["ac"] += call.spikes
+            if isinstance(call.module, _LEMAIRE_LIF_NEURONS):
+                counts["mac"] += call.elements
             steps = call.steps
             capacity = call.elements // max(steps, 1) * word
             accesses.append(("read_potential_bytes", capacity * steps, capacity))
@@ -386,6 +391,8 @@ class _LemaireCounter(DispatchCounterMode):
         return counts, buffers, energy
 
     def _enter_layer(self, module, args, kwargs):
+        if self.module_tracker.is_bw:
+            return
         steps = 1
         if getattr(module, "step_mode", "s") == "m":
             x = (
@@ -407,13 +414,16 @@ class _LemaireCounter(DispatchCounterMode):
             self._warn_or_raise_unsupported(module)
 
     def _exit_layer(self, module, args, out):
+        if self.module_tracker.is_bw:
+            return
         if not self._layers or self._layers[-1].module is not module:
             return
         call = self._layers.pop()
         if out is None:
             return
         if not call.observed:
-            self._warn_or_raise_unsupported(module)
+            if isinstance(module, BaseNode) or not any(module.children()):
+                self._warn_or_raise_unsupported(module)
         elif isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
             # Only the neuron boundary exposes the final spike output.
             output = out[0] if isinstance(out, (tuple, list)) else out
@@ -425,7 +435,7 @@ class _LemaireCounter(DispatchCounterMode):
         if (
             func in _SIGNAL_OPS
             or _is_identity(func, args, out)
-            or torch._C._current_graph_task_id() >= 0
+            or self.module_tracker.is_bw
         ):
             return
         if self._modules.isdisjoint(self.module_tracker.active_modules):
@@ -443,6 +453,7 @@ class _LemaireCounter(DispatchCounterMode):
             call.observed = True
             if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
                 return
+        word = _LEMAIRE_ACCESS_WIDTH_BYTES
         split_bias = self.linear.observe(func, args, out)
         if func in _CONVOLUTION_OPS:
             conv = _convolution_args(func, args)
@@ -476,7 +487,6 @@ class _LemaireCounter(DispatchCounterMode):
                 return
             # Both parameter accesses use the capacity of this layer's SRAM.
             name, read_bytes, capacity = self._accesses[-1]
-            word = int(_LEMAIRE_ACCESS_WIDTH_BYTES)
             self.paper_ac += out.numel()
             self._accesses[-1] = (
                 name,
@@ -489,7 +499,6 @@ class _LemaireCounter(DispatchCounterMode):
                 self._unsupported_op(func)
             return
 
-        word = int(_LEMAIRE_ACCESS_WIDTH_BYTES)
         out_bytes = out.numel() * word
         bias_uses = out.numel() if bias is not None else 0
         self.paper_ac += bias_uses
@@ -505,10 +514,8 @@ class _LemaireCounter(DispatchCounterMode):
             capacity = self.fifo_capacity_elements * word
             steps = self._layers[-1].steps if self._layers else 1
             potential_capacity = out_bytes // max(steps, 1)
-            self._record("read_potential_bytes", weight_uses * word, potential_capacity)
-            self._record(
-                "write_potential_bytes", weight_uses * word, potential_capacity
-            )
+            for metric in ("read_potential_bytes", "write_potential_bytes"):
+                self._accesses.append((metric, weight_uses * word, potential_capacity))
         else:
             weight_uses = dense_uses
             self.paper_mac += dense_uses
@@ -516,10 +523,10 @@ class _LemaireCounter(DispatchCounterMode):
             input_reads = dense_uses if convolution else x.numel()
             capacity = x.numel() * word
             self._dense_outputs.append(out_bytes)
-        self._record("read_in_bytes", input_reads * word, capacity)
+        self._accesses.append(("read_in_bytes", input_reads * word, capacity))
         params = weight_size + (bias.numel() if bias is not None else 0)
-        self._record(
-            "read_params_bytes", (weight_uses + bias_uses) * word, params * word
+        self._accesses.append(
+            ("read_params_bytes", (weight_uses + bias_uses) * word, params * word)
         )
 
     def _unsupported_op(self, func):
@@ -551,10 +558,13 @@ class _LemaireCounter(DispatchCounterMode):
                     typ in _EVAL_IDENTITY_LEMAIRE_MODULES and not module.training
                 ):
                     continue
-                if not isinstance(module, BaseNode) and (
-                    module in neuron_children or any(module.children())
-                ):
-                    continue
+                if not isinstance(module, BaseNode):
+                    if module in neuron_children:
+                        continue
+                    if any(module.children()) and not isinstance(
+                        module, (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d)
+                    ):
+                        continue
                 stack.enter_context(
                     module.register_forward_pre_hook(
                         self._enter_layer, with_kwargs=True
@@ -696,21 +706,7 @@ class LemaireEnergyProfiler:
         :rtype: LemaireEnergyReport
         """
         cost = self.config.cost_config
-        memory_counts, buffers, memory_breakdown = self.lemaire_counter.summarize(cost)
-        neurons = self.lemaire_counter._neurons
-        counts = {
-            "synop": self.lemaire_counter.paper_synop,
-            "mac": self.lemaire_counter.paper_mac
-            + sum(
-                call.elements
-                for call in neurons
-                if isinstance(call.module, _LEMAIRE_LIF_NEURONS)
-            ),
-            "ac": self.lemaire_counter.paper_ac + sum(call.spikes for call in neurons),
-            **memory_counts,
-            "acc_addr": self.lemaire_counter.paper_acc_addr,
-            "mac_addr": self.lemaire_counter.paper_mac_addr,
-        }
+        counts, buffers, memory_breakdown = self.lemaire_counter.summarize(cost)
         ops_pj = counts["ac"] * cost.e_add_pj + counts["mac"] * (
             cost.e_mul_pj + cost.e_add_pj
         )
@@ -722,7 +718,6 @@ class LemaireEnergyProfiler:
         potential_pj = memory_breakdown["potential_pj"]
         memory_pj = inout_pj + params_pj + potential_pj
         total_pj = ops_pj + addressing_pj + memory_pj
-        warnings_list = list(self.lemaire_counter.warnings)
         return LemaireEnergyReport(
             total_pj=total_pj,
             breakdown_pj={
@@ -735,7 +730,7 @@ class LemaireEnergyProfiler:
             },
             counts=counts,
             buffer_sizes_bytes=buffers,
-            warnings=warnings_list,
+            warnings=list(self.lemaire_counter.warnings),
             model_info=_LEMAIRE_MODEL_INFO,
             config=copy.deepcopy(self.config),
         )

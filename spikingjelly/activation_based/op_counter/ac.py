@@ -1,4 +1,3 @@
-from collections import defaultdict
 from math import prod
 from typing import Any, Callable
 
@@ -208,8 +207,8 @@ class ACCounter(BaseCounter):
 
             print(f"Total ACs: {ac_counter.get_total()}")  # only the 1st layer counts
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
+        super().__init__()
+        self.rules = {
             **_projection_rules(_spike_matrix, _spike_convolution),
             aten.batch_norm.default: _ac_native_batch_norm,
             aten.native_batch_norm.default: _ac_native_batch_norm,
@@ -231,8 +230,6 @@ class ACCounter(BaseCounter):
             aten.rsub.Scalar: _ac_element_wise,
             aten.sigmoid.default: _ac_sigmoid,
             aten.sigmoid_.default: _ac_sigmoid,
-            # other aten ops do not involve AC operations
         }
-        self.ignore_modules = []
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

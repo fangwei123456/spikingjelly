@@ -17,6 +17,7 @@ from ._aten import (
     _convolution_args,
     _matrix_args,
 )
+from ._sparse_memory import dense_bytes
 from .base import DispatchCounterMode, ModuleCounter, is_binary_tensor
 
 aten = torch.ops.aten
@@ -37,7 +38,7 @@ class _StateCall:
     scopes: set[str]
     steps: int
     observed: bool = False
-    tensors: tuple[tuple[int, int], ...] | None = None
+    tensor_bytes: tuple[int, ...] | None = None
 
 
 class _MemoryMode(DispatchCounterMode):
@@ -68,7 +69,9 @@ class _MemoryMode(DispatchCounterMode):
                 self.memory._resolve_state_events()
 
     def _enter_state(self, module, args, kwargs):
-        if self._is_ignored(self.memory, self.module_tracker.active_modules):
+        if self.module_tracker.is_bw or self._is_ignored(
+            self.memory, self.module_tracker.active_modules
+        ):
             self._active_states.append((module, None))
             return
         x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
@@ -76,7 +79,6 @@ class _MemoryMode(DispatchCounterMode):
             self.module_tracker.parents.copy(),
             x.shape[0] if module.step_mode == "m" else 1,
         )
-
         self._active_states.append((module, call))
 
     def _exit_state(self, module, args, out):
@@ -86,17 +88,15 @@ class _MemoryMode(DispatchCounterMode):
         if call is None:
             return
         if out is None:
-            call.tensors = ()
+            call.tensor_bytes = ()
             self._missing(
                 type(module).__name__, "interrupted state update", call.scopes
             )
             return
-        call.tensors = tuple(
-            (t.numel(), t.element_size())
-            for t in module.memories()
-            if torch.is_tensor(t)
+        call.tensor_bytes = tuple(
+            dense_bytes(t) for t in module.memories() if torch.is_tensor(t)
         )
-        if call.tensors and not call.observed:
+        if call.tensor_bytes and not call.observed:
             self._missing(
                 type(module).__name__,
                 "state memory: no observable operation",
@@ -114,7 +114,7 @@ class _MemoryMode(DispatchCounterMode):
         if (
             func in _SIGNAL_OPS
             or _is_identity(func, args, out)
-            or torch._C._current_graph_task_id() >= 0
+            or self.module_tracker.is_bw
         ):
             return
         active = self.module_tracker.active_modules
@@ -130,10 +130,10 @@ class _MemoryMode(DispatchCounterMode):
 
         if self.counters:
             super()._record_counts(func, args, kwargs, out, active_modules=active)
-        split_bias = self.linear.observe(func, args, out)
-        self._observe(func, args, kwargs, out, split_bias)
+        self._observe(func, args, kwargs, out)
 
-    def _observe(self, func, args, kwargs, out, split_bias):
+    def _observe(self, func, args, kwargs, out):
+        split_bias = self.linear.observe(func, args, out)
         weight = bias = None
         uses = 0
         if func in _CONVOLUTION_OPS:
@@ -191,17 +191,17 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
 
         * **中文**
 
-        神经形态推理逻辑访存计数器。它统计线性层和卷积层实际使用权重及
-        bias 时产生的参数读取，以及 :class:`BaseNode` 注册的 tensor 状态在
-        每个时间步的一次读取和一次写回。通过 ``ModuleCounterMode`` 绑定模型。
-        模块和函数式投影按前向 ATen 调用计数，包括 OTTT 和 DPET 的训练路径。
-        无法识别权重的矩阵乘法记为未支持，严格模式下抛出异常。
+        用 ``ModuleCounterMode`` 绑定模型。前向传播时，按 ATen 算子统计线性层和卷积层
+        读取的权重与偏置，包括函数式调用和 OTTT、DPET 的训练路径。无法确定权重时，
+        计数器记录该操作，严格模式下抛出 ``NotImplementedError``。
 
-        二元输入按实际 spike-triggered fanout 统计权重读取；非二元输入按
-        稠密运算统计。计数使用运行时 dtype 换算字节，不包含输入电流、输出
-        spike、FIFO、路由、寻址、中间张量或宿主设备 cache 流量。
+        二元输入按脉冲触发的连接计算权重读取量，其他输入按全部连接计算。
+        :class:`BaseNode` 注册的状态张量每步读取和写回各一次。字节数取决于运行时
+        数据类型。输入电流、输出脉冲、FIFO、路由、寻址、中间张量和缓存流量不计入。
 
-        :param extra_ignore_modules: 不参与统计的额外模块类型
+        子类在 ``rules`` 中注册的模块回调仍会执行。访存总量只包含上述四类字节数。
+
+        :param extra_ignore_modules: 额外忽略的模块类型。默认 ``None``，不额外忽略模块。
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
 
         ----
@@ -210,20 +210,23 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
 
         * **English**
 
-        Logical memory-access counter for neuromorphic inference. It counts
-        parameter reads when linear and convolutional layers use weights and
-        biases, plus one read and one write per timestep for tensor states
-        registered by :class:`BaseNode`. Bind a model via ``ModuleCounterMode``.
-        Forward ATen calls capture module and functional projections, including
-        OTTT and DPET training paths. A matrix product with unknown weight roles
-        is reported as unsupported and raises in strict mode.
+        Bind a model with ``ModuleCounterMode``. Forward ATen operations determine
+        weight and bias reads for linear and convolutional projections, including
+        functional calls and OTTT and DPET training paths. If the weight cannot
+        be identified, the counter records an unsupported operation or raises
+        ``NotImplementedError`` in strict mode.
 
-        Binary inputs use the actual spike-triggered fanout, while non-binary
-        inputs use dense operation counts. Runtime dtypes determine byte counts.
-        Input currents, output spikes, FIFOs, routing, addressing, intermediate
-        tensors, and host-device cache traffic are outside this model.
+        Binary inputs read weights along active connections. Other inputs use all
+        connections. Each tensor state registered by :class:`BaseNode` incurs one
+        read and write per step. Runtime dtype determines bytes. The count excludes
+        input currents, output spikes, FIFOs, routing, addressing, intermediate
+        tensors and cache traffic.
 
-        :param extra_ignore_modules: Additional module types excluded from counting
+        Subclasses can register callbacks in ``rules``. Only the four byte metrics
+        above contribute to the memory total.
+
+        :param extra_ignore_modules: Additional module types to exclude.
+            The default ``None`` excludes no additional modules.
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
         """
         super().__init__()
@@ -241,10 +244,10 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
         # Lazy states only have their final shape and dtype after forward returns.
         pending = []
         for call in self._state_events:
-            if call.tensors is None:
+            if call.tensor_bytes is None:
                 pending.append(call)
-            elif call.tensors:
-                size = call.steps * sum(n * width for n, width in call.tensors)
+            elif call.tensor_bytes:
+                size = call.steps * sum(call.tensor_bytes)
                 for scope in call.scopes:
                     self.records[scope]["neuron_state_read_bytes"] += size
                     self.records[scope]["neuron_state_write_bytes"] += size
@@ -278,4 +281,6 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter):
         :rtype: int
         """
         self._resolve_state_events()
-        return sum(self.records.get("Global", {}).values())
+        # Explicit module rules may record other units. Only byte metrics belong here.
+        totals = self.records.get("Global", {})
+        return sum(totals.get(key, 0) for key in _MEMORY_METRICS)

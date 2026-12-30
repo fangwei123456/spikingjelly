@@ -1,4 +1,3 @@
-from collections import defaultdict
 from typing import Any, Callable
 
 import torch
@@ -147,13 +146,11 @@ class MACCounter(BaseCounter):
 
             print(f"Total MACs: {mac_counter.get_total()}")  # only the 2nd layer counts
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
+        super().__init__()
+        self.rules = {
             **_projection_rules(_mac_matrix, _mac_convolution),
             aten.batch_norm.default: _mac_native_batch_norm,
             aten.native_batch_norm.default: _mac_native_batch_norm,
-            # other aten ops do not involve MAC operations
         }
-        self.ignore_modules = []
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

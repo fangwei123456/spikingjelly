@@ -175,7 +175,7 @@ class NeuronStateCounter(BaseCounter):
           ``{module_type: callable}``。其中 ``callable`` 的签名为
           ``(module, func, args, kwargs, out, state_tensor_keys) -> dict | None``；
           其中 ``state_tensor_keys`` 为 ``_storage_key(tensor)`` 形式的键集合；
-          若返回非 ``None``，则覆盖默认统计逻辑
+          返回非 ``None`` 时覆盖默认规则，包括已注册的神经元算子。
         :type extra_state_rules: Optional[dict[type[nn.Module], Callable]]
 
         ----
@@ -211,7 +211,8 @@ class NeuronStateCounter(BaseCounter):
           ``(module, func, args, kwargs, out, state_tensor_keys) -> dict | None``;
           ``state_tensor_keys`` contains ``_storage_key(tensor)`` tuples, and a
           custom rule should compare against those keys rather than ``id(tensor)``.
-          When it returns non-``None``, the default counting logic is overridden
+          A non-``None`` result overrides the default, including for registered
+          neuron operators.
         :type extra_state_rules: Optional[dict[type[nn.Module], Callable]]
         """
         super().__init__()
@@ -342,6 +343,45 @@ class NeuronStateCounter(BaseCounter):
 
         op_name = resolve_name(func)
         state_positions = _REGISTERED_NEURON_STATES.get(op_name)
+        state_tensor_keys: set[tuple[Any, ...]] = set()
+        for module in active_base_nodes:
+            for value in module._memories.values():
+                if torch.is_tensor(value):
+                    state_tensor_keys.add(_storage_key(value))
+
+        live_refs = []
+        for state_ref in self._functional_state_refs:
+            tensor = state_ref()
+            if tensor is not None:
+                live_refs.append(state_ref)
+                state_tensor_keys.add(_storage_key(tensor))
+        self._functional_state_refs = live_refs
+
+        # BaseNode initializes scalar voltages with full_like.
+        if func is aten.full_like.default and (
+            not state_tensor_keys
+            or any(isinstance(m._memories.get("v"), float) for m in active_base_nodes)
+        ):
+            materialized_state = _collect_tensors(out)[0]
+            self._functional_state_refs.append(weakref.ref(materialized_state))
+            state_tensor_keys.add(_storage_key(materialized_state))
+
+        if state_positions is not None and self.extra_state_rules:
+            state_tensor_keys.update(_storage_key(args[i]) for i in state_positions)
+
+        if not state_tensor_keys and state_positions is None:
+            self._pending_metrics = None
+            self._pending_projection = None
+            return 0
+
+        for module in active_base_nodes:
+            rule = self.extra_state_rules.get(type(module))
+            if rule is None:
+                continue
+            breakdown = rule(module, func, args, kwargs, out, state_tensor_keys)
+            if breakdown is not None:
+                return self._store_breakdown(breakdown)
+
         if state_positions is not None:
             x_seq = args[0]
             steps = int(x_seq.shape[0])
@@ -363,44 +403,6 @@ class NeuronStateCounter(BaseCounter):
                 },
                 state_buffer_bytes=state_bytes,
             )
-
-        state_tensor_keys: set[tuple[Any, ...]] = set()
-        for module in active_base_nodes:
-            for value in module._memories.values():
-                if torch.is_tensor(value):
-                    state_tensor_keys.add(_storage_key(value))
-
-        live_refs = []
-        live_states = []
-        for state_ref in self._functional_state_refs:
-            tensor = state_ref()
-            if tensor is not None:
-                live_refs.append(state_ref)
-                live_states.append(tensor)
-        self._functional_state_refs = live_refs
-        state_tensor_keys.update(_storage_key(tensor) for tensor in live_states)
-
-        # BaseNode initializes scalar voltages with full_like.
-        if func is aten.full_like.default and (
-            not state_tensor_keys
-            or any(isinstance(m._memories.get("v"), float) for m in active_base_nodes)
-        ):
-            materialized_state = _collect_tensors(out)[0]
-            self._functional_state_refs.append(weakref.ref(materialized_state))
-            state_tensor_keys.add(_storage_key(materialized_state))
-
-        if not state_tensor_keys:
-            self._pending_metrics = None
-            self._pending_projection = None
-            return 0
-
-        for module in active_base_nodes:
-            rule = self.extra_state_rules.get(type(module))
-            if rule is None:
-                continue
-            breakdown = rule(module, func, args, kwargs, out, state_tensor_keys)
-            if breakdown is not None:
-                return self._store_breakdown(breakdown)
 
         if op_name.startswith(_IGNORED_OP_PREFIXES) or _is_identity(func, args, out):
             self._pending_metrics = None

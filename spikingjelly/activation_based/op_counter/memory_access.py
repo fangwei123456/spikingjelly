@@ -1,4 +1,3 @@
-from collections import defaultdict
 from functools import partial
 from typing import Any, Callable
 
@@ -332,8 +331,8 @@ class MemoryAccessCounter(BaseCounter):
             total_bytes = memory_counter.get_total()
             print(f"Total memory access: {total_bytes / 1024:.2f} KB")
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
+        super().__init__()
+        self.rules = {
             **_projection_rules(_memory_matrix, _memory_convolution),
             aten.convolution_backward.default: _memory_convolution_backward,
             aten.batch_norm.default: _memory_native_batch_norm,
@@ -450,7 +449,6 @@ class MemoryAccessCounter(BaseCounter):
             aten.t.default: _memory_null,
             aten.expand.default: _memory_null,
         }
-        self.ignore_modules = []
         for name in (
             "_scaled_dot_product_flash_attention_for_cpu",
             "_scaled_dot_product_flash_attention",

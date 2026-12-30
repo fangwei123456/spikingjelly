@@ -178,12 +178,11 @@ class SpikeSimCounter(BaseCounter):
         )
 
     def _warn_or_raise(self, key: str, message: str) -> None:
-        if key in self._warning_keys:
-            return
-        self._warning_keys.add(key)
         if self.strict:
             raise NotImplementedError(message)
-        self.warnings.append(message)
+        if key not in self._warning_keys:
+            self._warning_keys.add(key)
+            self.warnings.append(message)
 
     def _leaf_scope(self, parent_names: set[str] | None) -> str:
         names = [name for name in (parent_names or set()) if name != "Global"]
@@ -308,22 +307,12 @@ class SpikeSimCounter(BaseCounter):
                 input_tile_channels=self._input_tile_channels(int(w.shape[1])),
             )
             self.stage_metadata[scope] = metadata
-        else:
-            same_shape = (
-                metadata.input_shape == _shape_tuple(x)
-                and metadata.output_shape == _shape_tuple(out)
-                and metadata.kernel_size == (int(w.shape[2]), int(w.shape[3]))
-                and metadata.stride == stride
-                and metadata.padding == padding
-                and metadata.dilation == dilation
+        elif metadata.input_shape != x.shape or metadata.output_shape != out.shape:
+            metadata.shape_mismatch_detected = True
+            self._warn_or_raise(
+                f"shape-mismatch:{scope}",
+                f"SpikeSim stage '{scope}' was invoked with inconsistent shapes.",
             )
-            if not same_shape:
-                metadata.shape_mismatch_detected = True
-                self._warn_or_raise(
-                    f"shape-mismatch:{scope}",
-                    f"SpikeSim stage '{scope}' was invoked with inconsistent shapes; "
-                    "runtime energy is accumulated across calls anyway.",
-                )
 
         metadata.total_calls += 1
         dense_a, dense_r, dense_r_by_tile, dense_z = self._dense_event_counts(
@@ -433,14 +422,28 @@ class SpikeSimCounter(BaseCounter):
         else:
             padding = (0, 0) if conv.padding == "valid" else conv.padding
 
-        # Functional stages can have different crossbar geometries in one scope.
         metadata = self.stage_metadata.get(scope)
-        if metadata and (
-            metadata.in_channels,
-            metadata.out_channels,
-            *metadata.kernel_size,
-        ) != (w.shape[1], w.shape[0], *w.shape[2:]):
-            scope = f"{scope}[{','.join(map(str, w.shape))}]"
+        if metadata is not None:
+            # Functional projections can share a module scope.
+            kernel = (
+                metadata.out_channels,
+                metadata.in_channels,
+                *metadata.kernel_size,
+            )
+            if kernel != tuple(w.shape):
+                scope += f"[{','.join(map(str, w.shape))}]"
+            if (metadata.stride, metadata.padding, metadata.dilation) != (
+                stride,
+                padding,
+                dilation,
+            ):
+                scope += f"[stride={stride},padding={padding},dilation={dilation}]"
+            # ATen can lower asymmetric "same" padding to a larger input.
+            if metadata.input_shape[2:] != x.shape[2:] and not any(
+                isinstance(m, torch.nn.Conv2d) for m in (active_modules or ())
+            ):
+                scope += f"[input={tuple(x.shape[2:])}]"
+
         return self._update_stage(
             scope=scope,
             x=x,

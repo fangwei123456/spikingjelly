@@ -1,4 +1,3 @@
-from collections import defaultdict
 from ctypes import c_float
 from functools import partial
 from math import ceil, prod
@@ -370,8 +369,8 @@ class FlopCounter(BaseCounter):
             total_flops = flop_counter.get_total()
             print(f"Total FLOPs: {total_flops}")
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
+        super().__init__()
+        self.rules = {
             **_projection_rules(_flop_matrix, _flop_convolution),
             aten.convolution_backward.default: _flop_convolution_backward,
             aten.batch_norm.default: _flop_native_batch_norm,
@@ -490,7 +489,6 @@ class FlopCounter(BaseCounter):
             aten.t.default: _flop_null,
             aten.expand.default: _flop_null,
         }
-        self.ignore_modules = []
         for name in (
             "_scaled_dot_product_flash_attention_for_cpu",
             "_scaled_dot_product_flash_attention",

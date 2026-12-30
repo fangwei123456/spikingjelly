@@ -4,6 +4,7 @@ import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 
 from spikingjelly.activation_based import layer, neuron, op_counter
 
@@ -768,6 +769,11 @@ def test_empty_context_is_not_a_zero_work_execution():
     with pytest.raises(RuntimeError, match="did not observe any execution"):
         profiler.get_report()
 
+    x = torch.ones(2)
+    with profiler:
+        x.view(1, 2)
+    assert profiler.get_total() == 0
+
 
 @pytest.mark.parametrize("nested", [False, True])
 def test_aten_counts_actual_projections_inside_linear_subclasses(nested):
@@ -1100,3 +1106,42 @@ def test_failure_after_aborted_backward_uses_current_scope():
     assert any(
         msg.startswith("Global: aten.mm") for msg in profiler.get_report().warnings
     )
+
+
+@pytest.mark.parametrize("implicit", [False, True])
+def test_backward_only_is_an_empty_simple_profile(implicit):
+    model = nn.Linear(2, 3)
+    loss = model(torch.ones(1, 2)).sum()
+    grad = None if implicit else torch.ones_like(loss)
+    profiler = op_counter.SimpleEnergyProfiler(
+        config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    profiler.bind_model(model)
+    with profiler:
+        loss.backward(grad)
+    with pytest.raises(RuntimeError, match="did not observe any execution"):
+        profiler.get_report()
+
+
+@pytest.mark.parametrize("reentrant", [False, True])
+def test_checkpoint_replay_does_not_change_forward_energy(reentrant):
+    model = neuron.IFNode()
+    x = torch.full((2, 2), 0.25, requires_grad=True)
+    grad = torch.ones_like(x)
+    memory = op_counter.NeuromorphicMemoryAccessCounter()
+    simple = op_counter.SimpleEnergyProfiler()
+    lemaire = op_counter.LemaireEnergyProfiler()
+    simple.bind_model(model)
+    lemaire.bind_model(model)
+    with (
+        simple,
+        lemaire,
+        op_counter.ModuleCounterMode([memory], model=model, strict=True),
+    ):
+        y = checkpoint(model, x, use_reentrant=reentrant)
+        forward = simple.get_report()
+        y.backward(grad)
+    assert memory.get_total() == 2 * x.numel() * x.element_size()
+    assert simple.get_report().warnings == forward.warnings
+    assert simple.get_counts() == forward.counts
+    assert lemaire.get_report().counts["read_potential_bytes"] == x.numel() * 4

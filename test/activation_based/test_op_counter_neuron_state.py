@@ -431,3 +431,16 @@ def test_reentrant_neuron_accounts_for_two_executed_updates():
     assert [event["op_name"] for event in neuromc.mapping_summary] == [
         "soma.forward"
     ] * 2
+
+
+def test_custom_state_rule_overrides_registered_neuron_estimate():
+    def override(module, func, args, kwargs, out, keys):
+        if str(func) == "sj_if.forward.default":
+            assert keys
+            return {"state_reads": 37}
+
+    counter = op_counter.NeuronStateCounter(extra_state_rules={neuron.IFNode: override})
+    model = neuron.IFNode(step_mode="m").eval()
+    with torch.inference_mode(), op_counter.DispatchCounterMode([counter]):
+        model(torch.ones(3, 2, 5))
+    assert counter.get_metric_counts()["Global"] == {"state_reads": 37}

@@ -584,3 +584,13 @@ def test_lemaire_shared_weight_is_charged_per_call_without_unused_parameters():
     assert report.counts["mac"] == 8
     assert report.counts["read_params_bytes"] == 8 * 4
     assert report.buffer_sizes_bytes["params_buffer_bytes"] == 4 * 4
+
+
+def test_lemaire_multistep_projection_keeps_timing_with_an_unused_child():
+    conv = layer.Conv2d(1, 1, 1, bias=False, step_mode="m")
+    x = torch.ones(3, 1, 1, 2, 2)
+    expected = op_counter.estimate_lemaire_energy(conv, x)
+    conv.unused = nn.Identity()
+    actual = op_counter.estimate_lemaire_energy(conv, x)
+    assert actual.buffer_sizes_bytes["potential_buffer_bytes"] == 4 * 4
+    assert actual.breakdown_pj == expected.breakdown_pj

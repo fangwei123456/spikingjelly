@@ -13,7 +13,7 @@ import torch.nn as nn
 
 from spikingjelly.logger import logger
 
-from ._aten import _BIAS_ADD_OPS, _PROJECTION_OPS, _TO_OPS
+from ._aten import _ALLOCATION_OPS, _BIAS_ADD_OPS, _PROJECTION_OPS, _TO_OPS
 from .ac import ACCounter
 from .base import EnergyModelInfo, call_model
 from .mac import MACCounter
@@ -60,6 +60,8 @@ class _SimpleDispatchMode(_MemoryMode):
         self.profiler._issues[(scope, str(op), reason)] += 1
 
     def _mark_execution(self, module, args, out):
+        if self.module_tracker.is_bw:
+            return
         if out is None and sys.exception() is not None:
             self._missing(type(module).__name__, "interrupted model call")
         else:
@@ -69,13 +71,16 @@ class _SimpleDispatchMode(_MemoryMode):
         try:
             out = super().__torch_dispatch__(func, types, args, kwargs)
         except Exception:
-            self._missing(func, "interrupted operation")
+            if not self.module_tracker.is_bw:
+                self._missing(func, "interrupted operation")
             raise
-        self.profiler._seen_execution = True
+        # backward() can allocate an implicit gradient before entering autograd.
+        if func not in _ALLOCATION_OPS and not self.module_tracker.is_bw:
+            self.profiler._seen_execution = True
         return out
 
-    def _observe(self, func, args, kwargs, out, split_bias):
-        super()._observe(func, args, kwargs, out, split_bias)
+    def _observe(self, func, args, kwargs, out):
+        super()._observe(func, args, kwargs, out)
         mac, ac = self.profiler.mac_counter, self.profiler.ac_counter
         if mac.has_rule(func) or ac.has_rule(func):
             if kwargs.get("alpha", 1) != 1 or kwargs.get("beta", 1) not in (0, 1):
@@ -195,11 +200,11 @@ class SimpleEnergyConfig:
 
     * **中文**
 
-    Simple Energy 检查每个可见算子的计算和访存成本。若存在缺项，
-    默认返回已统计的能耗，并在 ``report.warnings`` 中列出缺项。
+    Simple Energy 分别检查计算与访存成本。
 
-    :param strict: 默认 ``False``，返回部分估计并告警；``True`` 时
-        ``get_report()`` 对未覆盖或中断的执行抛出 ``RuntimeError``。
+    :param strict: 默认 ``False``，返回已知成本，在 ``report.warnings`` 中列出缺项。
+        设为 ``True`` 时，若报告有缺项、上下文为空或执行中断，
+        ``get_report()`` 抛出 ``RuntimeError``。
     :type strict: bool
     :param cost_config: MAC、AC 和每字节访存的单位成本，默认使用
         ``SimpleEnergyCostConfig.fp32()``。单价为零时仍会检查缺项。
@@ -213,13 +218,11 @@ class SimpleEnergyConfig:
 
     * **English**
 
-    Simple Energy checks compute and memory costs for each visible operation.
-    By default it returns the costs it can estimate and lists omissions in
-    ``report.warnings``.
+    Simple Energy checks compute and memory costs separately.
 
-    :param strict: Defaults to ``False``, returning partial estimates with warnings.
-        If ``True``, ``get_report()`` raises ``RuntimeError`` for uncovered or
-        interrupted execution.
+    :param strict: By default (``False``), return known costs and list gaps in
+        ``report.warnings``. If ``True``, ``get_report()`` raises ``RuntimeError``
+        for missing costs, an empty context or interrupted execution.
     :type strict: bool
     :param cost_config: Costs per MAC, AC and byte of logical memory traffic.
         Defaults to ``SimpleEnergyCostConfig.fp32()``. Coverage checks still
@@ -515,14 +518,8 @@ class SimpleEnergyProfiler:
             f"{scope}: {op}: missing {reason} (calls={count})."
             for (scope, op, reason), count in sorted(self._issues.items())
         ]
-        matched_counter_rules = len(
-            set(self.mac_counter.get_counts().get("Global", {}))
-            | set(self.ac_counter.get_counts().get("Global", {}))
-            | set(self.synop_counter.get_counts().get("Global", {}))
-        )
         if not self._seen_execution:
-            message = "SimpleEnergyProfiler did not observe any execution."
-            warnings_list.append(message)
+            warnings_list.append("SimpleEnergyProfiler did not observe any execution.")
         if self.config.strict and warnings_list:
             raise RuntimeError(
                 "SimpleEnergyProfiler incomplete report: " + " ".join(warnings_list)
@@ -566,12 +563,17 @@ class SimpleEnergyProfiler:
             config=copy.deepcopy(self.config),
         )
         if not self._summary_logged:
+            matched_ops = {
+                op
+                for counter in (self.mac_counter, self.ac_counter, self.synop_counter)
+                for op in counter.records.get("Global", {})
+            }
             logger.info(
                 "Counting completed: counter={} total_operations={} memory_access_bytes={} matched_counter_rules={} warnings={}",
                 type(self).__name__,
                 mac + ac,
                 memory_access_bytes,
-                matched_counter_rules,
+                len(matched_ops),
                 len(warnings_list),
             )
             self._summary_logged = True
