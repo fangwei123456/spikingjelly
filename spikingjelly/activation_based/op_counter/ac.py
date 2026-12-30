@@ -70,16 +70,11 @@ _AC_RULES = {
     aten.sum.default: _ac_reduction,
     aten.sum.dim_IntList: _ac_reduction,
     aten.mean.dim: _ac_reduction,
-    aten.add.Tensor: _ac_element_wise,
-    aten.add_.Tensor: _ac_element_wise,
-    aten.add.Scalar: _ac_element_wise,
-    aten.add_.Scalar: _ac_element_wise,
-    aten.sub.Tensor: _ac_element_wise,
-    aten.sub_.Tensor: _ac_element_wise,
-    aten.sub.Scalar: _ac_element_wise,
-    aten.sub_.Scalar: _ac_element_wise,
-    aten.rsub.Tensor: _ac_element_wise,
-    aten.rsub.Scalar: _ac_element_wise,
+    **{
+        overload: _ac_element_wise
+        for op in (aten.add, aten.add_, aten.sub, aten.sub_, aten.rsub)
+        for overload in (op.Tensor, op.Scalar)
+    },
     aten.sigmoid.default: _ac_sigmoid,
     aten.sigmoid_.default: _ac_sigmoid,
 }

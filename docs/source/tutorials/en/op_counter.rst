@@ -218,9 +218,8 @@ Energy:
     print("memory energy (pJ):", report.energy_memory_pj)
     print("counts:", report.counts)
 
-For a breakdown by module and ATen operator, profile the same layer directly.
-``profiler.counter`` replaces the four separate counters for MACs, ACs, SynOps
-and memory. Use standalone counters for custom rules.
+Use ``profiler.counter`` to see how many MACs each ATen operator in the linear
+layer performed and how many bytes of weights it read.
 
 .. code-block:: python
 
@@ -233,9 +232,9 @@ and memory. Use standalone counters for custom rules.
     for op, counts in profiler.counter.get_counts()["Linear"].items():
         print(op, counts["mac"], counts["weight_read_bytes"])
 
-The counter returns seven raw metrics. ``profiler.get_counts()`` also sums the four
-byte counts into ``memory_access_bytes`` and applies the same coverage checks
-as ``profiler.get_report()``.
+For a coverage check and the sum of the four byte counts
+(``memory_access_bytes``), call ``profiler.get_counts()``. Use standalone counters
+to customize individual rules.
 
 Select another cost regime explicitly:
 

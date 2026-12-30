@@ -590,10 +590,8 @@ class SimpleEnergyProfiler:
             config=copy.deepcopy(self.config),
         )
         if not self._summary_logged:
-            matched_ops = sum(
-                self.counter.has_rule(op)
-                for op in self.counter.records.get("Global", ())
-            )
+            recorded = self.counter.records.get("Global", {})
+            matched_ops = len(self.counter.rules.keys() & recorded.keys())
             logger.info(
                 "Counting completed: counter={} total_operations={} memory_access_bytes={} matched_counter_rules={} warnings={}",
                 type(self).__name__,

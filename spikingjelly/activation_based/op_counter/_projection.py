@@ -77,11 +77,10 @@ class _Projection:
         return 0
 
     def reads(self, linear):
+        if self.conv and self.conv.transposed:
+            return {}
         operands = self.x, self.w, self.bias
-        if self.conv:
-            if self.conv.transposed:
-                return {}
-        else:
+        if not self.conv:
             operands = linear.operands(self.op, operands, self.kwargs)
             if operands is None:
                 return {}
