@@ -31,8 +31,9 @@ English version: :doc:`../en/op_counter`
 ------------------------------
 
 把计数器传入 ``DispatchCounterMode``，在上下文里执行前向传播。
-要统计反向传播，也在这里调用 ``backward()``。用 ``get_counts()`` 查看各作用域的计数，
-用 ``get_total()`` 读取全局总数。
+要统计反向传播，也在这里调用 ``backward()``。用 ``get_total()`` 读取全局总数，
+用 ``get_total("Sequential.1")`` 读取指定层的总数。
+``get_counts()[scope][op]`` 给出某个作用域内单个算子的计数。
 
 自定义规则可返回整数或浮点数。要分别累加多个指标，请在子类中声明
 ``metric_names``，并让规则返回字典。详见 :ref:`示例 <op-counter-named-metrics>`。
@@ -55,9 +56,10 @@ English version: :doc:`../en/op_counter`
 
     flop_counter = op_counter.FlopCounter()
     mem_counter = op_counter.MemoryAccessCounter()
+    state = op_counter.NeuronStateCounter()
 
     with op_counter.DispatchCounterMode(
-        [flop_counter, mem_counter],
+        [flop_counter, mem_counter, state],
         strict=False,
     ):
         _ = model(x)
@@ -65,6 +67,11 @@ English version: :doc:`../en/op_counter`
     print("FLOPs:", flop_counter.get_total())
     print("Memory access (bytes):", mem_counter.get_total())
     print("Global FLOP record:", flop_counter.get_counts()["Global"])
+    print(state.get_total("Sequential.1")["state_reads"])
+    print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
+
+神经元计数器将字节数与操作次数分开统计。重复调用时，``state_reads``
+累加读取的字节数，``potential_buffer_bytes`` 只取该作用域内的缓冲区峰值。
 
 包级日志会以 ``DEBUG`` 级别输出逐算子记录。该日志在大型模型上开销较高，
 只应在排查计数问题时启用：
@@ -100,8 +107,14 @@ English version: :doc:`../en/op_counter`
     ) as mode:
         _ = model(x)
 
-    print(memory_counter.get_counts()["Global"])
+    totals = memory_counter.get_total()
+    print(totals["weight_read_bytes"], totals["bias_read_bytes"])
+    print(sum(totals.values()))
     print(mode.get_unsupported(memory_counter))
+
+四个内置指标的单位都是字节，相加得到逻辑访存总量。读取某层的汇总时，
+请把 ``memory_counter.get_counts()[scope]`` 改为 ``memory_counter.get_total(scope)``。
+该计数器的自定义模块规则须返回由已声明指标组成的字典。
 
 三种模式都可在上下文结束后调用 ``mode.get_unsupported(counter)``，查看非严格
 模式跳过的目标。
@@ -410,6 +423,9 @@ SpikeSim 运行时能耗
 ``F.conv2d`` 推理阶段。请先将模型设为 ``eval`` 模式。同一作用域内的函数式卷积按
 卷积核形状、步幅、填充、膨胀率和输入空间尺寸分组累加。同一 ``nn.Conv2d``
 层多次调用时仍需保持输入输出形状一致。
+
+使用 ``SpikeSimEnergyProfiler`` 时，``profiler.counter.get_total()["dense_pe_cycle_count"]``
+给出 PE 周期总数，``profiler.counter.get_stage_stats()`` 给出各阶段的分块行数。
 
 * 默认的 ``activity_mode="dense"`` 使用 SpikeSim 作者代码中的 PE-cycle 公式。
   输入中的零值不会减少周期数。

@@ -182,7 +182,7 @@ def test_spikesim_event_energy_repeated_same_scope_accumulates():
     assert not any("merge-like op aten.add.Tensor" in msg for msg in report.warnings)
 
 
-def test_spikesim_event_energy_counter_base_contract_nonempty():
+def test_spikesim_named_counts_match_stage_totals():
     config = op_counter.SpikeSimEnergyConfig(xbar_size=4)
     model = nn.Conv2d(3, 4, kernel_size=3, padding=1, bias=False).eval()
     x = (torch.rand(1, 3, 8, 8) > 0.5).float()
@@ -191,17 +191,28 @@ def test_spikesim_event_energy_counter_base_contract_nonempty():
         with op_counter.SpikeSimEnergyProfiler(config=config) as profiler:
             _ = model(x)
 
-    records = profiler._counter.get_counts()
+    records = profiler.counter.get_counts()
     expected_dense_pe_cycles = math.ceil(3 / 4) * math.ceil(4 / 4) * 8 * 8
-    assert "Global" in records
-    assert (
-        records["Global"][torch.ops.aten.convolution.default]
-        == expected_dense_pe_cycles
+    counts = records["Global"][torch.ops.aten.convolution.default]
+    assert counts["dense_pe_cycle_count"] == expected_dense_pe_cycles
+    assert counts == profiler.counter.get_total()
+    assert counts["total_calls"] == counts["dense_fallback_calls"] == 1
+    assert counts["active_row_count"] == sum(
+        profiler.get_report().event_stats_by_stage["Conv2d"]["active_row_count_by_tile"]
     )
-    assert (
-        profiler._counter.get_total()
-        == records["Global"][torch.ops.aten.convolution.default]
-    )
+
+
+def test_spikesim_counts_cycles_when_the_tile_count_changes():
+    config = op_counter.SpikeSimEnergyConfig(xbar_size=4, activity_mode="event")
+    counter = op_counter.SpikeSimCounter(config=config, strict=True)
+    conv = nn.Conv2d(5, 4, 1).eval()
+    x = torch.ones(1, 5, 1, 1)
+    with torch.no_grad(), op_counter.DispatchCounterMode([counter]):
+        conv(x)
+        config.xbar_size = 2
+        conv(x)
+    assert counter.get_total()["dense_pe_cycle_count"] == 2 * 1 + 3 * 2
+    assert counter.get_stage_stats()["Conv2d"]["active_row_count_by_tile"] is None
 
 
 def test_spikesim_event_energy_config_validation():

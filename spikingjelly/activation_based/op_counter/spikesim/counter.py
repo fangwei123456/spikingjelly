@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
-from dataclasses import asdict, dataclass
+from collections import Counter
+from copy import copy
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from typing import Any
 
@@ -17,21 +18,16 @@ from .config import SpikeSimEnergyConfig
 __all__ = ["SpikeSimCounter"]
 
 
-def _shape_tuple(x: torch.Tensor) -> tuple[int, ...]:
-    return tuple(int(v) for v in x.shape)
-
-
-@dataclass
-class _StageStats:
-    dense_pe_cycle_count: int = 0
-    active_patch_tile_count: int = 0
-    active_row_count: int = 0
-    active_row_count_by_tile: list[int] | None = None
-    active_output_tile_site_count: int = 0
-    dense_patch_tile_count: int = 0
-    dense_row_count: int = 0
-    dense_row_count_by_tile: list[int] | None = None
-    dense_output_tile_site_count: int = 0
+_EVENT_METRICS = (
+    "dense_pe_cycle_count",
+    "active_patch_tile_count",
+    "active_row_count",
+    "active_output_tile_site_count",
+    "dense_patch_tile_count",
+    "dense_row_count",
+    "dense_output_tile_site_count",
+)
+_CALL_METRICS = ("total_calls", "event_driven_calls", "dense_fallback_calls")
 
 
 @dataclass
@@ -47,20 +43,37 @@ class _StageMetadata:
     output_shape: tuple[int, ...]
     out_channel_tiles: int
     input_tile_channels: list[int]
-    total_calls: int = 0
-    event_driven_calls: int = 0
-    dense_fallback_calls: int = 0
     shape_mismatch_detected: bool = False
 
 
-class SpikeSimCounter(BaseCounter[int]):
+@dataclass
+class _Stage:
+    metadata: _StageMetadata
+    totals: Counter[str] = field(default_factory=Counter)
+    active_rows: list[int] | None = field(default_factory=list)
+    dense_rows: list[int] | None = field(default_factory=list)
+
+
+def _sum_rows(previous, delta):
+    if previous is None:
+        return None
+    if not previous:
+        return delta.copy()
+    if len(previous) != len(delta):
+        return None
+    return [a + b for a, b in zip(previous, delta)]
+
+
+class SpikeSimCounter(BaseCounter[dict[str, int]]):
+    metric_names = (*_EVENT_METRICS, *_CALL_METRICS)
+
     def __init__(
         self,
         *,
         config: SpikeSimEnergyConfig,
         strict: bool,
-    ):
-        """
+    ) -> None:
+        r"""
         **API Language** - :ref:`中文 <SpikeSimCounter-cn>` | :ref:`English <SpikeSimCounter-en>`
 
         ----
@@ -69,7 +82,9 @@ class SpikeSimCounter(BaseCounter[int]):
 
         * **中文**
 
-        SpikeSim 计数器，用于在 spike 驱动的模拟中统计计算成本。
+        在评估模式下关闭梯度，统计普通二维卷积的 PE 周期、分块活动和调用次数。
+        ``get_total()`` 逐项返回总数。``get_stage_stats()`` 按卷积几何参数分组，
+        另给出每个输入分块的行数。
 
         :param config: SpikeSim 能量配置
         :type config: SpikeSimEnergyConfig
@@ -82,7 +97,10 @@ class SpikeSimCounter(BaseCounter[int]):
 
         * **English**
 
-        SpikeSim counter for profiling computation costs in spike-driven simulations.
+        Count PE cycles, tile activity and calls for ungrouped Conv2d inference
+        with gradients disabled. ``get_total()`` sums each metric separately.
+        ``get_stage_stats()`` groups calls by convolution geometry and includes
+        row counts for each input tile.
 
         :param config: SpikeSim energy configuration
         :type config: SpikeSimEnergyConfig
@@ -93,8 +111,7 @@ class SpikeSimCounter(BaseCounter[int]):
         super().__init__()
         self.config = config
         self.strict = strict
-        self.stage_stats: dict[str, _StageStats] = defaultdict(_StageStats)
-        self.stage_metadata: dict[str, _StageMetadata] = {}
+        self._stages: dict[str, _Stage] = {}
         self.warnings: list[str] = []
         self._warning_keys: set[str] = set()
         self._ones_kernel_cache: dict[
@@ -107,21 +124,20 @@ class SpikeSimCounter(BaseCounter[int]):
     def reset(self) -> None:
         r"""清空最近一次分析的全部状态。Clear all state from the latest profile."""
         super().reset()
-        self.stage_stats.clear()
-        self.stage_metadata.clear()
+        self._stages.clear()
         self.warnings.clear()
         self._warning_keys.clear()
         self._ones_kernel_cache.clear()
 
     def count(
         self,
-        func,
+        func: Any,
         args: tuple,
         kwargs: dict,
-        out,
-        active_modules=None,
-        parent_names=None,
-    ) -> int:
+        out: Any,
+        active_modules: set[torch.nn.Module] | None = None,
+        parent_names: set[str] | None = None,
+    ) -> dict[str, int]:
         r"""
         **API Language** - :ref:`中文 <SpikeSimCounter.count-cn>` | :ref:`English <SpikeSimCounter.count-en>`
 
@@ -139,12 +155,16 @@ class SpikeSimCounter(BaseCounter[int]):
         :type args: tuple
         :param kwargs: 关键字参数
         :type kwargs: dict
-        :param out: 算子输出
-        :param active_modules: 活跃模块列表
-        :param parent_names: 父节点名称列表
-        :return: 计算成本
-        :rtype: int
-        :raises NotImplementedError: 若未注册的算子遇到则抛出
+        :param out: 卷积输出
+        :type out: torch.Tensor
+        :param active_modules: 活跃模块集合，默认 ``None`` 表示没有活跃模块。
+        :type active_modules: Optional[set[torch.nn.Module]]
+        :param parent_names: 作用域名称集合，默认 ``None`` 时使用 ``Global``。
+        :type parent_names: Optional[set[str]]
+        :return: 本次卷积的指标增量。非严格模式下跳过的操作返回空字典。
+        :rtype: dict[str, int]
+        :raises KeyError: 未注册算子。
+        :raises NotImplementedError: 严格模式下卷积超出模型范围。
 
         ----
 
@@ -160,12 +180,16 @@ class SpikeSimCounter(BaseCounter[int]):
         :type args: tuple
         :param kwargs: Keyword arguments
         :type kwargs: dict
-        :param out: Output of the operator
-        :param active_modules: List of active modules
-        :param parent_names: List of parent node names
-        :return: computation cost
-        :rtype: int
-        :raises NotImplementedError: Raised when encountering an unregistered operator
+        :param out: Convolution output.
+        :type out: torch.Tensor
+        :param active_modules: Active modules. The default ``None`` means none.
+        :type active_modules: Optional[set[torch.nn.Module]]
+        :param parent_names: Enclosing scopes. The default ``None`` uses ``Global``.
+        :type parent_names: Optional[set[str]]
+        :return: Metric increments for this convolution, empty for a skipped call.
+        :rtype: dict[str, int]
+        :raises KeyError: The operator has no rule.
+        :raises NotImplementedError: A convolution is out of scope in strict mode.
         """
         return self.rules[func](
             args,
@@ -188,41 +212,6 @@ class SpikeSimCounter(BaseCounter[int]):
             return "Global"
         return max(names, key=lambda name: (name.count("."), len(name)))
 
-    def _input_tile_channels(self, in_channels: int) -> list[int]:
-        return [
-            min(self.config.xbar_size, in_channels - start)
-            for start in range(0, in_channels, self.config.xbar_size)
-        ]
-
-    def _dense_event_counts(
-        self,
-        *,
-        w: torch.Tensor,
-        out: torch.Tensor,
-        out_channel_tiles: int,
-    ) -> tuple[int, int, list[int], int]:
-        num_sites = int(out.shape[0] * out.shape[2] * out.shape[3])
-        input_tile_channels = self._input_tile_channels(int(w.shape[1]))
-        dense_a = num_sites * len(input_tile_channels)
-        dense_row_count_by_tile = [
-            num_sites * tile_channels * w.shape[2] * w.shape[3]
-            for tile_channels in input_tile_channels
-        ]
-        dense_r = sum(dense_row_count_by_tile)
-        dense_z = out_channel_tiles * num_sites
-        return dense_a, dense_r, dense_row_count_by_tile, dense_z
-
-    def _dense_pe_cycles(
-        self,
-        *,
-        w: torch.Tensor,
-        out: torch.Tensor,
-    ) -> int:
-        p_i = math.ceil(int(w.shape[1]) / self.config.xbar_size)
-        q_i = math.ceil(int(w.shape[0]) / self.config.xbar_size)
-        num_sites = int(out.shape[0] * out.shape[2] * out.shape[3])
-        return int(p_i * q_i * num_sites)
-
     def _spike_event_counts(
         self,
         *,
@@ -231,9 +220,8 @@ class SpikeSimCounter(BaseCounter[int]):
         stride: tuple[int, int],
         padding: tuple[int, int],
         dilation: tuple[int, int],
-        out: torch.Tensor,
         out_channel_tiles: int,
-    ) -> tuple[int, int, list[int], int]:
+    ) -> tuple[int, list[int], int]:
         xbar_size = self.config.xbar_size
         c_in = x.shape[1]
         num_tiles = math.ceil(c_in / xbar_size)
@@ -264,14 +252,12 @@ class SpikeSimCounter(BaseCounter[int]):
         active_row_count_by_tile = [
             int(v) for v in occupancy.sum(dim=(0, 2, 3), dtype=torch.float64).tolist()
         ]
-        active_row_count = int(sum(active_row_count_by_tile))
         active_site_mask = active_patch.any(dim=1)
         active_output_tile_site_count = out_channel_tiles * int(
             active_site_mask.sum().item()
         )
         return (
             active_patch_tile_count,
-            active_row_count,
             active_row_count_by_tile,
             active_output_tile_site_count,
         )
@@ -286,11 +272,15 @@ class SpikeSimCounter(BaseCounter[int]):
         stride: tuple[int, int],
         padding: tuple[int, int],
         dilation: tuple[int, int],
-        spike_like_input: bool,
-    ) -> int:
-        out_channel_tiles = math.ceil(w.shape[0] / self.config.xbar_size)
-        metadata = self.stage_metadata.get(scope)
-        if metadata is None:
+    ) -> dict[str, int]:
+        tile_size = self.config.xbar_size
+        out_channel_tiles = math.ceil(w.shape[0] / tile_size)
+        input_tiles = [
+            min(tile_size, w.shape[1] - start)
+            for start in range(0, w.shape[1], tile_size)
+        ]
+        stage = self._stages.get(scope)
+        if stage is None:
             metadata = _StageMetadata(
                 scope=scope,
                 in_channels=int(w.shape[1]),
@@ -299,71 +289,61 @@ class SpikeSimCounter(BaseCounter[int]):
                 stride=stride,
                 padding=padding,
                 dilation=dilation,
-                input_shape=_shape_tuple(x),
-                output_shape=_shape_tuple(out),
+                input_shape=tuple(x.shape),
+                output_shape=tuple(out.shape),
                 out_channel_tiles=out_channel_tiles,
-                input_tile_channels=self._input_tile_channels(int(w.shape[1])),
+                input_tile_channels=input_tiles,
             )
-            self.stage_metadata[scope] = metadata
-        elif metadata.input_shape != x.shape or metadata.output_shape != out.shape:
-            metadata.shape_mismatch_detected = True
-            self._warn_or_raise(
-                f"shape-mismatch:{scope}",
-                f"SpikeSim stage '{scope}' was invoked with inconsistent shapes.",
-            )
+            stage = self._stages[scope] = _Stage(metadata)
+        else:
+            metadata = stage.metadata
+            if metadata.input_shape != x.shape or metadata.output_shape != out.shape:
+                metadata.shape_mismatch_detected = True
+                self._warn_or_raise(
+                    f"shape-mismatch:{scope}",
+                    f"SpikeSim stage '{scope}' was invoked with inconsistent shapes.",
+                )
 
-        metadata.total_calls += 1
-        dense_a, dense_r, dense_r_by_tile, dense_z = self._dense_event_counts(
-            w=w,
-            out=out,
-            out_channel_tiles=out_channel_tiles,
-        )
-        if self.config.activity_mode == "event" and spike_like_input:
-            metadata.event_driven_calls += 1
-            active_a, active_r, active_r_by_tile, active_z = self._spike_event_counts(
+        sites = out.shape[0] * out.shape[2] * out.shape[3]
+        dense_patches = sites * len(input_tiles)
+        dense_rows = [
+            sites * channels * w.shape[2] * w.shape[3] for channels in input_tiles
+        ]
+        dense_outputs = sites * out_channel_tiles
+        event = self.config.activity_mode == "event" and is_binary_tensor(x)
+        if event:
+            active_patches, active_rows, active_outputs = self._spike_event_counts(
                 x=x,
                 w=w,
                 stride=stride,
                 padding=padding,
                 dilation=dilation,
-                out=out,
                 out_channel_tiles=out_channel_tiles,
             )
         else:
-            metadata.dense_fallback_calls += 1
-            active_a, active_r, active_r_by_tile, active_z = (
-                dense_a,
-                dense_r,
-                dense_r_by_tile,
-                dense_z,
+            active_patches, active_rows, active_outputs = (
+                dense_patches,
+                dense_rows,
+                dense_outputs,
             )
 
-        dense_pe_cycles = self._dense_pe_cycles(w=w, out=out)
-        stats = self.stage_stats[scope]
-        stats.dense_pe_cycle_count += dense_pe_cycles
-        stats.active_patch_tile_count += active_a
-        stats.active_row_count += active_r
-        if stats.active_row_count_by_tile is None:
-            stats.active_row_count_by_tile = [0] * len(active_r_by_tile)
-        elif len(stats.active_row_count_by_tile) != len(active_r_by_tile):
-            stats.active_row_count_by_tile = None
-        for i, value in enumerate(active_r_by_tile):
-            if stats.active_row_count_by_tile is None:
-                break
-            stats.active_row_count_by_tile[i] += value
-        stats.active_output_tile_site_count += active_z
-        stats.dense_patch_tile_count += dense_a
-        stats.dense_row_count += dense_r
-        if stats.dense_row_count_by_tile is None:
-            stats.dense_row_count_by_tile = [0] * len(dense_r_by_tile)
-        elif len(stats.dense_row_count_by_tile) != len(dense_r_by_tile):
-            stats.dense_row_count_by_tile = None
-        for i, value in enumerate(dense_r_by_tile):
-            if stats.dense_row_count_by_tile is None:
-                break
-            stats.dense_row_count_by_tile[i] += value
-        stats.dense_output_tile_site_count += dense_z
-        return dense_pe_cycles
+        counts = {
+            "dense_pe_cycle_count": dense_patches * out_channel_tiles,
+            "active_patch_tile_count": active_patches,
+            "active_row_count": sum(active_rows),
+            "active_output_tile_site_count": active_outputs,
+            "dense_patch_tile_count": dense_patches,
+            "dense_row_count": sum(dense_rows),
+            "dense_output_tile_site_count": dense_outputs,
+            "total_calls": 1,
+            "event_driven_calls": int(event),
+            "dense_fallback_calls": int(not event),
+        }
+        # Different geometries can share the same module and ATen overload.
+        stage.totals.update(counts)
+        stage.active_rows = _sum_rows(stage.active_rows, active_rows)
+        stage.dense_rows = _sum_rows(stage.dense_rows, dense_rows)
+        return counts
 
     def _count_convolution(
         self,
@@ -374,7 +354,7 @@ class SpikeSimCounter(BaseCounter[int]):
         *,
         active_modules=None,
         parent_names=None,
-    ) -> int:
+    ) -> dict[str, int]:
         scope = self._leaf_scope(parent_names)
         conv = _convolution_args(func, args)
         x, w = conv.x, conv.weight
@@ -387,20 +367,20 @@ class SpikeSimCounter(BaseCounter[int]):
                 "SpikeSim energy only covers original SpikeSim Conv2d inference "
                 f"stages; transposed convolutions are outside scope: {scope}.",
             )
-            return 0
+            return {}
         if torch.is_grad_enabled() or any(m.training for m in (active_modules or ())):
             self._warn_or_raise(
                 f"outside-scope:{scope}",
                 f"SpikeSim requires Conv2d inference in eval mode without gradients: {scope}.",
             )
-            return 0
+            return {}
         if conv.groups != 1:
             self._warn_or_raise(
                 f"grouped-conv:{scope}",
                 "SpikeSim event energy does not support grouped/depthwise "
                 f"convolutions: {scope}.",
             )
-            return 0
+            return {}
         if x.dim() != 4 or w.dim() != 4 or out.dim() != 4:
             self._warn_or_raise(
                 f"conv-rank:{scope}",
@@ -408,7 +388,7 @@ class SpikeSimCounter(BaseCounter[int]):
                 f"x.shape={tuple(x.shape)}, w.shape={tuple(w.shape)}, "
                 f"out.shape={tuple(out.shape)}.",
             )
-            return 0
+            return {}
 
         stride = conv.stride
         dilation = conv.dilation
@@ -420,8 +400,8 @@ class SpikeSimCounter(BaseCounter[int]):
         else:
             padding = (0, 0) if conv.padding == "valid" else conv.padding
 
-        metadata = self.stage_metadata.get(scope)
-        if metadata is not None:
+        if scope in self._stages:
+            metadata = self._stages[scope].metadata
             # Functional projections can share a module scope.
             kernel = (
                 metadata.out_channels,
@@ -450,13 +430,67 @@ class SpikeSimCounter(BaseCounter[int]):
             stride=stride,
             padding=padding,
             dilation=dilation,
-            spike_like_input=is_binary_tensor(x),
         )
 
     def get_stage_stats(self) -> dict[str, dict[str, Any]]:
-        return {stage: asdict(stats) for stage, stats in self.stage_stats.items()}
+        r"""
+        **API Language** - :ref:`中文 <SpikeSimCounter.get_stage_stats-cn>` | :ref:`English <SpikeSimCounter.get_stage_stats-en>`
+
+        ----
+
+        .. _SpikeSimCounter.get_stage_stats-cn:
+
+        * **中文**
+
+        :return: 各阶段的 PE 周期和活动量快照。若输入分块数发生变化，逐块行数为 ``None``。
+        :rtype: dict[str, dict[str, Any]]
+
+        ----
+
+        .. _SpikeSimCounter.get_stage_stats-en:
+
+        * **English**
+
+        :return: PE cycles and activity by stage. Per-tile row counts are
+            ``None`` if the number of input tiles changed.
+        :rtype: dict[str, dict[str, Any]]
+        """
+        return {
+            name: {
+                **{key: stage.totals[key] for key in _EVENT_METRICS},
+                "active_row_count_by_tile": copy(stage.active_rows),
+                "dense_row_count_by_tile": copy(stage.dense_rows),
+            }
+            for name, stage in self._stages.items()
+        }
 
     def get_stage_metadata(self) -> dict[str, dict[str, Any]]:
+        r"""
+        **API Language** - :ref:`中文 <SpikeSimCounter.get_stage_metadata-cn>` | :ref:`English <SpikeSimCounter.get_stage_metadata-en>`
+
+        ----
+
+        .. _SpikeSimCounter.get_stage_metadata-cn:
+
+        * **中文**
+
+        :return: 各阶段的卷积参数、张量形状、分块布局和调用次数快照。
+        :rtype: dict[str, dict[str, Any]]
+
+        ----
+
+        .. _SpikeSimCounter.get_stage_metadata-en:
+
+        * **English**
+
+        :return: A snapshot of convolution parameters, shapes, tile layout
+            and call counts by stage.
+        :rtype: dict[str, dict[str, Any]]
+        """
         return {
-            stage: asdict(metadata) for stage, metadata in self.stage_metadata.items()
+            name: {
+                **asdict(stage.metadata),
+                **{key: stage.totals[key] for key in _CALL_METRICS},
+            }
+            for name, stage in self._stages.items()
         }

@@ -39,18 +39,18 @@ class _StateCall:
     tensor_bytes: tuple[int, ...] | None = None
 
 
-def _state_updates(events):
+def _resolve_state_events(counter):
     # A snapshot taken inside forward must keep unfinished ATen events.
     pending = []
-    for call in events:
+    for call in counter._state_events:
         if call.tensor_bytes is None:
             pending.append(call)
         elif call.tensor_bytes:
             size = call.steps * sum(call.tensor_bytes)
             counts = {"neuron_state_read_bytes": size, "neuron_state_write_bytes": size}
             for scope in call.scopes:
-                yield scope, call.op, counts
-    events[:] = pending
+                counter.record(scope, call.op, counts)
+    counter._state_events = pending
 
 
 def _parameter_reads(linear, func, args, kwargs, out):
@@ -87,7 +87,7 @@ class _MemoryMode(DispatchCounterMode):
             try:
                 yield self
             finally:
-                self.counter._resolve_state_events()
+                _resolve_state_events(self.counter)
 
     def _enter_state(self, module, args, kwargs):
         if self.module_tracker.is_bw or self._is_ignored(
@@ -150,6 +150,9 @@ class _MemoryMode(DispatchCounterMode):
                 self.counter._state_events.append(call)
 
         counts = self._observe(func, args, kwargs, out)
+        if counts:
+            for scope in self.module_tracker.parents:
+                self.counter.record(scope, func, counts)
         if func in _FORWARD_PROJECTIONS and "weight_read_bytes" not in counts:
             reason = (
                 "transposed convolution"
@@ -166,18 +169,17 @@ class _MemoryMode(DispatchCounterMode):
 
     def _observe(self, func, args, kwargs, out):
         _, counts = _parameter_reads(self.counter._linear, func, args, kwargs, out)
-        if counts:
-            for scope in self.module_tracker.parents:
-                self.counter._record_bytes(scope, counts)
         return counts
 
 
-class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
+class NeuromorphicMemoryAccessCounter(ModuleCounter[dict[str, int | float]]):
+    metric_names = _MEMORY_METRICS
+
     def __init__(
         self,
         *,
         extra_ignore_modules: list[type[nn.Module]] | None = None,
-    ):
+    ) -> None:
         r"""
         .. rubric:: API Language
 
@@ -198,7 +200,9 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
         :class:`BaseNode` 注册的状态张量每步读取和写回各一次。字节数取决于运行时
         数据类型。输入电流、输出脉冲、FIFO、路由、寻址、中间张量和缓存流量不计入。
 
-        子类在 ``rules`` 中注册的模块回调仍会执行。访存总量只包含上述四类字节数。
+        ``get_total()`` 分别返回四项字节数。``get_counts()[scope][op]`` 返回
+        该作用域内某个 ATen 算子的明细。子类注册的模块规则也须返回指标字典。
+        只观察调用时返回 ``{}``，新增指标须在 ``metric_names`` 中声明。
 
         :param extra_ignore_modules: 额外忽略的模块类型。默认 ``None``，不额外忽略模块。
         :type extra_ignore_modules: Optional[list[type[torch.nn.Module]]]
@@ -221,8 +225,10 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
         input currents, output spikes, FIFOs, routing, addressing, intermediate
         tensors and cache traffic.
 
-        Subclasses can register callbacks in ``rules``. Only the four byte metrics
-        above contribute to the memory total.
+        ``get_total()`` returns the four byte counts separately.
+        ``get_counts()[scope][op]`` gives the counts for one ATen operator
+        in a scope. Subclass module rules also return dictionaries. Return
+        ``{}`` to observe a call or declare extra metrics in ``metric_names``.
 
         :param extra_ignore_modules: Additional module types to exclude.
             The default ``None`` excludes no additional modules.
@@ -240,42 +246,18 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
             mode._unsupported[self] = unsupported
             yield
 
-    def _record_bytes(self, scope, counts):
-        for key, amount in counts.items():
-            self.records[scope][key] += amount
-
-    def _resolve_state_events(self):
-        for scope, _, counts in _state_updates(self._state_events):
-            self._record_bytes(scope, counts)
+    def _rule_key(self, event):
+        # Only explicit module callbacks need the registered class as their key.
+        return super()._rule_key(event) if isinstance(event, tuple) else event
 
     def reset(self) -> None:
-        r"""重置全部计数。Reset all counts."""
         super().reset()
         self._state_events.clear()
 
-    def get_counts(self) -> dict[str, dict[str, int]]:
-        r"""
-        返回按模块作用域聚合的访存字节数。
+    def get_counts(self) -> dict[str, dict[Any, dict[str, int | float]]]:
+        _resolve_state_events(self)
+        return super().get_counts()
 
-        Return memory-access bytes aggregated by module scope.
-
-        :return: 每个作用域的四类访存字节数 / Four byte-count metrics per scope
-        :rtype: dict[str, dict[str, int]]
-        """
-        self._resolve_state_events()
-        return {
-            scope: {metric: values.get(metric, 0) for metric in _MEMORY_METRICS}
-            for scope, values in self.records.items()
-        }
-
-    def get_total(self) -> int:
-        r"""
-        返回全局访存字节总数。Return the global total memory-access bytes.
-
-        :return: 全局访存字节总数 / Global total bytes
-        :rtype: int
-        """
-        self._resolve_state_events()
-        # Explicit module rules may record other units. Only byte metrics belong here.
-        totals = self.records.get("Global", {})
-        return sum(totals.get(key, 0) for key in _MEMORY_METRICS)
+    def get_total(self, scope: str = "Global") -> dict[str, int | float]:
+        _resolve_state_events(self)
+        return super().get_total(scope)

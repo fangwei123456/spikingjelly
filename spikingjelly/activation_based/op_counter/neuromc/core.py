@@ -23,9 +23,8 @@ from .._aten import (
     _matrix_args,
 )
 from ..base import (
+    BaseCounter,
     EnergyModelInfo,
-    ModuleCounter,
-    ModuleCounterMode,
     _exclude_dispatch,
     call_model,
 )
@@ -457,7 +456,20 @@ class _TraceMode(TorchDispatchMode):
         return out
 
 
-class NeuroMCEnergyProfiler(ModuleCounter):
+class _FragmentCounts(BaseCounter[dict[str, int | float]]):
+    metric_names = ("fragments", "mac", *_EXTRA_OP_COST_PJ, "energy_pj")
+
+    def energy(self, group):
+        return {name: row["energy_pj"] for name, row in self.records[group].items()}
+
+    def counts(self, group, names):
+        return {
+            name: {key: row[key] for key in names}
+            for name, row in self.records[group].items()
+        }
+
+
+class NeuroMCEnergyProfiler:
     def __init__(
         self,
         *,
@@ -497,7 +509,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             ``neuromc_like_v1``
         :type memory_config: MemoryHierarchyConfig | None
         """
-        super().__init__()
         config = memory_config or MemoryHierarchyConfig()
         self.memory_config = replace(
             config, memory_instances=dict(config.memory_instances)
@@ -532,9 +543,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             if isinstance(module, nn.Conv3d):
                 raise ValueError("NeuroMC runtime does not support nn.Conv3d yet.")
         self._bound_model = model
-        self.rules = {
-            ("backward", BaseNode): self._count_backward_module,
-        }
 
     def bind_optimizer(self, optimizer: torch.optim.Optimizer | None) -> None:
         self._optimizer = optimizer
@@ -553,10 +561,22 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             raise RuntimeError(
                 "NeuroMCEnergyProfiler.bind_model() must be called before entering."
             )
+
+        def soma_backward(module, grad_input, grad_output):
+            # Retained graphs can outlive the context that installed this hook.
+            if self._contexts is context and self._capture == "model":
+                self._fragments.append(
+                    self._make_soma_backward_fragment(
+                        self._current_stage(), module, grad_input, grad_output
+                    )
+                )
+
         with ExitStack() as stack:
-            stack.enter_context(ModuleCounterMode([self], model=self._bound_model))
             for module in self._bound_model.modules():
                 if isinstance(module, BaseNode):
+                    stack.enter_context(
+                        module.register_full_backward_hook(soma_backward)
+                    )
                     stack.enter_context(
                         module.register_forward_pre_hook(self._enter_soma)
                     )
@@ -579,7 +599,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                         )
                     )
             stack.enter_context(_TraceMode(self))
-            self._contexts = stack.pop_all()
+            context = self._contexts = stack.pop_all()
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -752,25 +772,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             fy=1,
             fx=1,
         )
-
-    def _count_backward_module(
-        self,
-        module: nn.Module,
-        grad_input: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        grad_output: tuple[Any, ...],
-    ) -> int:
-        if self._contexts is None or self._capture != "model":
-            return 0
-        self._fragments.append(
-            self._make_soma_backward_fragment(
-                self._current_stage(), module, grad_input, grad_output
-            )
-        )
-        return 0
-
-    def record(self, scope: str, func: Any, value: int) -> None:
-        pass
 
     def _make_loop_dims(
         self,
@@ -1139,7 +1140,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             )
 
     def _extra_counts(self, fragment: _Fragment) -> dict[str, int]:
-        counts = {"mux": 0, "add": 0, "mul": 0, "comp": 0, "sqrt": 0}
+        counts = dict.fromkeys(_EXTRA_OP_COST_PJ, 0)
         ld = fragment.loop_dims
         oyoxkbt = ld["OY"] * ld["OX"] * ld["K"] * ld["B"] * ld["T"]
         oyoxcbt = ld["OY"] * ld["OX"] * ld["C"] * ld["B"] * ld["T"]
@@ -1514,16 +1515,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         if not fragments:
             raise ValueError("No NeuroMC-supported runtime fragments were recognized.")
 
-        energy_by_stage = defaultdict(float)
-        energy_by_op = defaultdict(float)
-        energy_by_core_type = defaultdict(float)
-        energy_by_process_key = defaultdict(float)
-        energy_by_memory_level_dir = defaultdict(lambda: defaultdict(float))
-        counts_by_core_type = defaultdict(lambda: defaultdict(int))
-        counts_by_process_key = defaultdict(lambda: defaultdict(int))
-        primitive_by_stage = defaultdict(lambda: defaultdict(int))
-        primitive_by_op = defaultdict(lambda: defaultdict(int))
+        counter = _FragmentCounts()
         memory_bits_by_level = defaultdict(lambda: defaultdict(int))
+        energy_by_memory_level_dir = defaultdict(lambda: defaultdict(float))
         mapping_summary = []
 
         energy_mac = 0.0
@@ -1536,12 +1530,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             base_bits, base_energy = _map_base_memory(fragment, self.memory_config)
             extra_bits, extra_mem_energy = self._extra_memory_for_fragment(fragment)
             mac_energy = fragment.mac_count * _MAC_COST_PJ.get(fragment.core_type, 0.0)
-            extra_compute_energy = (
-                extra_counts["mux"] * _EXTRA_OP_COST_PJ["mux"]
-                + extra_counts["add"] * _EXTRA_OP_COST_PJ["add"]
-                + extra_counts["mul"] * _EXTRA_OP_COST_PJ["mul"]
-                + extra_counts["comp"] * _EXTRA_OP_COST_PJ["comp"]
-                + extra_counts["sqrt"] * _EXTRA_OP_COST_PJ["sqrt"]
+            extra_compute_energy = sum(
+                extra_counts[name] * price for name, price in _EXTRA_OP_COST_PJ.items()
             )
             base_energy_total = sum(
                 sum(direction_map.values()) for direction_map in base_energy.values()
@@ -1561,33 +1551,25 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             energy_base_memory += base_energy_total
             energy_extra_memory += extra_memory_total
             energy_extra_compute += extra_compute_energy
-            energy_by_stage[fragment.stage] += total
-            energy_by_op[fragment.op_name] += total
-            energy_by_core_type[fragment.core_type] += total
-            energy_by_process_key[fragment.process_key] += total
-            counts_by_core_type[fragment.core_type]["fragments"] += 1
-            counts_by_core_type[fragment.core_type]["mac"] += fragment.mac_count
-            counts_by_process_key[fragment.process_key]["fragments"] += 1
-            counts_by_process_key[fragment.process_key]["mac"] += fragment.mac_count
+            metrics = {
+                "fragments": 1,
+                "mac": fragment.mac_count,
+                **extra_counts,
+                "energy_pj": total,
+            }
+            counter._add_metrics("stage", fragment.stage, metrics)
+            counter._add_metrics("op", fragment.op_name, metrics)
+            counter._add_metrics("core", fragment.core_type, metrics)
+            counter._add_metrics("process", fragment.process_key, metrics)
 
-            for primitive, count in extra_counts.items():
-                primitive_by_stage[fragment.stage][primitive] += count
-                primitive_by_op[fragment.op_name][primitive] += count
-                counts_by_core_type[fragment.core_type][primitive] += count
-                counts_by_process_key[fragment.process_key][primitive] += count
-
-            for level, directions in base_bits.items():
-                for direction, bits in directions.items():
-                    memory_bits_by_level[level][direction] += bits
-            for level, directions in extra_bits.items():
-                for direction, bits in directions.items():
-                    memory_bits_by_level[level][direction] += bits
-            for level, directions in base_energy.items():
-                for direction, value in directions.items():
-                    energy_by_memory_level_dir[level][direction] += value
-            for level, directions in extra_mem_energy.items():
-                for direction, value in directions.items():
-                    energy_by_memory_level_dir[level][direction] += value
+            for bits in (base_bits, extra_bits):
+                for level, directions in bits.items():
+                    for direction, bits_used in directions.items():
+                        memory_bits_by_level[level][direction] += bits_used
+            for energy in (base_energy, extra_mem_energy):
+                for level, directions in energy.items():
+                    for direction, value in directions.items():
+                        energy_by_memory_level_dir[level][direction] += value
 
             mapping_summary.append(
                 {
@@ -1610,25 +1592,16 @@ class NeuroMCEnergyProfiler(ModuleCounter):
                 }
             )
 
-        primitive_totals = {
-            primitive: int(
-                sum(
-                    stage_counts.get(primitive, 0)
-                    for stage_counts in primitive_by_stage.values()
-                )
-            )
-            for primitive in ("mux", "add", "mul", "comp", "sqrt")
-        }
-        primitive_totals["mac"] = int(sum(fragment.mac_count for fragment in fragments))
-
+        totals = counter.get_total("stage")
+        operations = ("fragments", "mac", *_EXTRA_OP_COST_PJ)
         energy_compute_pj = energy_mac + energy_extra_compute
         energy_memory_pj = energy_base_memory + energy_extra_memory
         energy_total_pj = energy_compute_pj + energy_memory_pj
 
         primitive_counts = {
-            "totals": primitive_totals,
-            "by_stage": {k: dict(v) for k, v in primitive_by_stage.items()},
-            "by_op": {k: dict(v) for k, v in primitive_by_op.items()},
+            "totals": {name: totals[name] for name in (*_EXTRA_OP_COST_PJ, "mac")},
+            "by_stage": counter.counts("stage", _EXTRA_OP_COST_PJ),
+            "by_op": counter.counts("op", _EXTRA_OP_COST_PJ),
         }
         memory_report = {
             "preset_name": self.memory_config.preset_name,
@@ -1643,24 +1616,22 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             energy_total_pj=energy_total_pj,
             energy_compute_pj=energy_compute_pj,
             energy_memory_pj=energy_memory_pj,
-            energy_by_stage=dict(energy_by_stage),
-            energy_by_op=dict(energy_by_op),
+            energy_by_stage=counter.energy("stage"),
+            energy_by_op=counter.energy("op"),
             primitive_counts=primitive_counts,
             memory_bits_by_level=memory_report,
             energy_mac_pj=energy_mac,
             energy_base_memory_pj=energy_base_memory,
             energy_extra_memory_pj=energy_extra_memory,
             energy_extra_compute_pj=energy_extra_compute,
-            energy_by_core_type=dict(energy_by_core_type),
-            energy_by_process_key=dict(energy_by_process_key),
+            energy_by_core_type=counter.energy("core"),
+            energy_by_process_key=counter.energy("process"),
             energy_by_memory_level_dir={
                 level: dict(direction_map)
                 for level, direction_map in energy_by_memory_level_dir.items()
             },
-            counts_by_core_type={k: dict(v) for k, v in counts_by_core_type.items()},
-            counts_by_process_key={
-                k: dict(v) for k, v in counts_by_process_key.items()
-            },
+            counts_by_core_type=counter.counts("core", operations),
+            counts_by_process_key=counter.counts("process", operations),
             mapping_summary=mapping_summary,
             model_info=_NEUROMC_MODEL_INFO,
             memory_config=replace(

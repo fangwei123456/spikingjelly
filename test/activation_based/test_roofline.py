@@ -110,6 +110,7 @@ def test_named_counts_by_scope_and_operation():
 
     counts = counter.get_counts()
     assert counts["Sequential.0"] == {relu: {"events": 2 * events, "energy_pj": 0}}
+    assert counter.get_total("Sequential.0") == counts["Sequential.0"][relu]
     counts["Global"][relu]["events"] = 0
     with pytest.raises(KeyError, match="typo"):
         counter.record("Global", relu, {"events": 1, "typo": 2})
@@ -422,7 +423,7 @@ def test_module_mode_composes_custom_rules_with_dispatch_memory():
     with op_counter.ModuleCounterMode([layer, memory], model=model, strict=True):
         model(torch.tensor([[1.0, 0.0]]))
     assert layer.get_total() == 3
-    assert memory.get_total() == 24
+    assert sum(memory.get_total().values()) == 24
 
 
 def test_logical_memory_only_observes_forward_with_backward_in_scope():
@@ -431,7 +432,7 @@ def test_logical_memory_only_observes_forward_with_backward_in_scope():
     memory = op_counter.NeuromorphicMemoryAccessCounter()
     with op_counter.ModuleCounterMode([memory], model=model, strict=True) as mode:
         model(x).sum().backward()
-    assert memory.get_total() == 24
+    assert sum(memory.get_total().values()) == 24
     assert mode.get_unsupported(memory) == {}
 
 
@@ -523,7 +524,7 @@ def test_custom_counter_probes_are_invisible_to_dispatch():
         with op_counter.FunctionCounterMode([function]):
             model(x)
     assert layer.get_total() == function.get_total() == 3 * x.element_size() / 1024
-    assert memory.get_total() == 12
+    assert memory.get_total()["weight_read_bytes"] == 12
     assert flops.get_total() == 2 * (2 * 2 * 3)
 
 
@@ -579,7 +580,7 @@ def test_custom_memory_rules_run_without_adding_module_counts_to_bytes():
 
         def track(self, module, args, kwargs, out):
             self.outputs.append(out.numel())
-            return out.numel()
+            return {}
 
     model = nn.Sequential(nn.Identity(), nn.Linear(2, 3, bias=False))
     memory = Memory()
@@ -589,6 +590,8 @@ def test_custom_memory_rules_run_without_adding_module_counts_to_bytes():
         model(torch.tensor([[1.0, 0.0]]))
     assert other.get_total() == 1
     assert memory.outputs == [3]
+    assert sum(memory.get_total().values()) == 12
     assert (
-        memory.get_total() == memory.get_counts()["Global"]["weight_read_bytes"] == 12
+        memory.get_counts()["Global"][torch.ops.aten.mm.default]["weight_read_bytes"]
+        == 12
     )

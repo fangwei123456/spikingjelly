@@ -38,8 +38,28 @@ incurs a second set of reads.
 With `metric_names = ()`, `BaseCounter` and `ModuleCounter` accept integer and
 floating-point increments. With one or more names, rules return dictionaries.
 `record()` validates the entire increment before adding it. Omitted keys add
-zero. `get_total()` returns a sum per declared name, including zeros after
-reset. Counters calculate peaks and ratios separately.
+zero. `get_counts()[scope][op]` is a snapshot. `get_total(scope)` sums each
+metric over that scope's operations. The default scope is `Global`. Empty
+scopes return zeros without creating records.
+
+### Additive metrics and model-specific data
+
+A rule returns all its increments together. The same result goes to every
+enclosing scope. Never pass a second breakdown through mutable fields between
+`count()` and `record()`. Keep single-unit counters such as FLOPs scalar.
+
+| Counter or model | Additive metrics | Data that must stay separate |
+| --- | --- | --- |
+| Logical memory and Simple | Weight, bias and state bytes, plus Simple arithmetic | State sizes pending until the neuron returns |
+| Neuron state | Bytes, operations and logical steps | Peak potential buffer per scope |
+| Lemaire | Arithmetic, addressing and bytes | Each access's SRAM capacity determines its price |
+| SpikeSim | PE cycles, tile activity, rows and calls | Stage geometry and row counts for each input tile |
+| NeuroMC | Fragment counts, primitives, memory bits and energy | Ordered mappings, gradient identity and optimizer groups |
+
+Derive projections and report totals from these counts. For example, a state
+reset can also involve an addition. Its tag does not add another operation
+to the projected AC count. A layer can contain several SpikeSim stages, so
+stage totals and enclosing module totals answer different questions.
 
 ### Scope and lifetime
 

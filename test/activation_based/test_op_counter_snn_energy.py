@@ -68,6 +68,18 @@ def test_lemaire_energy_report_uses_single_authoritative_total():
     assert report.config.snn_fifo_capacity_elements == 1000
 
 
+def test_lemaire_snapshot_before_neuron_does_not_commit_dense_outputs():
+    model = nn.Sequential(nn.Linear(2, 3, bias=False), neuron.IFNode()).eval()
+    nn.init.zeros_(model[0].weight)
+    profiler = op_counter.LemaireEnergyProfiler()
+    profiler.bind_model(model)
+    with torch.no_grad(), profiler:
+        y = model[0](torch.full((1, 2), 0.5))
+        assert profiler.get_report().counts["write_out_bytes"] == y.nbytes
+        model[1](y)
+    assert profiler.get_report().counts["write_out_bytes"] == 0
+
+
 def test_lemaire_energy_charges_spike_synops_once_through_ac():
     model = nn.Linear(4, 3, bias=False)
     x = torch.tensor([[1.0, 0.0, 1.0, 0.0]])
@@ -471,7 +483,7 @@ def test_lemaire_energy_counts_output_spikes_and_potential_accesses():
     assert report.buffer_sizes_bytes["inout_buffer_bytes"] == 1000 * 4
 
 
-def test_neuron_state_counter_still_exposes_scalar_and_structured_views():
+def test_neuron_state_counter_projects_named_counts_by_scope():
     model = nn.Sequential(nn.Linear(8, 8, bias=False), neuron.IFNode())
     x = torch.rand(4, 8)
     state = op_counter.NeuronStateCounter()
@@ -479,10 +491,13 @@ def test_neuron_state_counter_still_exposes_scalar_and_structured_views():
     with op_counter.DispatchCounterMode([state]):
         _ = model(x)
 
-    assert state.get_total() >= 0
-    assert "Global" in state.get_metric_counts()
-    assert "Global" in state.get_projection_counts()
-    assert "Global" in state.get_extra_counts()
+    counts = state.get_total()
+    assert counts == state.get_metric_counts()["Sequential.1"]
+    assert (
+        state.get_projection_counts()["Global"]["read_potential"]
+        == counts["state_reads"]
+    )
+    assert state.get_extra_counts() == state.get_projection_counts()
 
 
 def test_training_related_legacy_arguments_are_rejected():

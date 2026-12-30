@@ -112,7 +112,7 @@ def test_scalar_counter_does_not_turn_scratch_space_into_voltage():
         counter = op_counter.NeuronStateCounter()
         with op_counter.DispatchCounterMode([counter]):
             node(torch.randn(2, 3))
-        assert counter.get_total() == 0
+        assert not any(counter.get_total().values())
 
 
 def test_neuron_state_counter_toy_clif_tracks_state_nonlinearity():
@@ -403,14 +403,17 @@ def test_registered_cpu_neuron_counts_each_state_step_without_noop_casts():
     counter = op_counter.NeuronStateCounter()
     with torch.inference_mode(), op_counter.DispatchCounterMode([counter]):
         node(x)
-    metrics = counter.get_metric_counts()["Global"]
-    assert (
-        metrics["state_reads"]
-        == metrics["state_writes"]
-        == x.numel() * x.element_size()
-    )
-    assert metrics["neuron_logical_steps"] == x.numel()
+        node(x)
+    metrics = counter.get_total()
+    assert metrics["state_reads"] == metrics["state_writes"] == 2 * x.nbytes
+    assert metrics["neuron_logical_steps"] == 2 * x.numel()
     assert metrics["state_adds"] == 0
+    assert (
+        counter.get_projection_counts()["Global"]["potential_buffer_bytes"]
+        == x[0].nbytes
+    )
+    counter.reset()
+    assert counter.get_projection_counts() == {}
 
 
 def test_reentrant_neuron_accounts_for_two_executed_updates():
@@ -437,10 +440,13 @@ def test_custom_state_rule_overrides_registered_neuron_estimate():
     def override(module, func, args, kwargs, out, keys):
         if str(func) == "sj_if.forward.default":
             assert keys
-            return {"state_reads": 37}
+            return {"state_reads": 37, "state_adds": 0.5}
 
     counter = op_counter.NeuronStateCounter(extra_state_rules={neuron.IFNode: override})
     model = neuron.IFNode(step_mode="m").eval()
     with torch.inference_mode(), op_counter.DispatchCounterMode([counter]):
         model(torch.ones(3, 2, 5))
-    assert counter.get_metric_counts()["Global"] == {"state_reads": 37}
+    metrics = counter.get_total()
+    assert metrics["state_reads"] == 37
+    assert metrics["state_writes"] == 0
+    assert counter.get_projection_counts()["Global"]["state_acc_like"] == 0.5

@@ -129,6 +129,26 @@ def test_neuromc_exact_training_uses_bp_wg_and_optimizer():
     )
 
 
+def test_neuromc_retained_soma_hooks_belong_to_their_forward_context():
+    model = neuron.IFNode()
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    x = torch.rand(3, 2, requires_grad=True)
+    profiler.bind_model(model)
+    with profiler:
+        previous = model(x)
+    model.reset()
+    profiler.bind_model(model)
+    with profiler:
+        current = model(x)
+        with profiler.stage("backward", phase="backward"):
+            previous.backward(torch.ones_like(previous))
+            current.backward(torch.ones_like(current))
+    assert [row["op_name"] for row in profiler.get_report().mapping_summary] == [
+        "soma.forward",
+        "soma.backward",
+    ]
+
+
 def test_neuromc_square_linear_gradients_survive_context_exit():
     model = nn.Linear(4, 4)
     x = torch.ones(4, 4, requires_grad=True)
