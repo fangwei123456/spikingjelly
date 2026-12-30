@@ -76,9 +76,9 @@ scaled operation.
 ### Neuron updates
 
 The first eligible dispatch inside a neuron call establishes one logical
-update. Hooks supply the final output or state metadata. Match nested calls
-in stack order. Direct functional transitions outside a module lack this
-metadata.
+update in the scopes active on entry. Hooks supply the final output or
+state sizes. Match nested calls in stack order. Direct functional transitions
+outside a module lack this metadata.
 
 `NeuronStateCounter` follows live state tensors through primitive operations.
 It recognizes scalar voltage initialization by `full_like`. Custom neurons
@@ -89,6 +89,11 @@ A non-`None` result from `extra_state_rules` overrides either default.
 
 ## Simple runtime coverage
 
+`SimpleEnergyProfiler.counter` records MACs, ACs, SynOps and four byte
+counts by ATen operator and enclosing scope. The profiler checks coverage,
+sums the byte counts into `memory_access_bytes` and prices the global totals.
+The standalone counters share the same formulas.
+
 `NeuromorphicMemoryAccessCounter` observes the bound model's forward pass.
 `SimpleEnergyProfiler` also includes forward work done directly in its
 context, such as loss construction. Both exclude autograd backward operations
@@ -96,15 +101,16 @@ and checkpoint replay during backward. Tensor allocation alone outside a model
 call does not establish a forward pass. Autograd can allocate an implicit
 gradient before it starts the backward graph.
 
-- Binary inputs read weights along active connections. Other inputs use the
-  dense fanout. Runtime dtype determines bytes. Each local tensor state,
-  including a lazily initialized one, incurs one read and write per step.
-  Reading a report twice leaves counts unchanged.
-- Simple prices `MACCounter` and `ACCounter` operations. `SynOpCounter`
-  reports a subset of AC. A binary tensor contains only zeros and ones,
-  regardless of dtype. Either binary operand can trigger SynOps. When both
-  are binary, only pairs of ones contribute. A spike still reads a zero weight.
-  Sigmoid and mean retain their AC approximations.
+- Simple prices MACs and ACs. A projection's AC count equals its SynOp
+  count. Either operand can trigger SynOps if it contains only zeros and
+  ones, regardless of dtype. Sigmoid and mean retain their AC approximations.
+- A binary input reads weights along active connections. Compute that fanout
+  once per call, including padding, stride and groups. If both operands are
+  binary, only pairs of ones contribute to SynOps. A spike still reads a
+  zero weight. Other inputs read all weights along the dense fanout.
+- Each local tensor state incurs one read and write per step at its runtime
+  dtype. Snapshots include completed updates once. Reset discards pending
+  updates, including those waiting for lazy state sizes.
 - Check compute and memory separately. A registered neuron can expose state
   sizes while hiding compute. A product inside attention can expose compute
   while hiding parameter roles. Keep the known cost and report the gap.

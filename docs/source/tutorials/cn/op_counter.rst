@@ -206,6 +206,23 @@ Simple Energy 示例
     print("memory energy (pJ):", report.energy_memory_pj)
     print("counts:", report.counts)
 
+要查看上面线性层中各 ATen 算子的 MAC 次数和权重读取字节数，可以用
+``profiler.counter`` 读取原始计数。
+
+.. code-block:: python
+
+    profiler = op_counter.SimpleEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        model(x)
+
+    print(profiler.counter.get_total()["mac"])
+    for op, counts in profiler.counter.get_counts()["Linear"].items():
+        print(op, counts["mac"], counts["weight_read_bytes"])
+
+``profiler.get_counts()`` 会检查报告完整性，并将四项访存量合计为
+``memory_access_bytes``。如需自定义单项规则，请使用独立计数器。
+
 可显式切换成本口径：
 
 .. code-block:: python

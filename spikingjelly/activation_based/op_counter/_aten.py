@@ -32,7 +32,8 @@ _CONVOLUTION_OPS = _TRANSPOSED | {
     aten.conv3d.default,
     aten.conv3d.padding,
 }
-_PROJECTION_OPS = _MATRIX_OPS | _CONVOLUTION_OPS | {aten.convolution_backward.default}
+_FORWARD_PROJECTIONS = _MATRIX_OPS | _CONVOLUTION_OPS
+_PROJECTION_OPS = _FORWARD_PROJECTIONS | {aten.convolution_backward.default}
 
 
 # Position of the optional bias in each kernel's backward operands.
@@ -197,10 +198,10 @@ class _LinearContext(TorchFunctionMode):
         finally:
             self.weight, self.bias, self.product = previous
 
-    def operands(self, op, args, kwargs):
+    def operands(self, op, operands, kwargs):
         if op is not aten.linear.default and self.weight is None:
             return None
-        x, weight, bias = _matrix_args(op, args)
+        x, weight, bias = operands
         # mv always puts the matrix first, even for a vector input to Linear.
         if op in (aten.mv.default, aten.addmv.default) and self.weight.ndim == 2:
             x, weight = weight, x

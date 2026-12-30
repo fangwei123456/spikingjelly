@@ -1,27 +1,19 @@
+from functools import partial
 from typing import Any, Callable
 
 import torch
 import torch.nn as nn
 
-from ._aten import _convolution_args, _matrix_args, _projection_rules
-from .base import BaseCounter, is_binary_tensor
+from ._aten import _FORWARD_PROJECTIONS
+from ._projection import _Projection
+from .base import BaseCounter
 
 aten = torch.ops.aten
 __all__ = ["MACCounter"]
 
 
-def _mac_matrix(op, args, kwargs, out):
-    x, w, _ = _matrix_args(op, args)
-    if is_binary_tensor(x) or is_binary_tensor(w):
-        return 0
-    return out.numel() * x.shape[-1]
-
-
-def _mac_convolution(op, args, kwargs, out):
-    conv = _convolution_args(op, args)
-    if is_binary_tensor(conv.x) or is_binary_tensor(conv.weight):
-        return 0
-    return conv.dense_uses(out)
+def _mac_projection(op, args, kwargs, out):
+    return _Projection(op, args, kwargs, out).macs()
 
 
 def _mac_native_batch_norm(args, kwargs, out):
@@ -35,6 +27,12 @@ def _mac_native_batch_norm(args, kwargs, out):
     if train and has_running_stats:
         mac += 2 * c  # old + m * (new - old) ; mean & var
     return mac
+
+
+_MAC_RULES = {
+    aten.batch_norm.default: _mac_native_batch_norm,
+    aten.native_batch_norm.default: _mac_native_batch_norm,
+}
 
 
 class MACCounter(BaseCounter[int | float]):
@@ -118,10 +116,7 @@ class MACCounter(BaseCounter[int | float]):
             print(f"Total MACs: {mac_counter.get_total()}")  # only the 2nd layer counts
         """
         super().__init__()
-        self.rules = {
-            **_projection_rules(_mac_matrix, _mac_convolution),
-            aten.batch_norm.default: _mac_native_batch_norm,
-            aten.native_batch_norm.default: _mac_native_batch_norm,
-        }
+        self.rules = {op: partial(_mac_projection, op) for op in _FORWARD_PROJECTIONS}
+        self.rules.update(_MAC_RULES)
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

@@ -25,6 +25,7 @@ from ._aten import (
     _LinearContext,
     _convolution_args,
     _has_scaled_operands,
+    _matrix_args,
 )
 from ._sparse_memory import active_element_count
 from .base import (
@@ -473,7 +474,7 @@ class _LemaireCounter(DispatchCounterMode):
             weight_size = weight.numel()
             convolution = True
         elif func in _MATRIX_OPS:
-            operands = self.linear.operands(func, args, kwargs)
+            operands = self.linear.operands(func, _matrix_args(func, args), kwargs)
             if operands is None or _has_scaled_operands(kwargs):
                 self._unsupported_op(func)
                 return

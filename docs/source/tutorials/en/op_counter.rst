@@ -218,6 +218,24 @@ Energy:
     print("memory energy (pJ):", report.energy_memory_pj)
     print("counts:", report.counts)
 
+Use ``profiler.counter`` to see how many MACs each ATen operator in the linear
+layer performed and how many bytes of weights it read.
+
+.. code-block:: python
+
+    profiler = op_counter.SimpleEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        model(x)
+
+    print(profiler.counter.get_total()["mac"])
+    for op, counts in profiler.counter.get_counts()["Linear"].items():
+        print(op, counts["mac"], counts["weight_read_bytes"])
+
+For a coverage check and the sum of the four byte counts
+(``memory_access_bytes``), call ``profiler.get_counts()``. Use standalone counters
+to customize individual rules.
+
 Select another cost regime explicitly:
 
 .. code-block:: python

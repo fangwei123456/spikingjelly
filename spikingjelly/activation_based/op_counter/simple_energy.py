@@ -6,6 +6,7 @@ import sys
 from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import torch
@@ -16,15 +17,21 @@ from spikingjelly.logger import logger
 from ._aten import (
     _ALLOCATION_OPS,
     _BIAS_ADD_OPS,
+    _FORWARD_PROJECTIONS,
     _PROJECTION_OPS,
     _TO_OPS,
+    _LinearContext,
     _has_scaled_operands,
 )
-from .ac import ACCounter
-from .base import EnergyModelInfo, call_model
-from .mac import MACCounter
-from .neuromorphic_memory_access import NeuromorphicMemoryAccessCounter, _MemoryMode
-from .synop import SynOpCounter
+from .ac import _AC_RULES
+from .base import BaseCounter, EnergyModelInfo, call_model
+from .mac import _MAC_RULES
+from .neuromorphic_memory_access import (
+    _MEMORY_METRICS,
+    _MemoryMode,
+    _parameter_reads,
+    _state_updates,
+)
 
 
 __all__ = [
@@ -51,12 +58,52 @@ _SIMPLE_MODEL_INFO = EnergyModelInfo(
 aten = torch.ops.aten
 
 
+def _simple_counts(linear, func, args, kwargs, out):
+    projection, counts = _parameter_reads(linear, func, args, kwargs, out)
+    if projection is not None:
+        synops = projection.synops()
+        counts.update(mac=projection.macs(), ac=synops, synop=synops)
+        return counts
+    if func in _AC_RULES:
+        counts["ac"] = _AC_RULES[func](args, kwargs, out)
+    if func in _MAC_RULES:
+        counts["mac"] = _MAC_RULES[func](args, kwargs, out)
+    return counts
+
+
+class _SimpleEnergyCounter(BaseCounter[dict[str, int | float]]):
+    metric_names = ("mac", "ac", "synop", *_MEMORY_METRICS)
+
+    def __init__(self, ignore_modules):
+        super().__init__()
+        self.ignore_modules.extend(ignore_modules or ())
+        self._state_events = []
+        self._linear = _LinearContext()
+        self.rules = {
+            op: partial(_simple_counts, self._linear, op)
+            for op in _FORWARD_PROJECTIONS | _AC_RULES.keys() | _MAC_RULES.keys()
+        }
+
+    def _resolve_state_events(self):
+        for scope, op, counts in _state_updates(self._state_events):
+            self.record(scope, op, counts)
+
+    def reset(self):
+        super().reset()
+        self._state_events.clear()
+
+    def get_counts(self):
+        self._resolve_state_events()
+        return super().get_counts()
+
+    def get_total(self):
+        self._resolve_state_events()
+        return super().get_total()
+
+
 class _SimpleDispatchMode(_MemoryMode):
     def __init__(self, profiler):
-        super().__init__(
-            profiler.memory_counter,
-            [profiler.mac_counter, profiler.ac_counter, profiler.synop_counter],
-        )
+        super().__init__(profiler.counter)
         self.profiler = profiler
 
     def _missing(self, op, reason, scopes=None):
@@ -86,20 +133,24 @@ class _SimpleDispatchMode(_MemoryMode):
         return out
 
     def _observe(self, func, args, kwargs, out):
-        super()._observe(func, args, kwargs, out)
-        mac, ac = self.profiler.mac_counter, self.profiler.ac_counter
-        if mac.has_rule(func) or ac.has_rule(func):
+        if self.counter.has_rule(func):
+            counts = self.counter.count(func, args, kwargs, out)
+            for scope in self.module_tracker.parents:
+                self.counter.record(scope, func, counts)
             if _has_scaled_operands(kwargs):
                 self._missing(func, "compute: unsupported alpha/beta")
-        elif func in _TO_OPS or func in (aten.copy_.default, aten._to_copy.default):
-            self._missing(func, "copy or precision conversion")
         else:
-            self._missing(func, "compute")
+            counts = {}
+            self.counter._linear.observe(func, args, out)
+            if func in _TO_OPS or func in (aten.copy_.default, aten._to_copy.default):
+                self._missing(func, "copy or precision conversion")
+            else:
+                self._missing(func, "compute")
 
         if func in _PROJECTION_OPS or (
-            func in _BIAS_ADD_OPS and self.linear.bias is not None
+            func in _BIAS_ADD_OPS and self.counter._linear.bias is not None
         ):
-            return
+            return counts
         if func in (aten.native_batch_norm.default, aten.batch_norm.default):
             if any(t is not None for t in args[1:3]):
                 self._missing(func, "parameter memory")
@@ -109,6 +160,7 @@ class _SimpleDispatchMode(_MemoryMode):
             isinstance(t, nn.Parameter) for t in args
         ):
             self._missing(func, "parameter memory")
+        return counts
 
 
 @dataclass
@@ -352,6 +404,9 @@ class SimpleEnergyProfiler:
         先调用 ``bind_model(model)``，再在上下文内执行前向传播，退出后调用
         ``get_report()``。每次进入上下文会清空上次的计数和告警，模型状态由调用者管理。
 
+        ``counter.get_total()`` 返回各项原始计数，``counter.get_counts()[scope][op]``
+        返回指定作用域内某个 ATen 算子的计数。读取原始计数时不检查报告完整性。
+
         :param config: 能耗配置，若为 ``None`` 则使用默认配置
         :type config: SimpleEnergyConfig | None
 
@@ -371,17 +426,15 @@ class SimpleEnergyProfiler:
         ``get_report()``. Each entry clears previous counts and warnings. The
         caller manages model state.
 
+        ``counter.get_total()`` returns raw totals. ``counter.get_counts()[scope][op]``
+        returns the counts for one ATen operator in a scope. Reading raw counts
+        skips report coverage checks.
+
         :param config: Energy configuration. If ``None``, uses the default configuration
         :type config: SimpleEnergyConfig | None
         """
         self.config = copy.deepcopy(config or SimpleEnergyConfig())
-        ignore_modules = list(self.config.extra_ignore_modules or [])
-        self.mac_counter = MACCounter(extra_ignore_modules=ignore_modules)
-        self.ac_counter = ACCounter(extra_ignore_modules=ignore_modules)
-        self.synop_counter = SynOpCounter(extra_ignore_modules=ignore_modules)
-        self.memory_counter = NeuromorphicMemoryAccessCounter(
-            extra_ignore_modules=ignore_modules
-        )
+        self.counter = _SimpleEnergyCounter(self.config.extra_ignore_modules)
         self._issues: Counter[tuple[str, str, str]] = Counter()
         self._seen_execution = False
         self._contexts: ExitStack | None = None
@@ -431,13 +484,7 @@ class SimpleEnergyProfiler:
             )
         if self._contexts is not None:
             raise RuntimeError("SimpleEnergyProfiler is already active.")
-        for counter in (
-            self.mac_counter,
-            self.ac_counter,
-            self.synop_counter,
-            self.memory_counter,
-        ):
-            counter.reset()
+        self.counter.reset()
         self._issues.clear()
         self._seen_execution = False
         self._summary_logged = False
@@ -493,18 +540,14 @@ class SimpleEnergyProfiler:
         :raises RuntimeError: Strict mode encounters uncovered components, an empty
             execution or an interrupted execution.
         """
-        mac = self.mac_counter.get_total()
-        ac = self.ac_counter.get_total()
-        synop = self.synop_counter.get_total()
-        memory_scopes = self.memory_counter.get_counts()
-        memory_counts = memory_scopes.get("Global", {})
-        weight_read_bytes = memory_counts.get("weight_read_bytes", 0)
-        bias_read_bytes = memory_counts.get("bias_read_bytes", 0)
-        neuron_state_read_bytes = memory_counts.get("neuron_state_read_bytes", 0)
-        neuron_state_write_bytes = memory_counts.get("neuron_state_write_bytes", 0)
-        parameter_read_bytes = weight_read_bytes + bias_read_bytes
-        neuron_state_access_bytes = neuron_state_read_bytes + neuron_state_write_bytes
+        counts = self.counter.get_total()
+        mac, ac = counts["mac"], counts["ac"]
+        parameter_read_bytes = counts["weight_read_bytes"] + counts["bias_read_bytes"]
+        neuron_state_access_bytes = (
+            counts["neuron_state_read_bytes"] + counts["neuron_state_write_bytes"]
+        )
         memory_access_bytes = parameter_read_bytes + neuron_state_access_bytes
+        counts["memory_access_bytes"] = memory_access_bytes
         cost = self.config.cost_config
 
         warnings_list = [
@@ -541,32 +584,20 @@ class SimpleEnergyProfiler:
                 "neuron_state_memory_pj": energy_neuron_state_memory_pj,
                 "memory_pj": energy_memory_pj,
             },
-            counts={
-                "mac": mac,
-                "ac": ac,
-                "synop": synop,
-                "weight_read_bytes": weight_read_bytes,
-                "bias_read_bytes": bias_read_bytes,
-                "neuron_state_read_bytes": neuron_state_read_bytes,
-                "neuron_state_write_bytes": neuron_state_write_bytes,
-                "memory_access_bytes": memory_access_bytes,
-            },
+            counts=counts,
             warnings=warnings_list,
             model_info=_SIMPLE_MODEL_INFO,
             config=copy.deepcopy(self.config),
         )
         if not self._summary_logged:
-            matched_ops = {
-                op
-                for counter in (self.mac_counter, self.ac_counter, self.synop_counter)
-                for op in counter.records.get("Global", {})
-            }
+            recorded = self.counter.records.get("Global", {})
+            matched_ops = len(self.counter.rules.keys() & recorded.keys())
             logger.info(
                 "Counting completed: counter={} total_operations={} memory_access_bytes={} matched_counter_rules={} warnings={}",
                 type(self).__name__,
                 mac + ac,
                 memory_access_bytes,
-                len(matched_ops),
+                matched_ops,
                 len(warnings_list),
             )
             self._summary_logged = True

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -10,14 +11,14 @@ from ..neuron.base_node import BaseNode
 from ._aten import (
     _BIAS_ADD_OPS,
     _CONVOLUTION_OPS,
-    _MATRIX_OPS,
+    _FORWARD_PROJECTIONS,
     _SIGNAL_OPS,
     _is_identity,
     _LinearContext,
-    _convolution_args,
 )
-from ._sparse_memory import active_element_count, dense_bytes
-from .base import DispatchCounterMode, ModuleCounter, is_binary_tensor
+from ._projection import _Projection
+from ._sparse_memory import dense_bytes
+from .base import DispatchCounterMode, ModuleCounter
 
 __all__ = ["NeuromorphicMemoryAccessCounter"]
 
@@ -34,22 +35,45 @@ _MEMORY_METRICS = (
 class _StateCall:
     scopes: set[str]
     steps: int
-    observed: bool = False
+    op: Any = None
     tensor_bytes: tuple[int, ...] | None = None
 
 
+def _state_updates(events):
+    # A snapshot taken inside forward must keep unfinished ATen events.
+    pending = []
+    for call in events:
+        if call.tensor_bytes is None:
+            pending.append(call)
+        elif call.tensor_bytes:
+            size = call.steps * sum(call.tensor_bytes)
+            counts = {"neuron_state_read_bytes": size, "neuron_state_write_bytes": size}
+            for scope in call.scopes:
+                yield scope, call.op, counts
+    events[:] = pending
+
+
+def _parameter_reads(linear, func, args, kwargs, out):
+    bias = linear.observe(func, args, out)
+    if func in _FORWARD_PROJECTIONS:
+        projection = _Projection(func, args, kwargs, out)
+        return projection, projection.reads(linear)
+    if bias is not None:
+        return None, {"bias_read_bytes": out.numel() * bias.element_size()}
+    return None, {}
+
+
 class _MemoryMode(DispatchCounterMode):
-    def __init__(self, memory, counters=(), *, strict=False):
-        super().__init__(list(counters), strict)
-        self.memory = memory
-        self.linear = _LinearContext()
+    def __init__(self, counter, *, strict=False):
+        super().__init__([counter], strict)
+        self.counter = counter
         self._active_states: list[tuple[BaseNode, _StateCall | None]] = []
 
     @contextmanager
     def profile(self, model, *, bound_only=True):
         self._modules = set(model.modules()) if bound_only else None
         self.module_tracker._get_mod_name(model)
-        with self, self.linear, ExitStack() as stack:
+        with self, self.counter._linear, ExitStack() as stack:
             for module in model.modules():
                 if isinstance(module, BaseNode):
                     stack.enter_context(
@@ -63,11 +87,11 @@ class _MemoryMode(DispatchCounterMode):
             try:
                 yield self
             finally:
-                self.memory._resolve_state_events()
+                self.counter._resolve_state_events()
 
     def _enter_state(self, module, args, kwargs):
         if self.module_tracker.is_bw or self._is_ignored(
-            self.memory, self.module_tracker.active_modules
+            self.counter, self.module_tracker.active_modules
         ):
             self._active_states.append((module, None))
             return
@@ -93,7 +117,7 @@ class _MemoryMode(DispatchCounterMode):
         call.tensor_bytes = tuple(
             dense_bytes(t) for t in module.memories() if torch.is_tensor(t)
         )
-        if call.tensor_bytes and not call.observed:
+        if call.tensor_bytes and call.op is None:
             self._missing(
                 type(module).__name__,
                 "state memory: no observable operation",
@@ -102,7 +126,7 @@ class _MemoryMode(DispatchCounterMode):
 
     def _missing(self, op, reason, scopes=None):
         name = str(op)
-        skipped = self._unsupported[self.memory]
+        skipped = self._unsupported[self.counter]
         skipped[name] = skipped.get(name, 0) + 1
         if self.strict:
             raise NotImplementedError(f"{name}: missing {reason}")
@@ -117,58 +141,35 @@ class _MemoryMode(DispatchCounterMode):
         active = self.module_tracker.active_modules
         if self._modules is not None and self._modules.isdisjoint(active):
             return
-        if self._is_ignored(self.memory, active, func, args):
+        if self._is_ignored(self.counter, active, func, args):
             return
         if self._active_states:
             _, call = self._active_states[-1]
-            if call is not None and not call.observed:
-                call.observed = True
-                self.memory._state_events.append(call)
+            if call is not None and call.op is None:
+                call.op = func
+                self.counter._state_events.append(call)
 
-        if self.counters:
-            super()._record_counts(func, args, kwargs, out, active_modules=active)
-        self._observe(func, args, kwargs, out)
+        counts = self._observe(func, args, kwargs, out)
+        if func in _FORWARD_PROJECTIONS and "weight_read_bytes" not in counts:
+            reason = (
+                "transposed convolution"
+                if func in _CONVOLUTION_OPS
+                else "operand roles are not established"
+            )
+            self._missing(func, f"parameter memory: {reason}")
+        elif (
+            func in _BIAS_ADD_OPS
+            and self.counter._linear.bias is not None
+            and "bias_read_bytes" not in counts
+        ):
+            self._missing(func, "parameter memory: unresolved linear bias")
 
     def _observe(self, func, args, kwargs, out):
-        split_bias = self.linear.observe(func, args, out)
-        weight = bias = None
-        uses = 0
-        if func in _CONVOLUTION_OPS:
-            conv = _convolution_args(func, args)
-            if conv.transposed:
-                self._missing(func, "parameter memory: transposed convolution")
-                return
-            weight, bias = conv.weight, conv.bias
-            uses = (
-                conv.spike_uses() if is_binary_tensor(conv.x) else conv.dense_uses(out)
-            )
-        elif func in _MATRIX_OPS:
-            operands = self.linear.operands(func, args, kwargs)
-            if operands is None:
-                self._missing(
-                    func, "parameter memory: operand roles are not established"
-                )
-                return
-            x, weight, bias = operands
-            if is_binary_tensor(x):
-                uses = active_element_count(x) * (
-                    out.shape[-1] if weight.ndim > 1 else 1
-                )
-            else:
-                uses = out.numel() * x.shape[-1]
-        elif func in _BIAS_ADD_OPS and self.linear.bias is not None:
-            if split_bias is None:
-                self._missing(func, "parameter memory: unresolved linear bias")
-                return
-            bias = split_bias
-        else:
-            return
-        for scope in self.module_tracker.parents:
-            record = self.memory.records[scope]
-            if weight is not None:
-                record["weight_read_bytes"] += uses * weight.element_size()
-            if bias is not None:
-                record["bias_read_bytes"] += out.numel() * bias.element_size()
+        _, counts = _parameter_reads(self.counter._linear, func, args, kwargs, out)
+        if counts:
+            for scope in self.module_tracker.parents:
+                self.counter._record_bytes(scope, counts)
+        return counts
 
 
 class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
@@ -230,6 +231,7 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
         super().__init__()
         self.ignore_modules.extend(extra_ignore_modules or [])
         self._state_events: list[_StateCall] = []
+        self._linear = _LinearContext()
 
     @contextmanager
     def _dispatch_context(self, model, strict, unsupported):
@@ -238,18 +240,13 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter[int]):
             mode._unsupported[self] = unsupported
             yield
 
+    def _record_bytes(self, scope, counts):
+        for key, amount in counts.items():
+            self.records[scope][key] += amount
+
     def _resolve_state_events(self):
-        # Lazy states only have their final shape and dtype after forward returns.
-        pending = []
-        for call in self._state_events:
-            if call.tensor_bytes is None:
-                pending.append(call)
-            elif call.tensor_bytes:
-                size = call.steps * sum(call.tensor_bytes)
-                for scope in call.scopes:
-                    self.records[scope]["neuron_state_read_bytes"] += size
-                    self.records[scope]["neuron_state_write_bytes"] += size
-        self._state_events = pending
+        for scope, _, counts in _state_updates(self._state_events):
+            self._record_bytes(scope, counts)
 
     def reset(self) -> None:
         r"""重置全部计数。Reset all counts."""
