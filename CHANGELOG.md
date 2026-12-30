@@ -164,6 +164,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Simple Energy, Lemaire and logical memory now count supported module and functional projections once per execution. Recompute affected comparisons.
 - SpikeSim now counts functional Conv2d inference stages with gradients disabled.
 - FLOP, memory and arithmetic counters now recognize native inference projections and BatchNorm. Grouped convolution FLOPs follow the requested gradients.
+- Roofline counters recognize native reshapes and `to` conversions, charging memory traffic only when they copy data.
+- Logical memory reports unresolved linear bias reads. Lemaire rejects scaled bias additions in strict mode and warns otherwise.
 - NeuronState counts registered neuron operators on CPU as well as CUDA. NeuroMC reports soma forward events with `source="trace"`.
 - Manual Simple Energy profiles now exclude autograd backward operations. Use NeuroMC for supported training stages.
 - Simple Energy now reports missing costs even when other operations were counted. Use `strict=False` (the default) for partial estimates with warnings.
@@ -173,8 +175,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 - NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
 - Lemaire energy estimation accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode, as these modules perform no arithmetic.
 - Lemaire requires OTTT and DPET pairs in evaluation mode and warns about omitted projection energy when `strict=False` encounters a training pair.
-- Corrected first-step neuron state counts across layers and included training-mode OTTT and DPET projection reads in Simple Energy.
-- Ignoring an online projection now also excludes its training arithmetic, and neuron state counts exclude temporary zero tensors.
+- Corrected first-step neuron state counts across layers, excluded temporary zero tensors and included training-mode OTTT and DPET projection reads in Simple Energy.
+- Ignoring an online projection excludes its training arithmetic, including a separate bias addition, while preserving neuron arithmetic.
 
 #### spikingjelly.activation_based.neuron
 
