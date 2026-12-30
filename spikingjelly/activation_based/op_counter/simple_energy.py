@@ -13,7 +13,13 @@ import torch.nn as nn
 
 from spikingjelly.logger import logger
 
-from ._aten import _ALLOCATION_OPS, _BIAS_ADD_OPS, _PROJECTION_OPS, _TO_OPS
+from ._aten import (
+    _ALLOCATION_OPS,
+    _BIAS_ADD_OPS,
+    _PROJECTION_OPS,
+    _TO_OPS,
+    _has_scaled_operands,
+)
 from .ac import ACCounter
 from .base import EnergyModelInfo, call_model
 from .mac import MACCounter
@@ -83,7 +89,7 @@ class _SimpleDispatchMode(_MemoryMode):
         super()._observe(func, args, kwargs, out)
         mac, ac = self.profiler.mac_counter, self.profiler.ac_counter
         if mac.has_rule(func) or ac.has_rule(func):
-            if kwargs.get("alpha", 1) != 1 or kwargs.get("beta", 1) not in (0, 1):
+            if _has_scaled_operands(kwargs):
                 self._missing(func, "compute: unsupported alpha/beta")
         elif func in _TO_OPS or func in (aten.copy_.default, aten._to_copy.default):
             self._missing(func, "copy or precision conversion")

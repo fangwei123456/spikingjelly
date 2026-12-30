@@ -24,7 +24,7 @@ from ._aten import (
     _is_identity,
     _LinearContext,
     _convolution_args,
-    _matrix_args,
+    _has_scaled_operands,
 )
 from .base import (
     EnergyModelInfo,
@@ -472,17 +472,18 @@ class _LemaireCounter(DispatchCounterMode):
             weight_size = weight.numel()
             convolution = True
         elif func in _MATRIX_OPS:
-            if func is not torch.ops.aten.linear.default and not self.linear.active:
+            operands = self.linear.operands(func, args, kwargs)
+            if operands is None or _has_scaled_operands(kwargs):
                 self._unsupported_op(func)
                 return
-            x, weight, bias = _matrix_args(func, args)
+            x, weight, bias = operands
             synapses = memory_fanout = out.shape[-1] if weight.ndim > 1 else 1
             dense_uses = out.numel() * x.shape[-1]
             weight_size = x.shape[-1] * synapses
             kernel_addresses = 0
             convolution = False
         elif split_bias is not None:
-            if kwargs.get("alpha", 1) != 1:
+            if _has_scaled_operands(kwargs):
                 self._unsupported_op(func)
                 return
             # Both parameter accesses use the capacity of this layer's SRAM.

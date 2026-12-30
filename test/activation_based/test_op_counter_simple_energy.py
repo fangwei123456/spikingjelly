@@ -1136,12 +1136,59 @@ def test_checkpoint_replay_does_not_change_forward_energy(reentrant):
     with (
         simple,
         lemaire,
-        op_counter.ModuleCounterMode([memory], model=model, strict=True),
+        op_counter.ModuleCounterMode([memory], model=model, strict=True) as mode,
     ):
         y = checkpoint(model, x, use_reentrant=reentrant)
         forward = simple.get_report()
         y.backward(grad)
+    assert mode.get_unsupported(memory) == {}
     assert memory.get_total() == 2 * x.numel() * x.element_size()
     assert simple.get_report().warnings == forward.warnings
     assert simple.get_counts() == forward.counts
     assert lemaire.get_report().counts["read_potential_bytes"] == x.numel() * 4
+
+
+def _fused_linear_input(x, **scale):
+    class Fused(torch.Tensor):
+        @classmethod
+        def __torch_function__(cls, func, types, args=(), kwargs=None):
+            if func is not F.linear:
+                return super().__torch_function__(func, types, args, kwargs or {})
+            x, w, b = args
+            x = x.as_subclass(torch.Tensor)
+            if x.ndim == 1:
+                return torch.addmv(b, w, x, **scale)
+            if x.ndim == 2:
+                return torch.addmm(b, x, w.t(), **scale)
+            return torch.baddbmm(b, x, w.t().expand(x.shape[0], -1, -1), **scale)
+
+    return x.as_subclass(Fused)
+
+
+@pytest.mark.parametrize("shape", [(2,), (2, 2), (2, 2, 2)])
+def test_fused_linear_omits_unused_bias(shape):
+    model = nn.Linear(2, 3)
+    x = _fused_linear_input(torch.tensor([1.0, 0.0]).expand(shape), beta=0)
+    active = x.numel() // 2 * 3
+    simple = op_counter.estimate_simple_energy(
+        model, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert simple.counts["weight_read_bytes"] == active * 4
+    assert simple.counts["bias_read_bytes"] == 0
+    paper = op_counter.estimate_lemaire_energy(model, x)
+    assert paper.counts["ac"] == active
+    assert paper.counts["read_params_bytes"] == active * 4
+    assert paper.buffer_sizes_bytes["params_buffer_bytes"] == 2 * 3 * 4
+
+
+@pytest.mark.parametrize("scale", ["alpha", "beta"])
+def test_lemaire_rejects_scaled_fused_linear(scale):
+    model = nn.Linear(2, 3)
+    x = _fused_linear_input(torch.full((2, 2), 0.5), **{scale: 2})
+    with pytest.raises(ValueError, match="aten.addmm"):
+        op_counter.estimate_lemaire_energy(model, x)
+    with pytest.warns(RuntimeWarning, match="aten.addmm"):
+        partial = op_counter.estimate_lemaire_energy(
+            model, x, config=op_counter.LemaireEnergyConfig(strict=False)
+        )
+    assert partial.warnings and partial.total_pj == 0

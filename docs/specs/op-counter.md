@@ -60,8 +60,12 @@ must consume the declared bias and the product or a view of it in the same call.
 
 For a fused `addmm` or `linear`, AC sees no separate addition. For `bmm`
 followed by `add`, AC counts the addition and GPU memory includes the
-intermediate. Simple counts one bias read per output element in either case.
-Lemaire prices the weight and bias against the same local SRAM capacity.
+intermediate. Simple counts one read per output element when a bias is used.
+With `beta=0`, a fused product discards its bias. Lemaire then excludes the
+bias from additions, reads and SRAM capacity. Otherwise the bias shares the
+weight's local SRAM. Lemaire requires `alpha=1` and `beta` of zero or one.
+Other scales raise in strict mode. Otherwise Lemaire warns and skips the
+scaled operation.
 
 ### Neuron updates
 

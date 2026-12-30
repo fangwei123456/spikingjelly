@@ -163,7 +163,7 @@ def _projection_rules(matrix, convolution):
 class _LinearContext(TorchFunctionMode):
     """Preserve explicit linear operand roles across matrix decomposition."""
 
-    active = False
+    weight = None
     bias = None
     product = None
 
@@ -171,14 +171,23 @@ class _LinearContext(TorchFunctionMode):
         kwargs = kwargs or {}
         if func not in (F.linear, aten.linear, aten.linear.default):
             return func(*args, **kwargs)
-        previous = self.active, self.bias, self.product
-        self.active = True
+        previous = self.weight, self.bias, self.product
+        self.weight = args[1] if len(args) > 1 else kwargs.get("weight")
         self.product = None
         self.bias = args[2] if len(args) > 2 else kwargs.get("bias")
         try:
             return func(*args, **kwargs)
         finally:
-            self.active, self.bias, self.product = previous
+            self.weight, self.bias, self.product = previous
+
+    def operands(self, op, args, kwargs):
+        if op is not aten.linear.default and self.weight is None:
+            return None
+        x, weight, bias = _matrix_args(op, args)
+        # mv always puts the matrix first, even for a vector input to Linear.
+        if op in (aten.mv.default, aten.addmv.default) and self.weight.ndim == 2:
+            x, weight = weight, x
+        return x, weight, None if kwargs.get("beta", 1) == 0 else bias
 
     def observe(self, func, args, out):
         if self.bias is None:
@@ -198,6 +207,10 @@ class _LinearContext(TorchFunctionMode):
         ):
             return self.bias
         return None
+
+
+def _has_scaled_operands(kwargs):
+    return kwargs.get("alpha", 1) != 1 or kwargs.get("beta", 1) not in (0, 1)
 
 
 def _matrix_args(op, args):

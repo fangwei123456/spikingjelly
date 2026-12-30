@@ -15,12 +15,9 @@ from ._aten import (
     _is_identity,
     _LinearContext,
     _convolution_args,
-    _matrix_args,
 )
 from ._sparse_memory import dense_bytes
 from .base import DispatchCounterMode, ModuleCounter, is_binary_tensor
-
-aten = torch.ops.aten
 
 __all__ = ["NeuromorphicMemoryAccessCounter"]
 
@@ -146,12 +143,13 @@ class _MemoryMode(DispatchCounterMode):
                 conv.spike_uses() if is_binary_tensor(conv.x) else conv.dense_uses(out)
             )
         elif func in _MATRIX_OPS:
-            if func is not aten.linear.default and not self.linear.active:
+            operands = self.linear.operands(func, args, kwargs)
+            if operands is None:
                 self._missing(
                     func, "parameter memory: operand roles are not established"
                 )
                 return
-            x, weight, bias = _matrix_args(func, args)
+            x, weight, bias = operands
             if is_binary_tensor(x):
                 uses = int(x.count_nonzero().item()) * (
                     out.shape[-1] if weight.ndim > 1 else 1

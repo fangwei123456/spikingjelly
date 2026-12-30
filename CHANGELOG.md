@@ -164,8 +164,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Simple Energy, Lemaire and logical memory count each supported projection once, including functional calls. Recompute affected comparisons.
 - Simple Energy lists missing costs even when other operations were counted. The default `strict=False` returns a partial estimate with warnings.
 - Simple Energy excludes backward operations and rejects backward-only profiles in strict mode. Simple Energy, logical memory and Lemaire skip checkpoint replay during backward.
-- Logical memory reports unresolved linear bias reads. Lemaire rejects scaled bias additions in strict mode and warns otherwise.
-- SpikeSim counts functional Conv2d inference with gradients disabled and separates stages with different convolution geometry.
+- Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip unused bias reads when `beta=0`.
+- Lemaire rejects scaled linear projections and bias additions in strict mode and warns otherwise.
+- SpikeSim counts functional Conv2d inference with `groups=1` and gradients disabled. Different convolution geometries use separate stages.
 - FLOP, memory and arithmetic counters recognize native inference projections and BatchNorm. Grouped convolution FLOPs follow the requested gradients.
 - Roofline counters charge memory traffic for reshapes and `to` conversions only when they copy data.
 - `ModuleCounterMode` stops counting backward hooks when their original context exits, even for retained graphs.

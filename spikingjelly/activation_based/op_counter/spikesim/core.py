@@ -165,7 +165,7 @@ class SpikeSimEnergyProfiler:
         * **中文**
 
         在关闭梯度的上下文中执行处于评估模式的模型，然后调用
-        ``get_report()``。按实际执行的二维卷积计数，支持模块和函数式调用。
+        ``get_report()``。模块和函数式二维卷积均要求 ``groups=1``。
         每次进入上下文都会清空上次的结果。
 
         :param config: 能耗配置，默认为 ``SpikeSimEnergyConfig()``
@@ -180,8 +180,8 @@ class SpikeSimEnergyProfiler:
         * **English**
 
         Run an evaluation-mode model with gradients disabled, then call
-        ``get_report()``. Each executed 2D convolution counts once, including
-        functional calls. Entering the context clears previous results.
+        ``get_report()``. Module and functional 2D convolutions require
+        ``groups=1``. Entering the context clears previous results.
 
         :param config: Energy configuration, defaults to ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
@@ -385,7 +385,7 @@ def estimate_spikesim_energy(
     * **中文**
 
     调用 ``model.eval()`` 后，用此函数在关闭梯度的情况下执行一次前向传播。
-    ``nn.Conv2d`` 和 ``F.conv2d`` 都按实际执行次数计入报告。
+    ``nn.Conv2d`` 和 ``F.conv2d`` 均要求 ``groups=1``，按实际执行次数计入报告。
 
     :param model: 待统计模型
     :type model: torch.nn.Module
@@ -407,7 +407,8 @@ def estimate_spikesim_energy(
     * **English**
 
     Call ``model.eval()`` first. This function runs one forward pass with
-    gradients disabled and counts each execution of ``nn.Conv2d`` or ``F.conv2d``.
+    gradients disabled and counts each execution of ``nn.Conv2d`` or ``F.conv2d``
+    with ``groups=1``.
 
     :param model: Model to profile
     :type model: torch.nn.Module
