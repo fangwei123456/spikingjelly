@@ -1576,3 +1576,46 @@ def test_neuromc_counts_matching_module_and_functional_bn_once_each():
     assert [f["core_type"] for f in report.mapping_summary].count("fp_bn") == 2
     assert [f["core_type"] for f in report.mapping_summary].count("bp_bn") == 2
     assert len(report.mapping_summary) == 4
+
+
+def test_neuromc_soma_requires_an_executed_operator():
+    class Bypass(neuron.IFNode):
+        def forward(self, x):
+            return x
+
+    model = nn.Sequential(nn.Linear(4, 3), Bypass())
+    with pytest.raises(ValueError, match="soma"):
+        op_counter.estimate_neuromc_runtime_energy(model, torch.ones(1, 4))
+
+
+def test_neuromc_soma_trace_records_one_update_per_forward():
+    model = neuron.IFNode(step_mode="m")
+    x = torch.ones(3, 2, 4)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler, torch.no_grad():
+        model(x)
+        with profiler.suspend():
+            model(x)
+        model(x)
+    soma = [
+        e
+        for e in profiler.get_report().mapping_summary
+        if e["op_name"] == "soma.forward"
+    ]
+    assert len(soma) == 2
+    assert all(e["source"] == "trace" for e in soma)
+
+
+def test_neuromc_registered_soma_matches_primitive_execution():
+    x = torch.rand(3, 2, 4)
+    with torch.no_grad():
+        reference = op_counter.estimate_neuromc_runtime_energy(
+            neuron.IFNode(step_mode="m").eval(), x
+        )
+    with torch.inference_mode():
+        actual = op_counter.estimate_neuromc_runtime_energy(
+            neuron.IFNode(step_mode="m").eval(), x
+        )
+    assert actual.counts_by_core_type == reference.counts_by_core_type
+    assert actual.memory_bits_by_level == reference.memory_bits_by_level

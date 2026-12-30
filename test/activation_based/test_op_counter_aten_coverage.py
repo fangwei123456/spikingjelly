@@ -292,6 +292,17 @@ def test_online_projection_ignore_covers_forward_and_backward(
     assert sum(full.get(op, 0) for op in projection_ops) > 0
     assert sum(reduced.get(op, 0) for op in projection_ops) == 0
     assert reduced[torch.ops.aten.ge.Scalar] == full[torch.ops.aten.ge.Scalar] > 0
+    if projection_kind == "batched":
+        # Keep neuron adds and exclude only the projection's separate bias add.
+        add = torch.ops.aten.add.Tensor
+        output_elements = 2 * 4 * 3
+        bias_cost = (
+            output_elements
+            if counter_type is op_counter.FlopCounter
+            else (2 * output_elements + projection.bias.numel()) * x.element_size()
+        )
+        assert reduced[add] > 0
+        assert full[add] - reduced[add] == bias_cost
 
 
 DEVICES = [
@@ -543,3 +554,85 @@ def test_element_wise_activation_rules():
         assert flops == out.numel()
         memory, out = _count(op_counter.MemoryAccessCounter, fn, x)
         assert memory == _bytes(x, out)
+
+
+@pytest.mark.parametrize("kind", ["linear", "conv1d", "conv2d", "conv3d"])
+@pytest.mark.parametrize("binary", [False, True])
+def test_native_and_decomposed_projections_agree(kind, binary):
+    if kind == "linear":
+        model = nn.Linear(2, 3)
+        x = torch.tensor([[1.0, 0.0]])
+    else:
+        ndim = int(kind[4])
+        model = (nn.Conv1d, nn.Conv2d, nn.Conv3d)[ndim - 1](
+            2, 4, 3, padding=1, groups=2
+        )
+        x = torch.zeros(1, 2, *([3] * ndim))
+        x.flatten()[0] = 1
+    if not binary:
+        x.fill_(0.5)
+    with torch.no_grad():
+        model.weight.fill_(0.25)
+
+    def measure(mode):
+        counters = [
+            op_counter.FlopCounter(),
+            op_counter.MemoryAccessCounter(),
+            op_counter.MACCounter(),
+            op_counter.ACCounter(),
+            op_counter.SynOpCounter(),
+        ]
+        with mode, op_counter.DispatchCounterMode(counters):
+            model(x)
+        return [c.get_total() for c in counters]
+
+    decomposed = measure(torch.no_grad())
+    assert decomposed[0] > 0 and decomposed[1] > 0
+    assert decomposed[3 if binary else 2] > 0
+    assert measure(torch.inference_mode()) == decomposed
+
+
+def test_dispatch_probes_do_not_enter_an_outer_counter():
+    model = nn.Linear(2, 3)
+    x = torch.tensor([[1.0, 0.0]])
+    flops = op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([flops]):
+        with op_counter.DispatchCounterMode([op_counter.ACCounter()]):
+            model(x)
+    assert flops.get_total() == 2 * 3 * 2 + 3
+
+
+def test_inference_batch_norm_and_pooling_charge_the_exposed_operands():
+    x = torch.rand(2, 3, 4, 4)
+    norm = nn.BatchNorm2d(3).eval()
+    avg = nn.AdaptiveAvgPool2d((3, 3))
+    with torch.inference_mode():
+        flops, y = _count(op_counter.FlopCounter, norm, x)
+        assert flops == 2 * 3 + 4 * x.numel()
+        traffic, _ = _count(op_counter.MemoryAccessCounter, norm, x)
+        assert traffic == _bytes(
+            x, y, norm.weight, norm.bias, norm.running_mean, norm.running_var
+        )
+        flops, y = _count(op_counter.FlopCounter, F.max_pool2d, x, 2)
+        assert flops == 3 * y.numel()
+        traffic, _ = _count(op_counter.MemoryAccessCounter, F.max_pool2d, x, 2)
+        assert traffic == _bytes(x, y)
+    for ctx in (torch.no_grad(), torch.inference_mode()):
+        with ctx:
+            flops, y = _count(op_counter.FlopCounter, avg, x)
+            assert flops == 4 * y.numel()
+            assert _count(op_counter.ACCounter, avg, x)[0] == 3 * y.numel()
+
+
+def test_inference_reshape_and_cast_charge_only_materialized_tensors():
+    x = torch.rand(2, 3, 4)
+    with torch.inference_mode():
+        for source, transform, copies in (
+            (x, torch.flatten, False),
+            (x.transpose(1, 2), torch.flatten, True),
+            (x, torch.Tensor.float, False),
+            (x, torch.Tensor.double, True),
+        ):
+            flops, traffic, out = _count_flops_and_memory(transform, source)
+            assert flops == 0
+            assert traffic == (_bytes(source, out) if copies else 0)

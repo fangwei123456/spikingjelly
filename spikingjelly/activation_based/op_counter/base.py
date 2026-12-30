@@ -1,42 +1,23 @@
-from spikingjelly.logger import logger
-from collections import defaultdict
+from collections import Counter, defaultdict
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 import torch
 import torch.nn as nn
 from torch.autograd.graph import register_multi_grad_hook
+from torch.nn.modules.module import register_module_forward_pre_hook
 from torch.overrides import TorchFunctionMode, resolve_name
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_flatten
 from torch.utils.module_tracker import ModuleTracker
 
+from spikingjelly.logger import logger
+
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
+from ._aten import _BIAS_ADD_OPS, _PROJECTION_OPS
 
 _arrow = chr(0x2937)
-
-_MATRIX_OPS = {
-    torch.ops.aten.mm.default,
-    torch.ops.aten.addmm.default,
-    torch.ops.aten.bmm.default,
-    torch.ops.aten.baddbmm.default,
-    torch.ops.aten.mv.default,
-    torch.ops.aten.dot.default,
-    torch.ops.aten.linear.default,
-}
-_CONVOLUTION_OPS = {
-    torch.ops.aten.convolution.default,
-    torch.ops.aten.conv1d.default,
-    torch.ops.aten.conv2d.default,
-    torch.ops.aten.conv3d.default,
-    torch.ops.aten.conv1d.padding,
-    torch.ops.aten.conv2d.padding,
-    torch.ops.aten.conv3d.padding,
-}
-_PROJECTION_OPS = (
-    _MATRIX_OPS | _CONVOLUTION_OPS | {torch.ops.aten.convolution_backward.default}
-)
-
 
 __all__ = [
     "ActiveModuleTracker",
@@ -117,6 +98,14 @@ _OPTIMIZER_HINTS = (
     "lerp_",
     "copy_",
 )
+
+
+def _exclude_dispatch():
+    if not torch._C._len_torch_dispatch_stack():
+        return nullcontext()
+    return torch._C._ExcludeDispatchKeyGuard(
+        torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
+    )
 
 
 def _tensor_bits(x: Any) -> int:
@@ -256,69 +245,113 @@ class ActiveModuleTracker(ModuleTracker):
         is a set of ``nn.Module`` instances, while the latter is a set of ``str`` (module names).
         """
         super().__init__()
-        self.active_modules: set[nn.Module] = set()  # align with self.parents: set[str]
+        self._depths: dict[int, Counter[nn.Module]] = {-1: Counter()}
+        self._task = -1
+        self._post_hooks = {}
 
-    def _get_append_fn(self, mod, name, is_bw):
-        def fn(*args) -> None:
-            if is_bw:
-                self._maybe_set_engine_callback()
-            if name in self.parents:
-                logger.info(
-                    "The module hierarchy tracking seems to be broken as this Module was already entered. {} during {}",
-                    name,
-                    "backward" if is_bw else "forward",
-                )
-            self.parents.add(name)
-            self.active_modules.add(mod)
+    @property
+    def active_modules(self) -> set[nn.Module]:
+        depth, _ = self._current_scopes()
+        return set(depth)
 
-        return fn
+    def __enter__(self):
+        self._fw_pre_handle = register_module_forward_pre_hook(self._fw_pre_hook)
+        return self
 
-    def _get_pop_fn(self, mod, name, is_bw):
-        def fn(*args) -> None:
-            if name in self.parents:
-                self.parents.remove(name)
-            else:
-                logger.info(
-                    "The Module hierarchy tracking is confused as we're exiting a Module that was never entered. {} during {}",
-                    name,
-                    "backward" if is_bw else "forward",
-                )
+    def __exit__(self, *args):
+        self._fw_pre_handle.remove()
+        for handle in self._post_hooks.values():
+            handle.remove()
+        self._post_hooks.clear()
+        for handle in self._hooks:
+            handle.remove()
+        self._hooks.clear()
+        self._depths = {-1: Counter()}
+        self._select_task(-1)
 
-            if not self.active_modules:
-                raise RuntimeError("active_modules stack underflow")
+    def _select_task(self, task):
+        self._task = task
+        self.parents = {"Global", *(self._get_mod_name(m) for m in self._depths[task])}
 
-            if mod in self.active_modules:
-                self.active_modules.remove(mod)
-            else:
-                logger.info(
-                    "The Module hierarchy tracking is confused as we're exiting a Module that was never entered. {} during {}",
-                    name,
-                    "backward" if is_bw else "forward",
-                )
+    def _current_scopes(self):
+        task = torch._C._current_graph_task_id()
+        if task == -1 and len(self._depths) > 1:
+            # An aborted backward skips its completion callback.
+            self._depths = {-1: self._depths[-1]}
+        elif task not in self._depths:
+            # Each nested backward starts in the enclosing forward scope.
+            self._depths[task] = self._depths[-1].copy()
 
-        return fn
+            def finish():
+                self._depths.pop(task, None)
+                self._select_task(-1)
+
+            torch.autograd.Variable._execution_engine.queue_callback(finish)
+        if task != self._task:
+            self._select_task(task)
+        return self._depths[task], self.parents
+
+    def _enter_scope(self, mod, name):
+        depth, parents = self._current_scopes()
+        depth[mod] += 1
+        parents.add(name)
+
+    def _leave_scope(self, mod, name):
+        depth, parents = self._current_scopes()
+        if depth[mod] > 1:
+            depth[mod] -= 1
+        else:
+            depth.pop(mod, None)
+            parents.discard(name)
 
     def _fw_pre_hook(self, mod, input) -> None:
-        name = self._get_mod_name(mod)
-        self._get_append_fn(mod, name, False)()
-
-        args, _ = tree_flatten(input)
-        tensors = [a for a in args if isinstance(a, torch.Tensor) and a.requires_grad]
-        if tensors:
-            self._hooks.append(
-                register_multi_grad_hook(tensors, self._get_pop_fn(mod, name, True))
+        # A global post-hook runs before user forward hooks. Close the scope last.
+        if mod not in self._post_hooks:
+            self._post_hooks[mod] = mod.register_forward_hook(
+                self._fw_post_hook, with_kwargs=True, always_call=True
             )
-
-    def _fw_post_hook(self, mod, input, output) -> None:
         name = self._get_mod_name(mod)
-        self._get_pop_fn(mod, name, False)()
+        self._enter_scope(mod, name)
 
-        args, _ = tree_flatten(output)
-        tensors = [a for a in args if isinstance(a, torch.Tensor) and a.requires_grad]
-        if tensors:
+    def _fw_post_hook(self, mod, args, kwargs, output) -> None:
+        name = self._get_mod_name(mod)
+        self._leave_scope(mod, name)
+        if not torch.is_grad_enabled() or output is None:
+            return
+        outputs = [t for t in _collect_tensors(output) if t.requires_grad]
+        if not outputs:
+            return
+        inputs = [t for t in _collect_tensors((args, kwargs)) if t.requires_grad]
+        nonleaves = [t for t in inputs if not t.is_leaf]
+        input_count = len(inputs)
+        remaining = 0
+
+        def enter(grad):
+            nonlocal remaining
+            remaining = input_count
+            self._enter_scope(mod, name)
+
+        def leave(grad):
+            nonlocal remaining
+            remaining -= 1
+            if remaining == 0:
+                self._leave_scope(mod, name)
+
+        if len(outputs) == 1:
+            self._hooks.append(outputs[0].register_hook(enter))
+        else:
+            self._hooks.append(register_multi_grad_hook(outputs, enter, mode="any"))
+        # Only non-leaves have upstream work. The "all" hook can identify which
+        # of those gradients were requested, but rejects leaves in autograd.grad.
+        if nonleaves and input_count > 1:
             self._hooks.append(
-                register_multi_grad_hook(tensors, self._get_append_fn(mod, name, True))
+                register_multi_grad_hook(
+                    nonleaves, lambda grads: self._leave_scope(mod, name)
+                )
             )
+        else:
+            for tensor in inputs:
+                self._hooks.append(tensor.register_hook(leave))
 
 
 class BaseCounter:
@@ -848,37 +881,38 @@ class _CounterMode:
     def _is_ignored(
         counter: BaseCounter,
         active_modules: set[nn.Module],
-        *,
-        projection: bool = False,
+        func: Any = None,
+        args: tuple = (),
     ) -> bool:
         if not counter.ignore_modules:
             return False
         ignored = tuple(counter.ignore_modules)
-        # Training pairs run their projection without entering its module scope.
-        return any(
-            isinstance(module, ignored)
-            or (
-                projection
-                and isinstance(module, (OTTTProjLIF, DPETProjLIF))
+        for module in active_modules:
+            if isinstance(module, ignored):
+                return True
+            # Training pairs run their projection outside its module scope.
+            if (
+                isinstance(module, (OTTTProjLIF, DPETProjLIF))
                 and module.training
                 and isinstance(module.projection, ignored)
-            )
-            for module in active_modules
-        )
+            ):
+                if func in _PROJECTION_OPS:
+                    return True
+                if func in _BIAS_ADD_OPS and any(
+                    t is module.projection.bias for t in args[:2]
+                ):
+                    return True
+        return False
 
     def _should_skip(
         self,
         counter: BaseCounter,
         func: Any,
-        active_modules: Optional[set[nn.Module]] = None,
+        args: tuple,
+        active_modules: set[nn.Module],
     ) -> bool:
-        active_modules = (
-            self.module_tracker.active_modules
-            if active_modules is None
-            else active_modules
-        )
         if counter.ignore_modules and self._is_ignored(
-            counter, active_modules, projection=func in _PROJECTION_OPS
+            counter, active_modules, func, args
         ):
             logger.debug("{} ignored by {}", _arrow, counter.__class__.__name__)
             return True
@@ -904,17 +938,18 @@ class _CounterMode:
         out: Any,
         active_modules: Optional[set[nn.Module]] = None,
         parent_names: Optional[set[str]] = None,
+        counters: Optional[list[BaseCounter]] = None,
     ) -> None:
         active_modules = (
-            set(self.module_tracker.active_modules)
+            self.module_tracker.active_modules
             if active_modules is None
             else active_modules
         )
         parent_names = (
             set(self.module_tracker.parents) if parent_names is None else parent_names
         )
-        for counter in self.counters:
-            if self._should_skip(counter, func, active_modules):
+        for counter in self.counters if counters is None else counters:
+            if self._should_skip(counter, func, args, active_modules):
                 continue
             value = counter.count(
                 func,
@@ -948,14 +983,14 @@ class ModuleCounterMode(_CounterMode):
 
         * **中文**
 
-        基于 module forward/full-backward hook 的计数上下文。它只为至少一个
-        counter 注册了规则的 module 和执行阶段安装 hook。
+        将计数器绑定到模型。自定义模块规则由前向或完整反向钩子触发。
+        神经形态逻辑访存按模型前向执行的 ATen 算子计数。
 
         :param counters: module 计数器列表
         :type counters: list[ModuleCounter]
         :param model: 被统计模型
         :type model: torch.nn.Module
-        :param strict: 遇到 counter 未覆盖的已匹配 module event 时是否报错
+        :param strict: 已匹配的模块事件缺少规则，或逻辑访存无法识别投影时是否报错
         :type strict: bool
 
         ----
@@ -964,19 +999,24 @@ class ModuleCounterMode(_CounterMode):
 
         * **English**
 
-        Counting context based on module forward and full-backward hooks. Hooks
-        are installed only for module phases covered by at least one counter.
+        Bind counters to a model. Forward and full backward hooks invoke custom
+        module rules. Logical neuromorphic memory uses the ATen operations
+        executed during the model's forward pass.
 
         :param counters: Module counters
         :type counters: list[ModuleCounter]
         :param model: Model to profile
         :type model: torch.nn.Module
-        :param strict: Whether an uncovered matched module event raises
+        :param strict: Whether to raise for a missing rule on a matched module event or an unresolved projection in logical memory
         :type strict: bool
         """
         super().__init__(counters, strict)
         self.model = model
         self._handles: list[Any] = []
+        self._contexts = ExitStack()
+        self._hook_counters = [
+            c for c in counters if not hasattr(c, "_dispatch_context")
+        ]
         self._scopes: dict[nn.Module, tuple[set[nn.Module], set[str]]] = {}
         self._active = False
 
@@ -994,27 +1034,24 @@ class ModuleCounterMode(_CounterMode):
                     active_modules.add(named_modules[parent_name])
             self._scopes[module] = active_modules, parent_names
 
-    def _forward_hook(self, module, args, kwargs, out) -> None:
+    def _record_module(self, phase, module, args, kwargs, out):
         active_modules, parent_names = self._scopes[module]
-        self._record_counts(
-            ("forward", module),
-            args,
-            kwargs,
-            out,
-            active_modules=active_modules,
-            parent_names=parent_names,
-        )
+        with _exclude_dispatch():
+            self._record_counts(
+                (phase, module),
+                args,
+                kwargs,
+                out,
+                active_modules=active_modules,
+                parent_names=parent_names,
+                counters=self._hook_counters,
+            )
+
+    def _forward_hook(self, module, args, kwargs, out) -> None:
+        self._record_module("forward", module, args, kwargs, out)
 
     def _backward_hook(self, module, grad_input, grad_output) -> None:
-        active_modules, parent_names = self._scopes[module]
-        self._record_counts(
-            ("backward", module),
-            grad_input,
-            {},
-            grad_output,
-            active_modules=active_modules,
-            parent_names=parent_names,
-        )
+        self._record_module("backward", module, grad_input, {}, grad_output)
 
     def __enter__(self) -> "ModuleCounterMode":
         if self._active:
@@ -1022,10 +1059,20 @@ class ModuleCounterMode(_CounterMode):
         self._active = True
         self._unsupported = {counter: {} for counter in self.counters}
         try:
+            for counter in self.counters:
+                if counter not in self._hook_counters:
+                    self._contexts.enter_context(
+                        counter._dispatch_context(
+                            self.model, self.strict, self._unsupported[counter]
+                        )
+                    )
+            if not self._hook_counters:
+                return self
             self._build_scopes()
             for module in self.model.modules():
                 if any(
-                    counter.has_rule(("forward", module)) for counter in self.counters
+                    counter.has_rule(("forward", module))
+                    for counter in self._hook_counters
                 ):
                     self._handles.append(
                         module.register_forward_hook(
@@ -1034,7 +1081,8 @@ class ModuleCounterMode(_CounterMode):
                         )
                     )
                 if any(
-                    counter.has_rule(("backward", module)) for counter in self.counters
+                    counter.has_rule(("backward", module))
+                    for counter in self._hook_counters
                 ):
                     self._handles.append(
                         module.register_full_backward_hook(self._backward_hook)
@@ -1051,6 +1099,7 @@ class ModuleCounterMode(_CounterMode):
         finally:
             self._handles.clear()
             self._active = False
+            self._contexts.__exit__(exc_type, exc, tb)
 
 
 class DispatchCounterMode(_CounterMode, TorchDispatchMode):
@@ -1154,7 +1203,9 @@ class DispatchCounterMode(_CounterMode, TorchDispatchMode):
     def __torch_dispatch__(self, func, types, args, kwargs):
         kwargs = {} if kwargs is None else kwargs
         out = func(*args, **kwargs)
-        self._record_counts(func, args, kwargs, out)
+        # Probes belong to the observer and must not reach an enclosing dispatch mode.
+        with _exclude_dispatch():
+            self._record_counts(func, args, kwargs, out)
         return out
 
 
@@ -1197,5 +1248,6 @@ class FunctionCounterMode(_CounterMode, TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = {} if kwargs is None else kwargs
         out = func(*args, **kwargs)
-        self._record_counts(func, args, kwargs, out)
+        with _exclude_dispatch():
+            self._record_counts(func, args, kwargs, out)
         return out

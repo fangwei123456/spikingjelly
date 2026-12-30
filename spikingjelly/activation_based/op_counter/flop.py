@@ -1,12 +1,20 @@
 from collections import defaultdict
 from ctypes import c_float
 from functools import partial
-from math import ceil, gcd, prod
+from math import ceil, prod
 from typing import Any, Callable
 
 import torch
 import torch.nn as nn
 
+from ._aten import (
+    _RESHAPE_OPS,
+    _TO_OPS,
+    _adaptive_pool_window_elements,
+    _convolution_args,
+    _matrix_args,
+    _projection_rules,
+)
 from .base import BaseCounter
 
 aten = torch.ops.aten
@@ -17,133 +25,22 @@ def _flop_null(args, kwargs, out):
     return 0
 
 
-def _flop_mm(args, kwargs, out):
-    """Compute FLOPs for matrix multiplication ``out = x @ y``.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated FLOPs
-    :rtype: int
-    """
-    x, y = args[:2]
-    m, k = x.shape
-    kk, n = y.shape
-    if k != kk:
-        raise AssertionError(f"mm: inner dimensions mismatch [{x.shape} and {y.shape}]")
-    return m * n * 2 * k
-
-
-def _flop_addmm(args, kwargs, out):
-    """Compute FLOPs for ``out = beta * bias + alpha * (x @ y)``.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated FLOPs
-    :rtype: int
-    """
-    bias, x, y = args[:3]
-    m, k = x.shape
-    kk, n = y.shape
-    if k != kk:
-        raise AssertionError(
-            f"addmm: inner dimensions mismatch [{x.shape} and {y.shape}]"
-        )
-
-    alpha = kwargs.get("alpha", 1)
-    beta = kwargs.get("beta", 1)
-
-    flops = m * n * 2 * k
-    if alpha != 1:
-        flops += m * n  # scale by alpha
-    if beta == 1:
-        flops += m * n  # add b to the m*n matrix
-    elif beta != 0:
-        flops += bias.numel() + m * n  # scale bias, and add it to the m*n matrix
-    return flops
-
-
-def _flop_bmm(args, kwargs, out):
-    """Compute FLOPs for batched matrix multiplication.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated FLOPs
-    :rtype: int
-    """
-    x, y = args[:2]
-    b, m, k = x.shape
-    bb, kk, n = y.shape
-    if b != bb or k != kk:
-        raise AssertionError(
-            f"bmm: batch or inner dimensions mismatch [{x.shape} and {y.shape}]"
-        )
-    return b * m * n * 2 * k
-
-
-def _flop_baddbmm(args, kwargs, out):
-    """Compute FLOPs for batched add-batched-matmul.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated FLOPs
-    :rtype: int
-    """
-    bias, x, y = args[:3]
-    b, m, k = x.shape
-    bb, kk, n = y.shape
-    if b != bb or k != kk:
-        raise AssertionError(
-            f"baddmm: batch or inner dimensions mismatch [{x.shape}, {y.shape}]"
-        )
-
-    alpha = kwargs.get("alpha", 1)
-    beta = kwargs.get("beta", 1)
-
-    flops = b * m * n * 2 * k
-    if alpha != 1:
-        flops += b * m * n  # scale by alpha
-    if beta == 1:
-        flops += b * m * n  # add b to the b*m*n matrix
-    elif beta != 0:
-        flops += bias.numel() + b * m * n  # scale bias, then add it to the b*m*n matrix
-    return flops
-
-
-def _flop_convolution(args, kwargs, out):
-    """Compute FLOPs for convolution.
-    :param args: Positional aten arguments
-    :type args: tuple
-    :param kwargs: Keyword aten arguments
-    :type kwargs: dict
-    :param out: Aten output
-    :type out: torch.Tensor
-    :return: Estimated FLOPs
-    :rtype: int
-    """
-    x, w, bias = args[:3]
-    transposed = kwargs.get("transposed", args[6] if len(args) > 6 else False)
-
-    b = x.shape[0]
-    c_out, c_in, *kernel_shape = w.shape
-
-    spatial_shape = x.shape[2:] if transposed else out.shape[2:]
-    flops_per_position = 2 * c_in * prod(kernel_shape)
-    flops = flops_per_position * prod(spatial_shape) * c_out * b
-    if bias is not None:
+def _flop_matrix(op, args, kwargs, out):
+    x, _, bias = _matrix_args(op, args)
+    flops = 2 * out.numel() * x.shape[-1]
+    if kwargs.get("alpha", 1) != 1:
         flops += out.numel()
+    beta = kwargs.get("beta", 1)
+    if bias is not None and beta != 0:
+        flops += out.numel()
+        if beta != 1:
+            flops += bias.numel()
     return flops
+
+
+def _flop_convolution(op, args, kwargs, out):
+    conv = _convolution_args(op, args)
+    return 2 * conv.dense_uses(out) + (out.numel() if conv.bias is not None else 0)
 
 
 def _flop_convolution_backward(args, kwargs, out):
@@ -170,41 +67,18 @@ def _flop_convolution_backward(args, kwargs, out):
         _groups,
         output_mask,
     ) = args
-    flops = 0
-
-    if output_mask[0]:
-        grad_x = out[0]
-        flops += _flop_convolution(
-            [grad_out, w, None], {"transposed": not transposed}, grad_x
-        )
-
-    if output_mask[1]:
-        grad_weight = out[1]
-        if transposed:
-            pseudo_x = grad_out
-            pseudo_w = x
-        else:
-            pseudo_x = x
-            pseudo_w = grad_out
-        pseudo_x = pseudo_x.transpose(0, 1)
-        pseudo_w = pseudo_w.transpose(0, 1)
-
-        flops += _flop_convolution(
-            [pseudo_x, pseudo_w, None], {"transposed": False}, grad_weight
-        )
-
+    # Each requested input/weight gradient traverses the forward connections once.
+    sites = x if transposed else grad_out
+    products = sites.numel() * prod(w.shape[1:])
+    flops = 2 * products * (int(output_mask[0]) + int(output_mask[1]))
     if output_mask[2] and bias is not None:
-        B = grad_out.shape[0]
-        C_out = grad_out.shape[1]
-        spatial_shape = grad_out.shape[2:]
-        flops += C_out * (B * prod(spatial_shape) - 1)
-
+        flops += max(0, grad_out.numel() - grad_out.shape[1])
     return flops
 
 
-def _flop_max_pool2d_with_indices(args, kwargs, out):
+def _flop_max_pool2d(args, kwargs, out):
     kernel_size = args[1]
-    y = out[0]
+    y = out[0] if isinstance(out, tuple) else out
     return y.numel() * (prod(kernel_size) - 1)  # K-1 * max
 
 
@@ -217,14 +91,6 @@ def _flop_avg_pool2d_backward(args, kwargs, out):
     grad_output, kernel_size = args[0], args[2]
     # One scale per output gradient and one add per window element.
     return grad_output.numel() * (1 + prod(kernel_size))
-
-
-def _adaptive_pool_window_elements(x: torch.Tensor, y: torch.Tensor, ndim: int):
-    # Each non-integral boundary adds one shared element. Of the m - 1
-    # interior boundaries i * n / m, gcd(n, m) - 1 are integral.
-    return prod(x.shape[:-ndim]) * prod(
-        n + m - gcd(n, m) for n, m in zip(x.shape[-ndim:], y.shape[-ndim:])
-    )
 
 
 def _flop_adaptive_avg_pool(args, kwargs, out, *, ndim):
@@ -248,7 +114,7 @@ def _flop_adaptive_max_pool_backward(args, kwargs, out):
 def _flop_sum(args, kwargs, out):
     x = args[0]
     y = out
-    return x.numel() - y.numel()
+    return max(0, x.numel() - y.numel())
 
 
 def _flop_max_dim(args, kwargs, out):
@@ -506,12 +372,9 @@ class FlopCounter(BaseCounter):
         """
         self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
         self.rules: dict[Any, Callable] = {
-            aten.mm.default: _flop_mm,
-            aten.addmm.default: _flop_addmm,
-            aten.bmm.default: _flop_bmm,
-            aten.baddbmm.default: _flop_baddbmm,
-            aten.convolution.default: _flop_convolution,
+            **_projection_rules(_flop_matrix, _flop_convolution),
             aten.convolution_backward.default: _flop_convolution_backward,
+            aten.batch_norm.default: _flop_native_batch_norm,
             aten.native_batch_norm.default: _flop_native_batch_norm,
             aten.native_batch_norm_backward.default: _flop_native_batch_norm_backward,
             aten.cudnn_batch_norm.default: _flop_native_batch_norm,
@@ -520,10 +383,12 @@ class FlopCounter(BaseCounter):
             aten.dropout_.default: _flop_dropout,
             aten.native_dropout.default: _flop_native_dropout,
             aten.native_dropout_backward.default: _flop_native_dropout_backward,
-            aten.max_pool2d_with_indices.default: _flop_max_pool2d_with_indices,
+            aten.max_pool2d.default: _flop_max_pool2d,
+            aten.max_pool2d_with_indices.default: _flop_max_pool2d,
             aten.max_pool2d_with_indices_backward.default: _flop_null,
             aten.avg_pool2d.default: _flop_avg_pool2d,
             aten.avg_pool2d_backward.default: _flop_avg_pool2d_backward,
+            aten.adaptive_avg_pool2d.default: partial(_flop_adaptive_avg_pool, ndim=2),
             aten._adaptive_avg_pool2d.default: partial(_flop_adaptive_avg_pool, ndim=2),
             aten._adaptive_avg_pool2d_backward.default: partial(
                 _flop_adaptive_avg_pool_backward, ndim=2
@@ -595,6 +460,7 @@ class FlopCounter(BaseCounter):
             aten.repeat.default: _flop_null,
             aten.copy_.default: _flop_null,
             aten.scatter.src: _flop_null,
+            **dict.fromkeys(_RESHAPE_OPS | _TO_OPS, _flop_null),
             aten.clone.default: _flop_null,
             aten._to_copy.default: _flop_null,
             aten.full_like.default: _flop_null,

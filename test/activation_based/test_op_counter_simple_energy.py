@@ -550,10 +550,16 @@ def test_partial_compute_is_reported(tail):
         )
 
 
-def test_inference_mode_missing_compute_is_reported():
+def test_inference_mode_linear_includes_compute_and_memory():
     with torch.inference_mode():
-        report = op_counter.estimate_simple_energy(nn.Linear(2, 3), torch.ones(1, 2))
-    assert any("aten.linear.default" in w and "compute" in w for w in report.warnings)
+        report = op_counter.estimate_simple_energy(
+            nn.Linear(2, 3),
+            torch.ones(1, 2),
+            config=op_counter.SimpleEnergyConfig(strict=True),
+        )
+    assert report.counts["ac"] == 6
+    assert report.counts["memory_access_bytes"] == 36
+    assert not report.warnings
 
 
 def test_batchnorm_missing_parameter_memory_is_reported():
@@ -817,7 +823,8 @@ def test_vector_weight_reads_without_crashing(x, reads):
 
     report = op_counter.estimate_simple_energy(Model(), x)
     assert report.counts["weight_read_bytes"] == reads * 4
-    assert any("compute" in w for w in report.warnings)  # No dot/mv compute rule.
+    assert report.counts["mac"] + report.counts["ac"] == reads
+    assert not report.warnings
 
 
 def test_caught_forward_failure_invalidates_profile():
@@ -901,3 +908,195 @@ def test_strict_rejects_unmodeled_scaling_even_when_add_is_counted():
             torch.full((2,), 0.5),
             config=op_counter.SimpleEnergyConfig(strict=True),
         )
+
+
+def test_standalone_memory_counts_only_executed_projections_in_bound_model():
+    class Twice(nn.Linear):
+        def forward(self, x):
+            return F.linear(x, self.weight) + F.linear(x, self.weight)
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = Twice(2, 3)
+            self.node = neuron.IFNode()
+
+        def forward(self, x):
+            return self.node(
+                self.proj(x) + F.linear(x, self.proj.weight, self.proj.bias)
+            )
+
+    model = Model()
+    outside = nn.Linear(2, 3)
+    x = torch.tensor([[1.0, 0.0]])
+    counter = op_counter.NeuromorphicMemoryAccessCounter()
+    with op_counter.ModuleCounterMode([counter], model=model, strict=True):
+        outside(x)
+        model(x)
+    counts = counter.get_counts()
+    assert counts["Global"]["weight_read_bytes"] == 36
+    assert counts["Global"]["bias_read_bytes"] == 12
+    assert counts["Model.proj"]["weight_read_bytes"] == 24
+    assert counts["Model.node"]["neuron_state_write_bytes"] == 12
+    assert counter.get_total() == 72
+
+
+def test_memory_scope_includes_user_output_hooks_and_cleans_up():
+    m = nn.Linear(2, 3, bias=False)
+    x = torch.full((1, 2), 0.5)
+    other = torch.full((4, 3), 0.5)
+    handle = m.register_forward_hook(lambda module, args, out: F.linear(out, other))
+    try:
+        memory = op_counter.NeuromorphicMemoryAccessCounter()
+        with op_counter.ModuleCounterMode([memory], model=m):
+            m(x)
+        assert memory.get_counts()["Linear"]["weight_read_bytes"] == (6 + 12) * 4
+        ignored = op_counter.estimate_simple_energy(
+            m,
+            x,
+            config=op_counter.SimpleEnergyConfig(
+                strict=True, extra_ignore_modules=[nn.Linear]
+            ),
+        )
+        assert ignored.energy_total_pj == 0
+        assert ignored.warnings == []
+    finally:
+        handle.remove()
+    assert not m._forward_hooks
+
+
+def test_strict_inference_allows_identity_dropout_and_noop_dtype_conversion():
+    class Identity(nn.Module):
+        def forward(self, x):
+            return F.dropout(x.float(), training=False)
+
+    x = torch.ones(2)
+    with torch.inference_mode():
+        report = op_counter.estimate_simple_energy(
+            Identity(), x, config=op_counter.SimpleEnergyConfig(strict=True)
+        )
+        assert report.energy_total_pj == 0
+        with pytest.raises(RuntimeError, match="conversion"):
+            op_counter.estimate_simple_energy(
+                Identity(),
+                x.double(),
+                config=op_counter.SimpleEnergyConfig(strict=True),
+            )
+        assert op_counter.estimate_lemaire_energy(nn.Dropout().eval(), x).total_pj == 0
+
+
+def test_explicit_linear_overload_preserves_operand_roles_when_decomposed():
+    class Direct(nn.Linear):
+        def forward(self, x):
+            return torch.ops.aten.linear.default(x, self.weight, self.bias)
+
+    m = Direct(2, 3)
+    x = torch.tensor([[1.0, 0.0]])
+    report = op_counter.estimate_simple_energy(
+        m, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert report.counts["memory_access_bytes"] == 24
+    assert op_counter.estimate_lemaire_energy(m, x).counts["read_params_bytes"] == 24
+
+
+def test_only_an_executed_bias_add_uses_the_declared_bias():
+    class NestedLinearInput(torch.Tensor):
+        @classmethod
+        def __torch_function__(cls, func, types, args=(), kwargs=None):
+            if func is not F.linear:
+                return super().__torch_function__(func, types, args, kwargs or {})
+            x, weight, bias = args
+            x = x.as_subclass(torch.Tensor)
+            F.linear(x[:1], weight)
+            if x.shape[1] == bias.numel():
+                return x + bias
+            return bias + F.linear(x, weight)
+
+    model = nn.Linear(2, 3).eval()
+    model.bias = nn.Parameter(model.bias.half())
+    x = torch.full((8, 2), 0.25).as_subclass(NestedLinearInput)
+    simple = op_counter.estimate_simple_energy(
+        model, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert simple.counts["bias_read_bytes"] == 8 * 3 * 2
+    paper = op_counter.estimate_lemaire_energy(model, x)
+    assert paper.counts["ac"] == 8 * 3
+    assert paper.counts["read_params_bytes"] == (9 * 2 * 3 + 8 * 3) * 4
+
+    # An unrelated add must not increase the preceding projection's SRAM cost.
+    unrelated = torch.full((8, 3), 0.25).as_subclass(NestedLinearInput)
+    with pytest.raises(ValueError, match="aten.add"):
+        op_counter.estimate_lemaire_energy(nn.Linear(3, 3), unrelated)
+
+
+def test_linear_override_cannot_hide_scaled_or_unidentified_bias():
+    class Override(torch.Tensor):
+        @classmethod
+        def __torch_function__(cls, func, types, args=(), kwargs=None):
+            if func is not F.linear:
+                return super().__torch_function__(func, types, args, kwargs or {})
+            x, weight, bias = args
+            x = x.as_subclass(torch.Tensor)
+            if x.ndim == 2:
+                return F.linear(x, weight).add_(bias, alpha=2)
+            return F.linear(x, weight) + torch.ones_like(bias)
+
+    model = nn.Linear(2, 3)
+    with pytest.raises(ValueError, match="aten.add_"):
+        op_counter.estimate_lemaire_energy(
+            model, torch.rand(2, 2).as_subclass(Override)
+        )
+    x = torch.rand(4, 3, 2).transpose(0, 1).as_subclass(Override)
+    report = op_counter.estimate_simple_energy(model, x)
+    assert report.counts["bias_read_bytes"] == 0
+    assert any("unresolved linear bias" in msg for msg in report.warnings)
+
+
+def test_registered_neuron_state_does_not_prove_compute_coverage():
+    model = neuron.IFNode(step_mode="m").eval()
+    x = torch.ones(3, 2, 4)
+    with torch.inference_mode():
+        report = op_counter.estimate_simple_energy(model, x)
+        assert report.counts["neuron_state_read_bytes"] == x.numel() * x.element_size()
+        assert any(
+            "sj_if.forward" in msg and "compute" in msg for msg in report.warnings
+        )
+        with pytest.raises(RuntimeError, match="sj_if.forward"):
+            op_counter.estimate_simple_energy(
+                neuron.IFNode(step_mode="m").eval(),
+                x,
+                config=op_counter.SimpleEnergyConfig(strict=True),
+            )
+
+
+def test_simple_profiler_excludes_backward_products():
+    m = nn.Linear(2, 3)
+    x = torch.full((1, 2), 0.25, requires_grad=True)
+    expected = op_counter.estimate_simple_energy(m, x).counts
+    profiler = op_counter.SimpleEnergyProfiler(
+        config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    profiler.bind_model(m)
+    with profiler:
+        m(x).backward(torch.ones(1, 3))
+    assert profiler.get_report().counts == expected
+
+
+def test_failure_after_aborted_backward_uses_current_scope():
+    def fail(grad):
+        raise RuntimeError("aborted backward")
+
+    model = nn.Linear(2, 3)
+    profiler = op_counter.SimpleEnergyProfiler()
+    profiler.bind_model(model)
+    x, other = torch.ones(1, 2), torch.ones(4, 4)
+    with profiler:
+        y = model(x)
+        y.register_hook(fail)
+        with pytest.raises(RuntimeError, match="aborted"):
+            y.backward(torch.ones_like(y))
+        with pytest.raises(RuntimeError):
+            torch.mm(x, other)
+    assert any(
+        msg.startswith("Global: aten.mm") for msg in profiler.get_report().warnings
+    )

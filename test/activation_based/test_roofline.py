@@ -349,3 +349,178 @@ def test_max_pool2d_backward_memory_reads_indices():
         + indices.numel() * indices.element_size()
         + x.numel() * x.element_size()
     )
+
+
+def test_reentrant_scope_and_caught_failure_preserve_outer_counts():
+    class Nested(nn.Module):
+        def forward(self, x, depth):
+            if depth:
+                return self(x, depth - 1) + x
+            return x + x
+
+    ignored = nn.Linear(2, 3)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[nn.Linear])
+    nested = Nested()
+    x = torch.ones(1, 4)
+    with op_counter.DispatchCounterMode([counter]):
+        with pytest.raises(RuntimeError):
+            ignored(x)
+        nested(x, 1)
+    assert counter.get_counts()["Nested"][torch.ops.aten.add.Tensor] == 8
+    assert counter.get_total() == 8
+    assert not ignored._forward_hooks and not nested._forward_hooks
+
+
+def test_module_mode_composes_custom_rules_with_dispatch_memory():
+    model = nn.Linear(2, 3)
+    memory = op_counter.NeuromorphicMemoryAccessCounter()
+    layer = _LinearModuleCounter()
+    with op_counter.ModuleCounterMode([layer, memory], model=model, strict=True):
+        model(torch.tensor([[1.0, 0.0]]))
+    assert layer.get_total() == 3
+    assert memory.get_total() == 24
+
+
+def test_logical_memory_only_observes_forward_with_backward_in_scope():
+    model = nn.Linear(2, 3)
+    x = torch.tensor([[1.0, 0.0]], requires_grad=True)
+    memory = op_counter.NeuromorphicMemoryAccessCounter()
+    with op_counter.ModuleCounterMode([memory], model=model, strict=True) as mode:
+        model(x).sum().backward()
+    assert memory.get_total() == 24
+    assert mode.get_unsupported(memory) == {}
+
+
+@pytest.mark.parametrize("transposed", [False, True])
+@pytest.mark.parametrize(
+    "grad_x, grad_weight", [(True, False), (False, True), (True, True)]
+)
+def test_grouped_convolution_backward_flops_per_requested_gradient(
+    transposed, grad_x, grad_weight
+):
+    conv = nn.ConvTranspose2d if transposed else nn.Conv2d
+    m = conv(4, 6, 3, groups=2)
+    m.weight.requires_grad_(grad_weight)
+    x = torch.ones(1, 4, 5, 5, requires_grad=grad_x)
+    y = m(x)
+    grad = torch.ones_like(y)
+    counter = op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([counter]):
+        y.backward(grad)
+    # Each of the 3x3 taps connects 4 input and 6 output channels in 2 groups.
+    sites = 5 * 5 if transposed else 3 * 3
+    products = sites * 3 * 3 * 4 * 6 // 2
+    expected = 2 * products * (grad_x + grad_weight) + y.numel() - 6
+    assert (
+        counter.get_counts()["Global"][torch.ops.aten.convolution_backward.default]
+        == expected
+    )
+
+
+@pytest.mark.parametrize("functional_grad", [False, True])
+def test_inner_backward_keeps_ignored_forward_scope(functional_grad):
+    class Branch(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(2, 3)
+
+        def forward(self, x):
+            y = self.fc(input=x)
+            if functional_grad:
+                torch.autograd.grad(y.sum(), x)
+            else:
+                y.sum().backward()
+            return self.fc(x)
+
+    m = Branch()
+    x = torch.rand(2, 2, requires_grad=True)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Branch])
+    with op_counter.DispatchCounterMode([counter]):
+        m(x)
+        x + x
+    assert counter.get_total() == x.numel()
+
+
+def test_multiple_leaf_inputs_support_repeated_and_selective_gradients():
+    class Pair(nn.Module):
+        def forward(self, x, y):
+            return x.square() + y.square()
+
+    x, y = (torch.randn(2, requires_grad=True) for _ in range(2))
+    grad = torch.ones_like(x)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Pair])
+    with op_counter.DispatchCounterMode([counter]):
+        out = Pair()(x, y)
+        (first,) = torch.autograd.grad(out, (x,), grad, retain_graph=True)
+        _, second = torch.autograd.grad(out, (x, y), grad)
+        torch.autograd.grad(Pair()(x * 2, y * 3), x, grad)
+    # Two forward multiplies, then only the requested upstream gradient.
+    assert counter.get_total() == 3 * x.numel()
+    torch.testing.assert_close(first, 2 * x)
+    torch.testing.assert_close(second, 2 * y)
+
+
+def test_custom_counter_probes_are_invisible_to_dispatch():
+    model = nn.Linear(2, 3, bias=False)
+    x = torch.tensor([[1.0, 0.0]])
+
+    def probe(*args):
+        return torch.nn.functional.linear(x, model.weight).numel()
+
+    layer = op_counter.ModuleCounter()
+    layer.rules[("forward", nn.Linear)] = probe
+    function = op_counter.BaseCounter()
+    function.rules[torch.nn.functional.linear] = probe
+    memory = op_counter.NeuromorphicMemoryAccessCounter()
+    flops = op_counter.FlopCounter()
+    with torch.no_grad(), op_counter.DispatchCounterMode([flops]):
+        with op_counter.ModuleCounterMode([memory, layer], model=model):
+            model(x)
+        with op_counter.FunctionCounterMode([function]):
+            model(x)
+    assert layer.get_total() == function.get_total() == 3
+    assert memory.get_total() == 12
+    assert flops.get_total() == 2 * (2 * 2 * 3)
+
+
+def test_caught_backward_failure_does_not_hide_next_operation():
+    def fail(grad):
+        raise RuntimeError("aborted backward")
+
+    x = torch.rand(2, 2, requires_grad=True)
+    model = nn.Linear(2, 3)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[nn.Linear])
+    with op_counter.DispatchCounterMode([counter]):
+        y = model(x)
+        y.register_hook(fail)
+        with pytest.raises(RuntimeError, match="aborted"):
+            y.backward(torch.ones_like(y))
+        x + x
+    assert counter.get_total() == x.numel()
+
+
+@pytest.mark.parametrize("abort", [False, True])
+def test_nested_backward_restores_ignored_outer_gradient_scope(abort):
+    def fail(grad):
+        raise RuntimeError("inner backward")
+
+    model = nn.Linear(2, 2)
+    x = torch.full((2, 2), 0.25, requires_grad=True)
+    grad = torch.ones_like(x)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[nn.Linear])
+    with op_counter.DispatchCounterMode([counter]):
+        outer = model(x)
+        inner = nn.Identity()(x * 3)
+
+        def nested(g):
+            if abort:
+                inner.register_hook(fail)
+                with pytest.raises(RuntimeError, match="inner backward"):
+                    inner.backward(grad)
+            else:
+                inner.backward(grad)
+            return g
+
+        outer.register_hook(nested)
+        outer.backward(grad)
+    assert counter.get_counts()["Global"].get(torch.ops.aten.mm.default, 0) == 0

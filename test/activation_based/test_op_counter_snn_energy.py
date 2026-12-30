@@ -3,6 +3,7 @@ import warnings
 import pytest
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from spikingjelly.activation_based import functional, layer, neuron, op_counter
 
@@ -538,3 +539,48 @@ def test_lemaire_strict_accepts_modules_without_arithmetic(stateless):
 
     assert report.total_pj == expected.total_pj
     assert report.warnings == []
+
+
+@pytest.mark.parametrize("conv", [False, True])
+@pytest.mark.parametrize("binary", [False, True])
+def test_lemaire_functional_projections_match_layer_costs(conv, binary):
+    class Direct(nn.Module):
+        def __init__(self, m):
+            super().__init__()
+            self.weight, self.bias = m.weight, m.bias
+
+        def forward(self, x):
+            if conv:
+                return F.conv2d(
+                    x, self.weight, self.bias, stride=[2], padding=[1], groups=2
+                )
+            return F.linear(x, self.weight, self.bias)
+
+    m = nn.Conv2d(2, 4, 3, stride=2, padding=1, groups=2) if conv else nn.Linear(2, 3)
+    x = torch.zeros(2, 2, 5, 5) if conv else torch.zeros(2, 4, 2).transpose(0, 1)
+    if binary:
+        x[0, 0] = 1
+    else:
+        x.fill_(0.5)
+    reference = op_counter.estimate_lemaire_energy(m, x)
+    for context in (torch.no_grad(), torch.inference_mode()):
+        with context:
+            actual = op_counter.estimate_lemaire_energy(Direct(m), x)
+        assert actual.counts == reference.counts
+        assert actual.buffer_sizes_bytes == reference.buffer_sizes_bytes
+        assert actual.breakdown_pj == reference.breakdown_pj
+        assert actual.warnings == []
+
+
+def test_lemaire_shared_weight_is_charged_per_call_without_unused_parameters():
+    class Twice(nn.Linear):
+        def forward(self, x):
+            return F.linear(F.linear(x, self.weight), self.weight)
+
+    m = Twice(2, 2)
+    with torch.no_grad():
+        m.weight.fill_(0.25)
+    report = op_counter.estimate_lemaire_energy(m, torch.full((1, 2), 0.5))
+    assert report.counts["mac"] == 8
+    assert report.counts["read_params_bytes"] == 8 * 4
+    assert report.buffer_sizes_bytes["params_buffer_bytes"] == 4 * 4

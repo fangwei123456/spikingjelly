@@ -10,6 +10,7 @@ import torch.nn as nn
 from torch.overrides import resolve_name
 
 from ..neuron.base_node import BaseNode
+from ._aten import _REGISTERED_NEURON_STATES, _TO_OPS, _is_identity
 from ._sparse_memory import active_element_count, dense_bytes, is_sparse_access_tensor
 from .base import BaseCounter, _collect_tensors
 
@@ -102,18 +103,7 @@ _STATE_COPY_OPS = {
     aten.clone.default,
     aten.copy_.default,
     aten._to_copy.default,
-}
-
-_REGISTERED_NEURON_STATES = {
-    "sj_if": (1,),
-    "sj_lif": (1,),
-    "sj_plif": (1,),
-    "sj_qif": (1,),
-    "sj_eif": (1,),
-    "sj_izhikevich": (1, 2),
-    "sj_ilif": (1,),
-    "sj_activation_aware_if": (1,),
-    "sj_stbif": (1, 2),
+    *_TO_OPS,
 }
 
 
@@ -351,13 +341,8 @@ class NeuronStateCounter(BaseCounter):
             return 0
 
         op_name = resolve_name(func)
-        namespace = op_name.split(".", 1)[0]
-        state_positions = _REGISTERED_NEURON_STATES.get(namespace)
-        if (
-            state_positions is not None
-            and op_name.endswith(".forward.default")
-            and args[0].device.type == "cuda"
-        ):
+        state_positions = _REGISTERED_NEURON_STATES.get(op_name)
+        if state_positions is not None:
             x_seq = args[0]
             steps = int(x_seq.shape[0])
             state_bytes = sum(dense_bytes(args[index]) for index in state_positions)
@@ -417,7 +402,7 @@ class NeuronStateCounter(BaseCounter):
             if breakdown is not None:
                 return self._store_breakdown(breakdown)
 
-        if op_name.startswith(_IGNORED_OP_PREFIXES):
+        if op_name.startswith(_IGNORED_OP_PREFIXES) or _is_identity(func, args, out):
             self._pending_metrics = None
             self._pending_projection = None
             return 0

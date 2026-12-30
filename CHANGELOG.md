@@ -161,7 +161,11 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 #### spikingjelly.activation_based.op_counter
 
-- Simple Energy counts each executed linear or convolution projection once, including functional calls, and excludes its own probes. Recompute affected energy comparisons.
+- Simple Energy, Lemaire and logical memory now count supported module and functional projections once per execution. Recompute affected comparisons.
+- SpikeSim now counts functional Conv2d inference stages with gradients disabled.
+- FLOP, memory and arithmetic counters now recognize native inference projections and BatchNorm. Grouped convolution FLOPs follow the requested gradients.
+- NeuronState counts registered neuron operators on CPU as well as CUDA. NeuroMC reports soma forward events with `source="trace"`.
+- Manual Simple Energy profiles now exclude autograd backward operations. Use NeuroMC for supported training stages.
 - Simple Energy now reports missing costs even when other operations were counted. Use `strict=False` (the default) for partial estimates with warnings.
 - Empty reductions now contribute zero additions to `ACCounter` and Simple Energy.
 - NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.

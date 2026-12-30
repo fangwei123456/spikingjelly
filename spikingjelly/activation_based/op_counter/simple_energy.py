@@ -10,28 +10,14 @@ from typing import Any
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from torch.overrides import TorchFunctionMode
 
 from spikingjelly.logger import logger
 
-from ..neuron.base_node import BaseNode
+from ._aten import _BIAS_ADD_OPS, _PROJECTION_OPS, _TO_OPS
 from .ac import ACCounter
-from .base import (
-    _CONVOLUTION_OPS,
-    _MATRIX_OPS,
-    _PROJECTION_OPS,
-    DispatchCounterMode,
-    EnergyModelInfo,
-    call_model,
-    is_binary_tensor,
-)
+from .base import EnergyModelInfo, call_model
 from .mac import MACCounter
-from .neuromorphic_memory_access import (
-    NeuromorphicMemoryAccessCounter,
-    _linear_weight_uses,
-    _spike_conv_weight_uses_from_tensors,
-)
+from .neuromorphic_memory_access import NeuromorphicMemoryAccessCounter, _MemoryMode
 from .synop import SynOpCounter
 
 
@@ -58,113 +44,18 @@ _SIMPLE_MODEL_INFO = EnergyModelInfo(
 
 aten = torch.ops.aten
 
-# Exclude only known layout, allocation, padding and signal movement operations.
-_EXCLUDED_ATEN = {
-    aten._unsafe_view.default,
-    aten.alias.default,
-    aten.as_strided.default,
-    aten.as_strided_.default,
-    aten.cat.default,
-    aten.chunk.default,
-    aten.clone.default,
-    aten.constant_pad_nd.default,
-    aten.contiguous.default,
-    aten.detach.default,
-    aten.empty.memory_format,
-    aten.empty_like.default,
-    aten.empty_strided.default,
-    aten.expand.default,
-    aten.expand_as.default,
-    aten.flatten.using_ints,
-    aten.full.default,
-    aten.full_like.default,
-    aten.lift_fresh.default,
-    aten.movedim.int,
-    aten.movedim.intlist,
-    aten.narrow.default,
-    aten.new_empty.default,
-    aten.new_empty_strided.default,
-    aten.new_ones.default,
-    aten.new_zeros.default,
-    aten.ones.default,
-    aten.ones_like.default,
-    aten.permute.default,
-    aten.ravel.default,
-    aten.reflection_pad1d.default,
-    aten.reflection_pad2d.default,
-    aten.reflection_pad3d.default,
-    aten.replication_pad1d.default,
-    aten.replication_pad2d.default,
-    aten.replication_pad3d.default,
-    aten.reshape.default,
-    aten.reshape_as.default,
-    aten.select.int,
-    aten.slice.Tensor,
-    aten.split.Tensor,
-    aten.split_with_sizes.default,
-    aten.squeeze.default,
-    aten.squeeze.dim,
-    aten.squeeze.dims,
-    aten.squeeze_.default,
-    aten.squeeze_.dim,
-    aten.squeeze_.dims,
-    aten.stack.default,
-    aten.swapaxes.default,
-    aten.swapdims.default,
-    aten.t.default,
-    aten.t_.default,
-    aten.transpose.int,
-    aten.transpose_.default,
-    aten.unbind.int,
-    aten.unflatten.int,
-    aten.unfold.default,
-    aten.unsqueeze.default,
-    aten.unsqueeze_.default,
-    aten.view.default,
-    aten.view.dtype,
-    aten.view_as.default,
-    aten.zeros.default,
-    aten.zeros_like.default,
-}
 
-
-class _LinearContext(TorchFunctionMode):
-    # None outside F.linear, otherwise whether this call supplies a bias.
-    has_bias: bool | None = None
-
-    def __torch_function__(self, func, types, args=(), kwargs=None):
-        kwargs = kwargs or {}
-        if func is not F.linear:
-            return func(*args, **kwargs)
-        previous = self.has_bias
-        self.has_bias = (args[2] if len(args) > 2 else kwargs.get("bias")) is not None
-        try:
-            return func(*args, **kwargs)
-        finally:
-            self.has_bias = previous
-
-
-@dataclass
-class _StateCall:
-    scopes: set[str]
-    steps: int
-    op: Any = None
-    tensors: tuple[tuple[int, int], ...] | None = None
-
-
-class _SimpleDispatchMode(DispatchCounterMode):
+class _SimpleDispatchMode(_MemoryMode):
     def __init__(self, profiler):
         super().__init__(
-            [profiler.mac_counter, profiler.ac_counter, profiler.synop_counter]
+            profiler.memory_counter,
+            [profiler.mac_counter, profiler.ac_counter, profiler.synop_counter],
         )
         self.profiler = profiler
-        self.memory = profiler.memory_counter
-        self.linear = _LinearContext()
-        self._active_states: dict[BaseNode, _StateCall] = {}
 
     def _missing(self, op, reason, scopes=None):
         if scopes is None:
-            scopes = self.module_tracker.parents
+            _, scopes = self.module_tracker._current_scopes()
         scope = max(scopes, key=lambda s: (s != "Global", s.count("."), len(s), s))
         self.profiler._issues[(scope, str(op), reason)] += 1
 
@@ -174,130 +65,39 @@ class _SimpleDispatchMode(DispatchCounterMode):
         else:
             self.profiler._seen_execution = True
 
-    def _enter_state(self, module, args, kwargs):
-        if self._is_ignored(self.memory, self.module_tracker.active_modules):
-            return
-        x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
-        steps = x.shape[0] if module.step_mode == "m" else 1
-        self._active_states[module] = _StateCall(
-            self.module_tracker.parents.copy(), steps
-        )
-
-    def _exit_state(self, module, args, out):
-        call = self._active_states.pop(module, None)
-        if call is None:
-            return
-        if out is None and sys.exception() is not None:
-            call.tensors = ()
-            self._missing(
-                type(module).__name__, "interrupted state update", call.scopes
-            )
-            return
-        call.tensors = tuple(
-            (t.numel(), t.element_size())
-            for t in module.memories()
-            if torch.is_tensor(t)
-        )
-        if call.tensors and call.op is None:
-            self._missing(
-                type(module).__name__,
-                "state memory: no observable operation",
-                call.scopes,
-            )
-
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        kwargs = kwargs or {}
         try:
-            out = func(*args, **kwargs)
-            # An enclosing dispatch counter must see the model, not our probes.
-            with torch._C._ExcludeDispatchKeyGuard(
-                torch._C.DispatchKeySet(torch._C.DispatchKey.Python)
-            ):
-                self._observe(func, args, kwargs, out)
-            return out
+            out = super().__torch_dispatch__(func, types, args, kwargs)
         except Exception:
             self._missing(func, "interrupted operation")
             raise
-
-    def _observe(self, func, args, kwargs, out):
         self.profiler._seen_execution = True
-        in_linear = self.linear.has_bias is not None
-        if self._is_ignored(
-            self.memory,
-            self.module_tracker.active_modules,
-            projection=in_linear or func in _PROJECTION_OPS,
-        ):
-            return
-        for call in self._active_states.values():
-            if call.op is None:
-                call.op = func
-                self.profiler._state_events.append(call)
+        return out
 
-        if func in _EXCLUDED_ATEN:
-            return
+    def _observe(self, func, args, kwargs, out, split_bias):
+        super()._observe(func, args, kwargs, out, split_bias)
         mac, ac = self.profiler.mac_counter, self.profiler.ac_counter
         if mac.has_rule(func) or ac.has_rule(func):
-            self._record_counts(func, args, kwargs, out)
             if kwargs.get("alpha", 1) != 1 or kwargs.get("beta", 1) not in (0, 1):
                 self._missing(func, "compute: unsupported alpha/beta")
-        elif func in (aten.copy_.default, aten._to_copy.default):
+        elif func in _TO_OPS or func in (aten.copy_.default, aten._to_copy.default):
             self._missing(func, "copy or precision conversion")
         else:
             self._missing(func, "compute")
 
-        if func in _CONVOLUTION_OPS:
-            x, weight = args[:2]
-            bias = args[2] if len(args) > 2 else None
-            if func is aten.convolution.default:
-                stride, padding, dilation, transposed, _, groups = args[3:9]
-                if transposed:
-                    self._missing(func, "parameter memory: transposed convolution")
-                    return
-            else:
-                stride = args[3] if len(args) > 3 else 1
-                padding = args[4] if len(args) > 4 else 0
-                dilation = args[5] if len(args) > 5 else 1
-                groups = args[6] if len(args) > 6 else 1
-            if is_binary_tensor(x):
-                uses = _spike_conv_weight_uses_from_tensors(
-                    x, weight, stride, padding, dilation, groups
-                )
-            else:
-                uses = out.numel() * math.prod(weight.shape[1:])
-        elif func in _MATRIX_OPS:
-            if func is aten.linear.default:
-                x, weight = args[:2]
-                bias = args[2] if len(args) > 2 else None
-                fanout = weight.shape[0] if weight.ndim == 2 else 1
-            elif in_linear:
-                if func in (aten.addmm.default, aten.baddbmm.default):
-                    bias, x, weight = args[:3]
-                else:
-                    x, weight = args[:2]
-                    bias = None
-                fanout = weight.shape[-1] if weight.ndim > 1 else 1
-            else:
-                self._missing(
-                    func, "parameter memory: operand roles are not established"
-                )
-                return
-            uses = _linear_weight_uses(x, out, fanout)
-        elif self.linear.has_bias and func in (aten.add.Tensor, aten.add_.Tensor):
-            # Non-contiguous inputs can lower to mm followed by a separate bias add.
-            weight, bias, uses = None, args[1], 0
-        else:
-            if func is aten.native_batch_norm.default:
-                if any(t is not None for t in args[1:3]):
-                    self._missing(func, "parameter memory")
-                if any(t is not None for t in args[3:5]):
-                    self._missing(func, "persistent buffer memory")
-            elif func is aten.embedding.default or any(
-                isinstance(t, nn.Parameter) for t in args
-            ):
-                self._missing(func, "parameter memory")
+        if func in _PROJECTION_OPS or (
+            func in _BIAS_ADD_OPS and self.linear.bias is not None
+        ):
             return
-        value = self.memory._parameter_reads(weight, bias, out, uses)
-        self.profiler._record_memory(self.module_tracker.parents, func, value)
+        if func in (aten.native_batch_norm.default, aten.batch_norm.default):
+            if any(t is not None for t in args[1:3]):
+                self._missing(func, "parameter memory")
+            if any(t is not None for t in args[3:5]):
+                self._missing(func, "persistent buffer memory")
+        elif func is aten.embedding.default or any(
+            isinstance(t, nn.Parameter) for t in args
+        ):
+            self._missing(func, "parameter memory")
 
 
 @dataclass
@@ -551,6 +351,7 @@ class SimpleEnergyProfiler:
 
         Simple Energy 按 ATen 事件统计计算和访存。函数观察器标记线性投影的
         权重和偏置，模块钩子提供作用域、时间步和状态大小。
+        仅统计前向操作。若神经元只暴露状态读写而隐藏内部算术，报告会注明缺少计算成本。
 
         先调用 ``bind_model(model)``，再在上下文内执行前向传播，退出后调用
         ``get_report()``。每次进入上下文会清空上次的计数和告警，模型状态由调用者管理。
@@ -566,7 +367,9 @@ class SimpleEnergyProfiler:
 
         Simple Energy counts compute and memory from ATen events. Function mode
         identifies linear weights and biases. Module hooks supply scopes, step
-        counts and state sizes.
+        counts and state sizes. Only forward operations count. When a neuron
+        exposes its state traffic but hides its arithmetic, the report flags
+        missing compute costs.
 
         Call ``bind_model(model)``, run the forward pass in the context, then call
         ``get_report()``. Each entry clears previous counts and warnings. The
@@ -584,7 +387,6 @@ class SimpleEnergyProfiler:
             extra_ignore_modules=ignore_modules
         )
         self._issues: Counter[tuple[str, str, str]] = Counter()
-        self._state_events: list[_StateCall] = []
         self._seen_execution = False
         self._contexts: ExitStack | None = None
         self._model: nn.Module | None = None
@@ -641,27 +443,16 @@ class SimpleEnergyProfiler:
         ):
             counter.reset()
         self._issues.clear()
-        self._state_events.clear()
         self._seen_execution = False
         self._summary_logged = False
         with ExitStack() as stack:
-            mode = stack.enter_context(_SimpleDispatchMode(self))
-            stack.enter_context(mode.linear)
+            mode = _SimpleDispatchMode(self)
+            stack.enter_context(mode.profile(self._model, bound_only=False))
             stack.enter_context(
                 self._model.register_forward_hook(
                     mode._mark_execution, always_call=True
                 )
             )
-            for module in self._model.modules():
-                if isinstance(module, BaseNode):
-                    stack.enter_context(
-                        module.register_forward_pre_hook(
-                            mode._enter_state, with_kwargs=True
-                        )
-                    )
-                    stack.enter_context(
-                        module.register_forward_hook(mode._exit_state, always_call=True)
-                    )
             self._contexts = stack.pop_all()
         return self
 
@@ -670,27 +461,8 @@ class SimpleEnergyProfiler:
             return self._contexts.__exit__(exc_type, exc, tb)
         finally:
             self._contexts = None
-            self._resolve_state_events()
             if exc_type is not None:
                 self._issues[("Global", "execution", "interrupted profile")] += 1
-
-    def _record_memory(self, scopes, func, value):
-        for scope in scopes:
-            self.memory_counter.record(scope, func, value)
-        self.memory_counter.finalize_record()
-
-    def _resolve_state_events(self):
-        # Lazy states only have their final shape and dtype after forward returns.
-        pending = []
-        for call in self._state_events:
-            if call.tensors is None:
-                pending.append(call)
-            elif call.tensors:
-                size = call.steps * sum(n * width for n, width in call.tensors)
-                self._record_memory(
-                    call.scopes, call.op, self.memory_counter._state_access(size)
-                )
-        self._state_events = pending
 
     def get_report(self) -> SimpleEnergyReport:
         r"""
@@ -725,7 +497,6 @@ class SimpleEnergyProfiler:
         :raises RuntimeError: Strict mode encounters uncovered components, an empty
             execution or an interrupted execution.
         """
-        self._resolve_state_events()
         mac = self.mac_counter.get_total()
         ac = self.ac_counter.get_total()
         synop = self.synop_counter.get_total()

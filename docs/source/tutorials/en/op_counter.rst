@@ -17,11 +17,16 @@ Overview
 Runtime Counting Modes
 ----------------------
 
-``op_counter`` observes runtime calls through three context managers:
+Built-in counters use the ATen operations that PyTorch actually executes.
+A module and its underlying function share one count. Reusing a weight in two
+calls incurs two charges. Each event appears in ``Global`` and in its enclosing
+scopes. Use ``Global`` for the total to avoid adding the same event twice.
 
-* ``DispatchCounterMode`` intercepts ATen operators;
-* ``FunctionCounterMode`` intercepts ``torch.*`` functions;
-* ``ModuleCounterMode`` records executed ``nn.Module`` forward and backward events.
+Choose the context manager according to what you want to observe.
+
+* ``DispatchCounterMode`` intercepts ATen operators.
+* ``FunctionCounterMode`` runs custom rules for ``torch.*`` functions.
+* ``ModuleCounterMode`` binds a counter to a model and supports custom module rules.
 
 The modes observe calls inside their contexts. The model still runs normally,
 so its neuron state and training buffers can change. Multiple counters can observe
@@ -83,7 +88,13 @@ operators.
 Using ``ModuleCounterMode``
 ---------------------------
 
-Module-counter rule keys are ``("forward" | "backward", module_type)``.
+The built-in ``NeuromorphicMemoryAccessCounter`` observes forward ATen calls in
+the bound model, including functional projections. Hooks identify the active
+modules, time steps and state sizes. A bare matrix product can lack evidence
+of a weight operand. In that case the counter records an unsupported event
+or raises with ``strict=True``.
+
+Custom module-counter rule keys are ``("forward" | "backward", module_type)``.
 ``ModuleCounterMode`` manages hooks, scopes, and exception cleanup, but does not
 reset counters. Scopes start with ``Global``, followed by the root module type
 and qualified child paths.
@@ -322,6 +333,11 @@ a report raises ``RuntimeError`` after the forward has updated the model.
 An empty or interrupted profile also fails this check. Identity and supported
 layout operations can return zero energy without warnings.
 
+An opaque neuron operator can expose state sizes while hiding the arithmetic.
+Simple reports this as missing compute. In a manual ``SimpleEnergyProfiler``
+context, forward operations such as loss construction count, but autograd
+backward operations are excluded.
+
 Raw matrix products and projections inside composite functions such as
 ``multi_head_attention_forward`` can lack weight or bias information.
 Simple reports the gap and omits uncertain parameter traffic. Coverage depends
@@ -334,7 +350,10 @@ Lemaire Analytical Inference Energy
 
 ``estimate_lemaire_energy`` runs one forward pass and maps synaptic operations,
 MAC/AC work, addressing, neuron state, and per-layer SRAM accesses to the
-Lemaire equations. Its main limits are:
+Lemaire equations. Both module and functional linear and convolution calls use
+the executed operands to size local parameter storage. A separate bias addition
+belongs to the same layer. A bare matrix product lacks a defined synaptic role
+and is rejected by default. The following limits apply.
 
 * forward inference only;
 * analytical estimation, not cycle-accurate hardware simulation;
@@ -378,6 +397,9 @@ and ``T=1``. For a convolution over four steps of two samples, ``B=8``.
 For a matrix product, ``B`` counts all rows across the batch. BatchNorm keeps
 the names ``bn.forward`` and ``bn.backward`` with ``source="trace"``.
 Multi-step BatchNorm keeps its time dimension for per-step statistics.
+A neuron call produces one ``soma.forward`` entry with ``source="trace"``.
+This includes recognized opaque neuron operators. The full backward hook
+provides the soma gradient boundary, with ``source="module"``.
 
 The author code uses ZigZag to derive MAC, partial-sum, and memory traffic from
 static workloads and mappings. SpikingJelly does not invoke ZigZag at runtime;
@@ -425,7 +447,10 @@ and zero-valued inputs do not reduce its energy. Its main limits are:
 
 * the model should be in ``eval`` mode; with the default ``strict=True``,
   unsupported Conv2d stages and empty reports fail;
-* only supported Conv2d forward stages enter the main energy path;
+* both ``nn.Conv2d`` and ``F.conv2d`` are counted with gradients disabled.
+  Grouped and transposed convolutions fall outside the model. Repeated
+  calls accumulate within a stage. Different kernel shapes in the same
+  scope use separate stage keys.
 * with the default ``activity_mode="dense"``, runtime spike sparsity does not reduce energy;
 * ``activity_mode="event"`` selects ``spikingjelly_spikesim_event_v1``
   model using SpikeSim constants and SpikingJelly's documented A/R/Z sparse formula;

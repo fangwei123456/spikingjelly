@@ -1,19 +1,12 @@
 from collections import defaultdict
 from typing import Any, Callable
 
-import torch
 import torch.nn as nn
 
-from .ac import (
-    _spike_addmm,
-    _spike_baddbmm,
-    _spike_bmm,
-    _spike_convolution,
-    _spike_mm,
-)
+from ._aten import _projection_rules
+from .ac import _spike_matrix, _spike_convolution
 from .base import BaseCounter
 
-aten = torch.ops.aten
 __all__ = ["SynOpCounter"]
 
 
@@ -45,7 +38,7 @@ class SynOpCounter(BaseCounter):
 
             ``SynOpCounter`` 只能统计前向传播期间的突触操作数量。部分专用于反向传播的算子还未覆盖。
 
-            目前，``SynOpCounter`` 支持的 aten 操作类型有限（mm、addmm、bmm、baddbmm、convolution）。
+            ``SynOpCounter`` 支持矩阵乘法、向量乘积、线性和卷积投影。
             如需添加新操作，可以使用 ``extra_rules`` 参数；也欢迎提交 pull request 来完善默认的 :attr:`rules`！
 
         :param extra_rules: 额外的操作规则，格式为 ``{aten_op: func}``，
@@ -75,7 +68,7 @@ class SynOpCounter(BaseCounter):
             ``SynOpCounter`` can only count SynOps during the forward pass. Some operators
             dedicated to backward pass are not yet covered.
 
-            Currently, ``SynOpCounter`` supports mm, addmm, bmm, baddbmm, and convolution.
+            ``SynOpCounter`` supports matrix and vector products, linear projections and convolutions.
             If you want to add new operations, use the ``extra_rules`` parameter.
             Welcome to submit a pull request to improve the default :attr:`rules`!
 
@@ -110,14 +103,7 @@ class SynOpCounter(BaseCounter):
             print(f"SynOp count: {counter.get_total()}")
         """
         self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {
-            aten.mm.default: _spike_mm,
-            aten.addmm.default: _spike_addmm,
-            aten.bmm.default: _spike_bmm,
-            aten.baddbmm.default: _spike_baddbmm,
-            aten.convolution.default: _spike_convolution,
-            # other aten ops do not involve SynOp operations
-        }
+        self.rules = _projection_rules(_spike_matrix, _spike_convolution)
         self.ignore_modules = []
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

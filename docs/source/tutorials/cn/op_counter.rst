@@ -14,11 +14,15 @@ English version: :doc:`../en/op_counter`
 运行时统计方式
 --------------
 
-``op_counter`` 通过三种上下文管理器观察运行时调用：
+内置计数器以 PyTorch 实际执行的 ATen 算子为准。模块和它调用的函数只计一次。
+共享权重的两次调用分别计数。每个事件同时记在 ``Global`` 和所属的各级作用域中，
+取总量时直接读取 ``Global``，避免重复相加。
 
-* ``DispatchCounterMode`` 拦截 ATen 算子；
-* ``FunctionCounterMode`` 拦截 ``torch.*`` 函数；
-* ``ModuleCounterMode`` 记录实际执行的 ``nn.Module`` 前向和反向事件。
+根据需要观察的对象选择上下文管理器。
+
+* ``DispatchCounterMode`` 拦截 ATen 算子。
+* ``FunctionCounterMode`` 对 ``torch.*`` 函数执行自定义规则。
+* ``ModuleCounterMode`` 将计数器绑定到模型，并支持自定义模块规则。
 
 这些模式观察上下文内的调用。模型仍正常执行，因此神经元状态和训练缓冲区可能
 变化。多个计数器可以统计同一次执行，并区分二值脉冲和稠密激活，反映输入稀疏度
@@ -78,7 +82,11 @@ English version: :doc:`../en/op_counter`
 使用 ``ModuleCounterMode``
 ----------------------------
 
-模块计数器的规则键为 ``("forward" | "backward", module_type)``。
+内置的 ``NeuromorphicMemoryAccessCounter`` 观察绑定模型前向执行的 ATen 算子，
+包括函数式投影。钩子提供活跃模块、时间步和状态大小。对于无法判定权重角色的
+裸矩阵乘法，计数器记录未支持事件，设置 ``strict=True`` 时直接报错。
+
+自定义模块计数器的规则键为 ``("forward" | "backward", module_type)``。
 ``ModuleCounterMode`` 管理钩子、作用域和异常清理，但不会自动重置计数器。作用域
 以 ``Global`` 开始，随后是根模块类型和完整的子模块路径。
 
@@ -305,6 +313,10 @@ Simple 按实际执行的 ATen 算子计数，模块钩子提供作用域和神�
 ``RuntimeError``，此时前向传播已经更新了模型状态。空执行或中断执行也会报错。
 Identity 和已支持的布局操作可以返回零能耗，不触发告警。
 
+不透明神经元算子可能只暴露状态大小，内部算术仍不可见，Simple 会报告计算缺项。
+手动使用 ``SimpleEnergyProfiler`` 时，上下文内的损失计算等前向操作也会计入，
+自动求导引擎执行的反向操作不计入。
+
 直接执行矩阵乘法或在 ``multi_head_attention_forward`` 等复合函数内执行投影时，
 分析器可能无法识别权重或偏置。Simple 会报告缺项，省略无法确定的参数访存。
 覆盖范围取决于 PyTorch 实际暴露的操作，使用 ``inference_mode()`` 时也可能变化。
@@ -315,7 +327,9 @@ Lemaire 解析式推理能耗
 ------------------------
 
 ``estimate_lemaire_energy`` 执行一次前向传播，再把突触操作、MAC/AC、寻址、
-神经元状态和逐层 SRAM 访问代入 Lemaire 解析式。主要限制如下：
+神经元状态和逐层 SRAM 访问代入 Lemaire 解析式。线性层与卷积层无论通过模块
+还是函数调用，都按实际操作数计算本地参数容量。单独执行的偏置加法归入同一层。
+裸矩阵乘法缺少明确的突触角色，默认会触发异常。估计时需注意以下限制。
 
 * 仅前向推理；
 * 是解析式估计，不是周期精确的硬件仿真；
@@ -348,7 +362,9 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 ``source="trace"``，``T=1``。例如，4 个时间步、每步 2 个样本合并执行卷积时，
 ``B=8``。矩阵乘法的 ``B`` 是各批次的总行数。BatchNorm 保留 ``bn.forward``
 和 ``bn.backward`` 名称，来源为 ``trace``。多步 BatchNorm 保留时间维，
-用于计算逐时间步的统计量。
+用于计算逐时间步的统计量。每次神经元调用对应一条 ``source="trace"`` 的
+``soma.forward`` 记录，包括已识别的不透明神经元算子。胞体梯度由完整反向钩子
+确定边界，来源为 ``source="module"``。
 
 作者代码以静态工作负载和映射为输入，由 ZigZag 计算 MAC、部分和与
 各级访存。SpikingJelly 不在运行时调用 ZigZag，而是把实际捕获的片段代入
@@ -389,7 +405,8 @@ SpikeSim 运行时能耗
 
 * 模型应处于 ``eval`` 模式；默认 ``strict=True``，未支持的 Conv2d 阶段或空报告
   直接报错；
-* 只统计受支持的 Conv2d 前向阶段，非 Conv2d 工作不进入主要能耗路径；
+* 关闭梯度后，``nn.Conv2d`` 和 ``F.conv2d`` 都可计数。模型不支持分组卷积和转置卷积。
+  重复调用累加到同一阶段。同一作用域内的不同卷积核形状使用独立阶段名。
 * 默认 ``activity_mode="dense"`` 时，运行时脉冲稀疏度不会降低能耗；
 * ``activity_mode="event"`` 对应 ``spikingjelly_spikesim_event_v1``，
   使用 SpikeSim 常量和本项目定义的 A/R/Z 稀疏公式；

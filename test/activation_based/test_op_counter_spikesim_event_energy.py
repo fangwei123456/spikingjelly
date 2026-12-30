@@ -466,3 +466,50 @@ def test_cuda_spikesim_event_matches_cpu_counts():
     assert cuda_report.counts == cpu_report.counts
     assert cuda_report.event_stats_by_stage == cpu_report.event_stats_by_stage
     assert cuda_report.energy_total_pj == pytest.approx(cpu_report.energy_total_pj)
+
+
+@pytest.mark.parametrize("activity", ["event", "dense"])
+def test_spikesim_functional_conv_and_inference_dispatch_match_module(activity):
+    m = nn.Conv2d(2, 4, 3, padding=1).eval()
+
+    class Direct(nn.Module):
+        def forward(self, x):
+            return torch.nn.functional.conv2d(x, m.weight, m.bias, padding=1)
+
+    x = torch.zeros(2, 2, 5, 5)
+    x[:, 0, 1, 1] = 1.0
+    config = op_counter.SpikeSimEnergyConfig(activity_mode=activity)
+    expected = op_counter.estimate_spikesim_energy(m, x, config=config)
+    for context in (torch.no_grad(), torch.inference_mode()):
+        with context:
+            actual = op_counter.estimate_spikesim_energy(
+                Direct().eval(), x, config=config
+            )
+        assert actual.energy_total_pj == pytest.approx(expected.energy_total_pj)
+        assert actual.stage_metadata["Direct"]["total_calls"] == 1
+        assert (
+            actual.event_stats_by_stage["Direct"]
+            == expected.event_stats_by_stage["Conv2d"]
+        )
+
+
+@pytest.mark.parametrize("activity", ["dense", "event"])
+def test_spikesim_prices_different_functional_geometries_in_one_scope(activity):
+    first = nn.Conv2d(2, 3, 1).eval()
+    second = nn.Conv2d(3, 4, 3, padding="same").eval()
+
+    class Direct(nn.Module):
+        def forward(self, x):
+            y = torch.nn.functional.conv2d(x, first.weight, first.bias)
+            return torch.nn.functional.conv2d(
+                y, second.weight, second.bias, stride=[1], padding="same", dilation=[1]
+            )
+
+    x = torch.ones(2, 2, 4, 4)
+    config = op_counter.SpikeSimEnergyConfig(activity_mode=activity)
+    reference = op_counter.estimate_spikesim_energy(
+        nn.Sequential(first, second).eval(), x, config=config
+    )
+    result = op_counter.estimate_spikesim_energy(Direct().eval(), x, config=config)
+    assert result.counts == reference.counts
+    assert result.energy_total_pj == pytest.approx(reference.energy_total_pj)

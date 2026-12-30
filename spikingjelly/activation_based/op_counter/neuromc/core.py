@@ -13,7 +13,22 @@ from torch.overrides import resolve_name
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils.hooks import RemovableHandle
 
-from ..base import EnergyModelInfo, ModuleCounter, ModuleCounterMode, call_model
+from ...neuron.base_node import BaseNode
+from .._aten import (
+    _REGISTERED_NEURON_STATES,
+    _is_identity,
+    _CONVOLUTION_OPS,
+    _SIGNAL_OPS,
+    _convolution_args,
+    _matrix_args,
+)
+from ..base import (
+    EnergyModelInfo,
+    ModuleCounter,
+    ModuleCounterMode,
+    _exclude_dispatch,
+    call_model,
+)
 from .config import MemoryHierarchyConfig
 from .mapping import _Fragment, _accumulate_memory, _map_base_memory
 from .utils import _is_spike
@@ -437,7 +452,8 @@ class _TraceMode(TorchDispatchMode):
         self.profiler._bind_forward_node()
         out = func(*args, **kwargs)
         if self.profiler._capture != "suspended":
-            self.profiler._record_aten(resolve_name(func), args, out)
+            with _exclude_dispatch():
+                self.profiler._record_aten(func, args, out)
         return out
 
 
@@ -458,7 +474,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
 
         对实际执行的操作应用固定的 NeuroMC 权重驻留映射和 v1 成本表。
         卷积、线性层和 BatchNorm 的前向与梯度计算仅按 ATen 调用计数。
-        模块钩子保留 BatchNorm 的时间维和神经元的状态更新信息。
+        每次神经元前向调用由实际派发的算子触发一条 ``soma.forward`` 记录。
+        钩子提供 BatchNorm 时间维、神经元输出形状和胞体反向边界。
 
         :param memory_config: 内存层次配置；``None`` 使用 ``neuromc_like_v1``
         :type memory_config: MemoryHierarchyConfig | None
@@ -471,8 +488,10 @@ class NeuroMCEnergyProfiler(ModuleCounter):
 
         Applies the fixed NeuroMC weight-stationary mapping and v1 cost tables
         to executed operations. ATen calls alone determine the forward and
-        gradient costs for convolutions, Linear and BatchNorm. Module hooks
-        preserve BatchNorm time dimensions and identify neuron state updates.
+        gradient costs for convolutions, Linear and BatchNorm. A dispatched
+        operation triggers one ``soma.forward`` record per neuron call. Hooks
+        supply BatchNorm time dimensions, neuron output shapes and the
+        complete soma backward boundary.
 
         :param memory_config: Memory hierarchy configuration. ``None`` selects
             ``neuromc_like_v1``
@@ -496,6 +515,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             tuple[int, int], tuple[RemovableHandle, list[tuple[str, int, bool]]]
         ] = {}
         self._bn_batches: list[tuple[nn.Module, tuple[int, int] | None]] = []
+        self._somas: list[tuple[BaseNode, _Fragment | None]] = []
         self._fragments: list[_Fragment] = []
         self._bound_model: nn.Module | None = None
         self._active = False
@@ -509,14 +529,11 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             raise RuntimeError(
                 "NeuroMCEnergyProfiler is already bound to a different model."
             )
-        from ...neuron.base_node import BaseNode
-
         for module in model.modules():
             if isinstance(module, nn.Conv3d):
                 raise ValueError("NeuroMC runtime does not support nn.Conv3d yet.")
         self._bound_model = model
         self.rules = {
-            ("forward", BaseNode): self._count_forward_module,
             ("backward", BaseNode): self._count_backward_module,
         }
 
@@ -540,6 +557,15 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         with ExitStack() as stack:
             stack.enter_context(ModuleCounterMode([self], model=self._bound_model))
             for module in self._bound_model.modules():
+                if isinstance(module, BaseNode):
+                    stack.enter_context(
+                        module.register_forward_pre_hook(self._enter_soma)
+                    )
+                    stack.enter_context(
+                        module.register_forward_hook(
+                            self._exit_soma, with_kwargs=True, always_call=True
+                        )
+                    )
                 if isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d)) and hasattr(
                     module, "step_mode"
                 ):
@@ -563,6 +589,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         try:
             return self._contexts.__exit__(exc_type, exc, tb)
         finally:
+            self._somas.clear()
             self._pending_forward = None
             self._forwards.clear()
             self._bound_model = None
@@ -697,25 +724,36 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         include_bn = self._stage_options.get(name, ("forward", False, True))[2]
         return "--" if include_bn else "without_bp_bn"
 
-    def _count_forward_module(
-        self,
-        module: nn.Module,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        out: Any,
-    ) -> int:
-        if not self._active or self._capture != "model":
-            return 0
-        stage = self._current_stage()
-        if self._stage_phase(stage) == "backward" and torch.is_grad_enabled():
-            return 0
-        x = (
-            args[0]
-            if args
-            else next(value for value in kwargs.values() if torch.is_tensor(value))
+    def _enter_soma(self, module, args):
+        if self._capture == "model" and self._stage_phase() == "forward":
+            self._somas.append((module, None))
+
+    def _exit_soma(self, module, args, kwargs, out):
+        if (
+            not self._somas
+            or self._somas[-1][0] is not module
+            or self._capture != "model"
+        ):
+            return
+        _, event = self._somas.pop()
+        if event is None or out is None:
+            self._incomplete = "soma forward without a completed dispatch event"
+            return
+        x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
+        output = out[0] if isinstance(out, (tuple, list)) else out
+        t, batch, c, spatial = _tensor_layout(output, module)
+        event.input_numel = _tensor_numel(x)
+        event.output_numel = _tensor_numel(output)
+        event.loop_dims = self._make_loop_dims(
+            batch_size=batch,
+            time_steps=t,
+            channels_in=c,
+            channels_out=c,
+            oy=max(prod(spatial), 1),
+            ox=1,
+            fy=1,
+            fx=1,
         )
-        self._fragments.append(self._make_soma_forward_fragment(stage, module, x, out))
-        return 0
 
     def _count_backward_module(
         self,
@@ -790,45 +828,6 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             mac_count=0,
         )
 
-    def _make_soma_forward_fragment(
-        self, stage: str, module: nn.Module | None, x, out
-    ) -> _Fragment:
-        b_type, t_type = self._stage_position(stage)
-        out_tensor = out[0] if isinstance(out, (tuple, list)) else out
-        if torch.is_tensor(out_tensor):
-            t, batch, c, spatial = _tensor_layout(out_tensor, module)
-            spatial_prod = max(prod(spatial), 1) if spatial else 1
-        else:
-            t, batch, c, spatial_prod = 1, 1, 1, 1
-        loop_dims = self._make_loop_dims(
-            batch_size=batch,
-            time_steps=t,
-            channels_in=c,
-            channels_out=c,
-            oy=spatial_prod,
-            ox=1,
-            fy=1,
-            fx=1,
-        )
-        return _Fragment(
-            stage=stage,
-            phase="forward",
-            op_name="soma.forward",
-            core_type="fp_soma",
-            process_key="with_sg",
-            loop_dims=loop_dims,
-            input_precision_bits=16,
-            weight_precision_bits=16,
-            output_precision_bits=1,
-            input_numel=_tensor_numel(x),
-            weight_numel=0,
-            output_numel=_tensor_numel(out_tensor),
-            mac_count=0,
-            b_type=b_type,
-            t_type=t_type,
-            source="module",
-        )
-
     def _make_soma_backward_fragment(self, stage, module, grad_input, grad_output):
         grad_in = (
             grad_input[0]
@@ -868,9 +867,43 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             source="module",
         )
 
-    def _record_aten(self, op: str, args: tuple, out: Any) -> None:
+    def _record_aten(self, func, args: tuple, out: Any) -> None:
+        if _is_identity(func, args, out):
+            return
+        op = resolve_name(func)
         stage = self._current_stage()
         phase = self._stage_phase(stage)
+        if (
+            self._somas
+            and self._capture == "model"
+            and phase == "forward"
+            and func not in _SIGNAL_OPS
+        ):
+            module, event = self._somas[-1]
+            if event is None:
+                # Only the enclosing neuron knows the final layout of a lazy state.
+                b_type, t_type = self._stage_position(stage)
+                event = _Fragment(
+                    stage=stage,
+                    phase=phase,
+                    op_name="soma.forward",
+                    core_type="fp_soma",
+                    process_key="with_sg",
+                    loop_dims={},
+                    input_precision_bits=16,
+                    weight_precision_bits=16,
+                    output_precision_bits=1,
+                    input_numel=0,
+                    weight_numel=0,
+                    output_numel=0,
+                    mac_count=0,
+                    b_type=b_type,
+                    t_type=t_type,
+                )
+                self._fragments.append(event)
+                self._somas[-1] = (module, event)
+            if op in _REGISTERED_NEURON_STATES:
+                return
         if phase == "backward":
             task = torch._C._current_graph_task_id()
             if task >= 0 and task not in self._pending_backwards:
@@ -898,7 +931,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             "aten.linear.default",
         }:
             # Inference mode can dispatch linear and conv1d/2d without decomposing.
-            x, w = args[:2] if op == "aten.linear.default" else args[-2:]
+            x, w, _ = _matrix_args(func, args)
+            if w.ndim < 2:
+                raise ValueError("NeuroMC requires matrix weights for Linear.")
             if phase == "backward":
                 node = torch._C._current_autograd_node()
                 forward = self._matching_forward(node)
@@ -940,14 +975,7 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             )
         elif self._capture == "loss":
             return
-        elif op in {
-            "aten.convolution.default",
-            "aten.convolution_backward.default",
-            "aten.conv1d.default",
-            "aten.conv1d.padding",
-            "aten.conv2d.default",
-            "aten.conv2d.padding",
-        }:
+        elif func in _CONVOLUTION_OPS or op == "aten.convolution_backward.default":
             backward = op == "aten.convolution_backward.default"
             if backward:
                 y, x, w = args[:3]
@@ -955,13 +983,9 @@ class NeuroMCEnergyProfiler(ModuleCounter):
             else:
                 if recomputing:
                     return
-                x, w = args[:2]
-                y = out
-                if op == "aten.convolution.default":
-                    transposed, _, groups = args[6:]
-                else:
-                    transposed = False
-                    groups = args[6] if len(args) > 6 else 1
+                conv = _convolution_args(func, args)
+                x, w, y = conv.x, conv.weight, out
+                transposed, groups = conv.transposed, conv.groups
             if transposed or w.ndim not in (3, 4):
                 raise ValueError(
                     "NeuroMC only supports non-transposed Conv1d and Conv2d."
@@ -1475,6 +1499,8 @@ class NeuroMCEnergyProfiler(ModuleCounter):
         )
 
     def get_report(self) -> NeuroMCRuntimeEnergyReport:
+        if self._somas:
+            raise ValueError("NeuroMC profile is incomplete: unfinished soma forward.")
         if self._incomplete or self._pending_backwards or self._matrix_hooks:
             reason = self._incomplete or "unfinished backward"
             raise ValueError(f"NeuroMC profile is incomplete: {reason}.")
