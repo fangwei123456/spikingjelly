@@ -35,22 +35,11 @@ incurs a second set of reads.
    A rule can match and return zero. Standalone counters accumulate until
    reset. Entering an energy profiler starts a fresh report.
 
-### Additive counters
-
-`BaseCounter` and `ModuleCounter` share one result format per counter class.
-With the default `metric_names = ()`, a rule returns an `int` or `float`.
-Keep integer arithmetic for integer counts and preserve fractional increments.
-
-A nonempty tuple of distinct metric names selects dictionary results, even
-for one name. Each operation may contribute a subset. Validate the increment
-before recording it, then add each value only to its own metric. Unknown
-names are errors. A missing key contributes zero to a matched rule. An
-unmatched rule still follows the mode's coverage policy.
-
-`get_counts()` returns a snapshot by scope and operation. `get_total()`
-sums only `Global` and returns every declared metric, including zeros
-before the first call and after `reset()`. Counters with peaks or derived
-quantities define their own aggregation.
+With `metric_names = ()`, `BaseCounter` and `ModuleCounter` sum integers or
+floats without coercion. A nonempty tuple selects dictionary results, even
+for one metric. Check names and values before updating any count. Omitted
+keys contribute zero. `get_total()` returns a sum per declared name, including
+zeros after reset. Peaks and ratios need their own aggregation.
 
 ### Scope and lifetime
 

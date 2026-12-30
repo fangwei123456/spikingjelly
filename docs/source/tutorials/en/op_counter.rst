@@ -39,6 +39,10 @@ Pass the counters to ``DispatchCounterMode`` and run the forward pass inside
 the context. Call ``backward()`` there to include the backward pass.
 Use ``get_counts()`` for counts by scope or ``get_total()`` for the global total.
 
+Custom rules can return integers or floats. To sum several metrics separately,
+declare ``metric_names`` on the subclass and return a dictionary.
+See the :ref:`example <op-counter-named-metrics>`.
+
 Both ``train()`` and ``eval()`` can be counted. For modules such as dropout or
 batch normalization, use the mode that matches the target workload.
 
@@ -110,46 +114,6 @@ the root class name and qualified child paths.
 
 After any mode exits, call ``mode.get_unsupported(counter)`` to inspect subjects
 skipped by a non-strict run.
-
-Custom Counting Rules
-----------------------
-
-By default, a ``BaseCounter`` or ``ModuleCounter`` rule returns an integer or a float.
-Two increments of ``0.75`` now add up to ``1.5``. Earlier versions converted each
-increment to an integer. To keep that behavior, call ``int()`` in the rule.
-For a one-element tensor, return ``tensor.item()`` to supply a Python number.
-
-To count several quantities, declare ``metric_names`` on a subclass.
-This rule measures both the element count and the size of a ReLU output.
-
-.. code-block:: python
-
-    import torch
-    from spikingjelly.activation_based import op_counter
-
-
-    class OutputStats(op_counter.BaseCounter):
-        metric_names = ("elements", "output_kib")
-
-
-    def measure(args, kwargs, out):
-        return {"elements": out.numel(), "output_kib": out.nbytes / 1024}
-
-
-    counter = OutputStats()
-    relu = torch.ops.aten.relu.default
-    counter.rules[relu] = measure
-    x = torch.ones(128, dtype=torch.float32)
-    with op_counter.DispatchCounterMode([counter], strict=True):
-        torch.relu(x)
-
-    assert counter.get_total() == {"elements": 128, "output_kib": 0.5}
-    assert counter.get_counts()["Global"][relu] == counter.get_total()
-
-Even a single name such as ``("elements",)`` requires a dictionary result.
-Omitted metrics add zero. An undeclared name raises ``KeyError``.
-After ``reset()``, the rules and metric names remain in place and ``get_total()``
-returns zero for every declared name.
 
 Available Counters
 -------------------

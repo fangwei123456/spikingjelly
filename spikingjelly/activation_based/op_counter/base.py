@@ -1,19 +1,10 @@
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
 from dataclasses import dataclass
 from functools import partial
-from typing import (
-    Any,
-    Callable,
-    ClassVar,
-    Generic,
-    Iterable,
-    Optional,
-    Sequence,
-    TypeVar,
-    cast,
-)
+from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, cast
 
 import torch
 import torch.nn as nn
@@ -379,14 +370,10 @@ class BaseCounter(Generic[_Count]):
         :raises ValueError: A metric name is empty or repeated.
         """
         names = self.metric_names
-        if names != ():
-            if not isinstance(names, tuple) or not all(
-                isinstance(name, str) for name in names
-            ):
-                raise TypeError("metric_names must be a tuple of strings")
-            if "" in names or len(set(names)) != len(names):
-                raise ValueError("metric_names must contain distinct, nonempty strings")
-
+        if not isinstance(names, tuple) or not all(isinstance(k, str) for k in names):
+            raise TypeError("metric_names must be a tuple of strings")
+        if "" in names or len(set(names)) != len(names):
+            raise ValueError("metric_names must contain distinct, nonempty strings")
         zero = cast(
             "Callable[[], _Count]", partial(dict.fromkeys, names, 0) if names else int
         )
@@ -395,6 +382,9 @@ class BaseCounter(Generic[_Count]):
         )
         self.rules: dict[Any, Callable[..., _Count]] = {}
         self.ignore_modules: list[type[nn.Module]] = []
+
+    def _rule_key(self, event: Any) -> Any:
+        return event
 
     def has_rule(self, func: Any) -> bool:
         r"""
@@ -496,6 +486,7 @@ class BaseCounter(Generic[_Count]):
 
         ----
 
+        .. _ModuleCounter.record-cn:
         .. _BaseCounter.record-cn:
 
         * **中文**
@@ -504,15 +495,16 @@ class BaseCounter(Generic[_Count]):
 
         :param scope: 模块作用域，例如 ``"SimpleNet.lif1"``。
         :type scope: str
-        :param func: 要记录的算子或函数。
+        :param func: 算子、函数或模块事件。模块事件按匹配到的 ``(phase, module_type)`` 记录。
         :type func: Any
         :param value: 整数、浮点数或按 ``metric_names`` 命名的数值字典。
         :type value: int | float | dict[str, int | float]
         :raises TypeError: 增量的结构与声明不符，或数值不是整数或浮点数。
-        :raises KeyError: 字典中含有未声明的指标名。
+        :raises KeyError: 模块事件缺少匹配规则或指标名未声明。
 
         ----
 
+        .. _ModuleCounter.record-en:
         .. _BaseCounter.record-en:
 
         * **English**
@@ -521,14 +513,16 @@ class BaseCounter(Generic[_Count]):
 
         :param scope: Module scope, e.g. ``"SimpleNet.lif1"``.
         :type scope: str
-        :param func: Operator or function to record.
+        :param func: Operator, function or module event. Module events use
+            the matching ``(phase, module_type)`` key.
         :type func: Any
         :param value: An integer, a float or a dictionary keyed by ``metric_names``.
         :type value: int | float | dict[str, int | float]
         :raises TypeError: The result has the wrong structure or a value is
             neither an integer nor a float.
-        :raises KeyError: A metric name is undeclared.
+        :raises KeyError: No module rule matches or a metric name is undeclared.
         """
+        func = self._rule_key(func)
         if not self.metric_names:
             if not isinstance(value, _Scalar):
                 raise TypeError(f"{func}: expected an int or float")
@@ -785,48 +779,6 @@ class ModuleCounter(BaseCounter[_Count]):
         _, module = func
         rule = self.rules[self._rule_key(func)]
         return rule(module, args, kwargs, out)
-
-    def record(self, scope: str, func: Any, value: _Count) -> None:
-        r"""
-        **API Language** - :ref:`中文 <ModuleCounter.record-cn>` |
-        :ref:`English <ModuleCounter.record-en>`
-
-        ----
-
-        .. _ModuleCounter.record-cn:
-
-        * **中文**
-
-        按匹配到的 ``(phase, module_type)`` 规则键累加本次增量。
-
-        :param scope: 模块作用域名称。
-        :type scope: str
-        :param func: ``(phase, module)`` 事件。
-        :type func: Any
-        :param value: 本次调用的标量或指标字典。
-        :type value: int | float | dict[str, int | float]
-        :raises TypeError: 增量的结构与声明不符，或数值不是整数或浮点数。
-        :raises KeyError: 未匹配到模块规则或指标名未声明。
-
-        ----
-
-        .. _ModuleCounter.record-en:
-
-        * **English**
-
-        Add the increment under the matching ``(phase, module_type)`` rule key.
-
-        :param scope: Module scope name.
-        :type scope: str
-        :param func: ``(phase, module)`` event.
-        :type func: Any
-        :param value: The scalar or named increments for this call.
-        :type value: int | float | dict[str, int | float]
-        :raises TypeError: The result has the wrong structure or a value is
-            neither an integer nor a float.
-        :raises KeyError: No module rule matches or a metric name is undeclared.
-        """
-        super().record(scope, self._rule_key(func), value)
 
 
 class _CounterMode:

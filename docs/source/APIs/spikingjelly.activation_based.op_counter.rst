@@ -21,9 +21,34 @@ need a specific cost model; the estimators are not interchangeable.
 Use ``DispatchCounterMode`` for ATen rules, ``FunctionCounterMode`` for custom
 ``torch.*`` rules, and ``ModuleCounterMode`` for module forward/backward rules.
 
-Custom rules can return an integer or a float. To accumulate several
-quantities separately, set ``metric_names`` on a ``BaseCounter`` or ``ModuleCounter``
-subclass and return dictionaries. See :doc:`../tutorials/en/op_counter` for an example.
+.. _op-counter-named-metrics:
+
+Named counts
+++++++++++++
+
+A ``BaseCounter`` or ``ModuleCounter`` subclass can declare a tuple of metric
+names. Each rule returns a dictionary, even for one name. Omitted metrics
+add zero.
+
+.. code-block:: python
+
+   import torch
+   from spikingjelly.activation_based import op_counter
+
+
+   class OutputStats(op_counter.BaseCounter):
+       metric_names = ("elements", "output_kib")
+
+
+   counter = OutputStats()
+   counter.rules[torch.relu] = lambda args, kwargs, out: {
+       "elements": out.numel(),
+       "output_kib": out.nbytes / 1024,
+   }
+   x = torch.ones(128, dtype=torch.float32)
+   with op_counter.FunctionCounterMode([counter]):
+       torch.relu(x)
+   assert counter.get_total() == {"elements": 128, "output_kib": 0.5}
 
 Base Classes and Context Managers
 ++++++++++++++++++++++++++++++++++++++
