@@ -89,6 +89,20 @@ A non-`None` result from `extra_state_rules` overrides either default.
 
 ## Simple runtime coverage
 
+`SimpleEnergyProfiler.counter` records MACs, ACs, SynOps and four byte
+counts by ATen operator and enclosing scope. The profiler checks coverage,
+sums the byte counts into `memory_access_bytes` and prices the global totals.
+The standalone counters share the same formulas.
+
+For each projection, AC and SynOp share one count. When only the input is
+binary, that count also determines weight reads. Compute the active fanout
+once per call, accounting for padding, stride and groups. When both operands
+are binary, count pairs of ones separately. A spike still reads a zero weight.
+
+Attribute each neuron update to the first eligible operator in that call
+and the scopes active on entry. Hooks supply the final state sizes. A
+snapshot includes completed updates exactly once, even inside the context.
+
 `NeuromorphicMemoryAccessCounter` observes the bound model's forward pass.
 `SimpleEnergyProfiler` also includes forward work done directly in its
 context, such as loss construction. Both exclude autograd backward operations
@@ -100,10 +114,8 @@ gradient before it starts the backward graph.
   dense fanout. Runtime dtype determines bytes. Each local tensor state,
   including a lazily initialized one, incurs one read and write per step.
   Reading a report twice leaves counts unchanged.
-- Simple prices `MACCounter` and `ACCounter` operations. `SynOpCounter`
-  reports a subset of AC. A binary tensor contains only zeros and ones,
-  regardless of dtype. Either binary operand can trigger SynOps. When both
-  are binary, only pairs of ones contribute. A spike still reads a zero weight.
+- Simple prices MACs and ACs. SynOps are a subset of AC. Either operand
+  can trigger SynOps if it contains only zeros and ones, regardless of dtype.
   Sigmoid and mean retain their AC approximations.
 - Check compute and memory separately. A registered neuron can expose state
   sizes while hiding compute. A product inside attention can expose compute

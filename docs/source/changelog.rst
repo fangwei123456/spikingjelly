@@ -126,6 +126,7 @@ spikingjelly.activation_based.op_counter
 
 - ``BaseCounter`` and ``ModuleCounter`` now preserve fractional increments. Return ``tensor.item()`` for a scalar tensor or use ``int()`` to keep truncating each increment.
 - Declare ``metric_names`` on a counter subclass so one rule can return several counts that ``get_total()`` sums separately.
+- **Breaking change** — ``SimpleEnergyProfiler`` replaces ``mac_counter``, ``ac_counter``, ``synop_counter`` and ``memory_counter`` with ``counter``. Use ``profiler.counter.get_total()`` for raw totals and ``profiler.counter.get_counts()`` for per-operator counts.
 
 Fixes
 ~~~~~

@@ -431,6 +431,17 @@ def test_neuromorphic_memory_counter_counts_state_once_per_timestep():
     assert multi_counts["neuron_state_write_bytes"] == 4 * 2 * 3 * 4
 
 
+def test_reset_discards_an_unfinished_neuron_update():
+    node = neuron.IFNode()
+    counter = op_counter.NeuromorphicMemoryAccessCounter()
+    with (
+        node.register_forward_hook(lambda *_: counter.reset()),
+        op_counter.ModuleCounterMode([counter], model=node),
+    ):
+        node(torch.ones(2))
+    assert counter.get_counts() == {}
+
+
 def test_neuromorphic_memory_counter_supports_multistep_conv_and_runtime_dtype():
     model = layer.Conv2d(1, 2, kernel_size=1, bias=False, step_mode="m").half()
     x = torch.tensor([[[[[1.0]]]], [[[[0.0]]]], [[[[1.0]]]]], dtype=torch.float16)
@@ -626,18 +637,29 @@ def test_unbatched_conv_with_string_padding_preserves_reads_in_inference_mode():
     assert not any("parameter" in w for w in report.warnings)
 
 
-def test_memory_probe_does_not_change_compute():
+@pytest.mark.parametrize("weight, max_probes", [(0.5, 1), (1.0, 2)])
+def test_simple_energy_shares_probes_and_excludes_them_from_flops(weight, max_probes):
     model = nn.Conv2d(1, 2, 3, padding=1)
+    with torch.no_grad():
+        model.weight.fill_(weight)
     x = torch.tensor([[[[1.0, 0.0], [0.0, 0.0]]]])
     flops = op_counter.FlopCounter()
     with op_counter.DispatchCounterMode([flops]):
         model(x)
     expected = flops.get_counts()
     flops.reset()
-    with op_counter.DispatchCounterMode([flops]):
+    with (
+        torch.profiler.profile(
+            activities=[torch.profiler.ProfilerActivity.CPU], acc_events=True
+        ) as trace,
+        op_counter.DispatchCounterMode([flops]),
+    ):
         report = op_counter.estimate_simple_energy(model, x)
+    calls = {event.key: event.count for event in trace.key_averages()}
+    assert calls["aten::conv2d"] <= 1 + max_probes
     assert flops.get_counts() == expected
     assert report.counts["ac"] == report.counts["synop"] == 8
+    assert report.counts["weight_read_bytes"] == 8 * model.weight.element_size()
 
 
 @pytest.mark.parametrize(
@@ -876,12 +898,14 @@ def test_multistep_state_counts_match_scoped_memory_after_repeated_calls():
         snapshot = profiler.get_counts()
     first = profiler.get_report()
     assert first.counts == snapshot
-    memory = profiler.memory_counter.get_counts()
-    assert first.counts["weight_read_bytes"] == 24
+    scoped = profiler.counter.get_counts()
+    totals = profiler.counter.get_total()
+    state_bytes = 2 * 2 * 3 * x.element_size()
+    assert first.counts == {**totals, "memory_access_bytes": 24 + 2 * state_bytes}
+    assert sum(op["weight_read_bytes"] for op in scoped["Sequential.0"].values()) == 24
     for key in ("neuron_state_read_bytes", "neuron_state_write_bytes"):
-        assert memory["Sequential.1"][key] == memory["Global"][key] == 2 * 2 * 3 * 4
-        assert first.counts[key] == memory["Global"][key]
-    assert profiler.memory_counter.get_total() == first.counts["memory_access_bytes"]
+        layer_total = sum(op[key] for op in scoped["Sequential.1"].values())
+        assert layer_total == totals[key] == state_bytes
     assert profiler.get_report().counts == first.counts
 
 

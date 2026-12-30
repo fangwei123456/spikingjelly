@@ -2,8 +2,7 @@ from typing import Any, Callable
 
 import torch.nn as nn
 
-from ._aten import _projection_rules
-from .ac import _spike_matrix, _spike_convolution
+from .ac import _SYNOP_RULES
 from .base import BaseCounter
 
 __all__ = ["SynOpCounter"]
@@ -87,6 +86,6 @@ class SynOpCounter(BaseCounter[int | float]):
             print(f"SynOp count: {counter.get_total()}")
         """
         super().__init__()
-        self.rules = _projection_rules(_spike_matrix, _spike_convolution)
+        self.rules.update(_SYNOP_RULES)
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])
