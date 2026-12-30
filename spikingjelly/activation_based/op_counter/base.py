@@ -323,9 +323,7 @@ class ActiveModuleTracker(ModuleTracker):
                 self._hooks.append(tensor.register_hook(leave))
 
 
-_Scalar = int | float
-_Metrics = dict[str, _Scalar]
-_Count = TypeVar("_Count", bound=_Scalar | _Metrics)
+_Count = TypeVar("_Count", bound=int | float | dict[str, int | float])
 
 
 class BaseCounter(Generic[_Count]):
@@ -524,9 +522,9 @@ class BaseCounter(Generic[_Count]):
         """
         func = self._rule_key(func)
         if not self.metric_names:
-            if not isinstance(value, _Scalar):
+            if not isinstance(value, (int, float)):
                 raise TypeError(f"{func}: expected an int or float")
-            record = cast("dict[Any, _Scalar]", self.records[scope])
+            record = cast("dict[Any, int | float]", self.records[scope])
             record[func] += value
             return
 
@@ -535,10 +533,10 @@ class BaseCounter(Generic[_Count]):
         for name, amount in value.items():
             if name not in self.metric_names:
                 raise KeyError(f"{func}: unknown metric {name!r}")
-            if not isinstance(amount, _Scalar):
+            if not isinstance(amount, (int, float)):
                 raise TypeError(f"{func}: expected an int or float for {name!r}")
 
-        counts = cast(_Metrics, self.records[scope][func])
+        counts = cast("dict[str, int | float]", self.records[scope][func])
         for name, amount in value.items():
             counts[name] += amount
 
@@ -599,9 +597,9 @@ class BaseCounter(Generic[_Count]):
         """
         values = self.records.get("Global", {}).values()
         if not self.metric_names:
-            scalars = cast("Iterable[_Scalar]", values)
+            scalars = cast("Iterable[int | float]", values)
             return cast(_Count, sum(scalars))
-        metrics = cast("Iterable[_Metrics]", values)
+        metrics = cast("Iterable[dict[str, int | float]]", values)
         totals = {key: sum(v[key] for v in metrics) for key in self.metric_names}
         return cast(_Count, totals)
 
