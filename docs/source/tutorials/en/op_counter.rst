@@ -39,6 +39,10 @@ Pass the counters to ``DispatchCounterMode`` and run the forward pass inside
 the context. Call ``backward()`` there to include the backward pass.
 Use ``get_counts()`` for counts by scope or ``get_total()`` for the global total.
 
+Custom rules can return integers or floats. To sum several metrics separately,
+declare ``metric_names`` on the subclass and return a dictionary.
+See the :ref:`example <op-counter-named-metrics>`.
+
 Both ``train()`` and ``eval()`` can be counted. For modules such as dropout or
 batch normalization, use the mode that matches the target workload.
 

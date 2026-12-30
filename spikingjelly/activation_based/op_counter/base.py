@@ -1,7 +1,9 @@
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Sequence
 from contextlib import ExitStack, nullcontext
+from copy import copy
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, cast
 
 import torch
 import torch.nn as nn
@@ -320,8 +322,13 @@ class ActiveModuleTracker(ModuleTracker):
                 self._hooks.append(tensor.register_hook(leave))
 
 
-class BaseCounter:
-    def __init__(self):
+_Count = TypeVar("_Count", bound=int | float | dict[str, int | float])
+
+
+class BaseCounter(Generic[_Count]):
+    metric_names: ClassVar[tuple[str, ...]] = ()
+
+    def __init__(self) -> None:
         r"""
         **API Language** - :ref:`中文 <BaseCounter.__init__-cn>` | :ref:`English <BaseCounter.__init__-en>`
 
@@ -331,9 +338,15 @@ class BaseCounter:
 
         * **中文**
 
-        在 ``rules`` 中注册算子及其计数规则。
-        ``records[scope][operation]`` 保存各作用域的累计值。
-        ``ignore_modules`` 列出要跳过的模块类型。
+        在 ``rules`` 中注册计数规则，在 ``ignore_modules`` 中指定要跳过的模块类型。
+        ``records[scope][operation]`` 保存每个作用域中各算子的累计值。
+
+        类属性 ``metric_names`` 默认为 ``()``，此时规则返回整数或浮点数。
+        即使子类只声明一个指标，如 ``("calls",)``，规则也要返回字典。
+        各指标分别累加，省略的项按零计算。
+
+        :raises TypeError: ``metric_names`` 不是字符串元组。
+        :raises ValueError: 指标名为空或重复。
 
         ----
 
@@ -341,13 +354,33 @@ class BaseCounter:
 
         * **English**
 
-        Register counting rules by operator in ``rules``.
-        ``records[scope][operation]`` stores the running count for each scope.
-        ``ignore_modules`` lists module types to skip.
+        Register rules in ``rules`` and list module types to skip in ``ignore_modules``.
+        ``records[scope][operation]`` stores the running count for each operation.
+
+        With the default ``metric_names = ()``, rules return an integer or a float.
+        If a subclass declares any names, even just ``("calls",)``, its rules
+        must return dictionaries. Each metric accumulates separately.
+        Omitted keys add zero.
+
+        :raises TypeError: ``metric_names`` is not a tuple of strings.
+        :raises ValueError: A metric name is empty or repeated.
         """
-        self.records: dict[str, dict[Any, int]] = defaultdict(lambda: defaultdict(int))
-        self.rules: dict[Any, Callable] = {}
+        names = self.metric_names
+        if not isinstance(names, tuple) or not all(isinstance(k, str) for k in names):
+            raise TypeError("metric_names must be a tuple of strings")
+        if "" in names or len(set(names)) != len(names):
+            raise ValueError("metric_names must contain distinct, nonempty strings")
+        new_count = cast(
+            "Callable[[], _Count]", dict.fromkeys(names, 0).copy if names else int
+        )
+        self.records: dict[str, dict[Any, _Count]] = defaultdict(
+            lambda: defaultdict(new_count)
+        )
+        self.rules: dict[Any, Callable[..., _Count]] = {}
         self.ignore_modules: list[type[nn.Module]] = []
+
+    def _rule_key(self, event: Any) -> Any:
+        return event
 
     def has_rule(self, func: Any) -> bool:
         r"""
@@ -388,7 +421,7 @@ class BaseCounter:
         out: Any,
         active_modules: Optional[set[nn.Module]] = None,
         parent_names: Optional[set[str]] = None,
-    ) -> int:
+    ) -> _Count:
         r"""
         **API Language** - :ref:`中文 <BaseCounter.count-cn>` | :ref:`English <BaseCounter.count-en>`
 
@@ -398,29 +431,23 @@ class BaseCounter:
 
         * **中文**
 
-        根据 :attr:`rules` ，计算一次函数或操作调用所产生的计数值。
+        执行一次 ``func`` 对应的规则。``record()`` 负责检查并累加结果。
 
-        :param func: 待计算的函数或操作。其类型应与 :attr:`rules` 的键类型一致
+        :param func: 在 ``rules`` 中注册的算子或函数。
         :type func: Any
-
-        :param args: `func` 的位置参数
+        :param args: 位置参数。
         :type args: tuple
-
-        :param kwargs: `func` 的关键字参数
+        :param kwargs: 关键字参数。
         :type kwargs: dict
-
-        :param out: `func` 输出
+        :param out: 算子或函数的输出。
         :type out: Any
-
-        :param active_modules: 当前处于活跃状态的模块集合。大多数计数器可忽略该参数，
-            但需要结合模块上下文做语义统计的计数器可以使用它
-        :type active_modules: Optional[set[nn.Module]]
-
-        :param parent_names: 当前活跃模块名称集合。大多数计数器可忽略该参数
+        :param active_modules: 活跃模块，默认 ``None``，供子类使用。
+        :type active_modules: Optional[set[torch.nn.Module]]
+        :param parent_names: 活跃作用域名称，默认 ``None``，供子类使用。
         :type parent_names: Optional[set[str]]
-
-        :return: 计算得到的计数值
-        :rtype: int
+        :return: 本次调用的标量或指标字典。
+        :rtype: int | float | dict[str, int | float]
+        :raises KeyError: 未给 ``func`` 注册规则。
 
         ----
 
@@ -428,76 +455,89 @@ class BaseCounter:
 
         * **English**
 
-        Calculate the count for a function or operation call according to :attr:`rules`.
+        Run the rule for ``func`` once. ``record()`` checks and adds the result.
 
-        :param func: the function or operation to be calculated. Its type should be the
-            same as the keys in :attr:`rules`
+        :param func: Operator or function registered in ``rules``.
         :type func: Any
-
-        :param args: positional arguments of `func`
+        :param args: Positional arguments.
         :type args: tuple
-
-        :param kwargs: keyword arguments of `func`
+        :param kwargs: Keyword arguments.
         :type kwargs: dict
-
-        :param out: output of `func`
+        :param out: Operator or function output.
         :type out: Any
-
-        :param active_modules: currently active module instances. Most counters can
-            ignore it, while context-aware counters may use it for semantic counting
-        :type active_modules: Optional[set[nn.Module]]
-
-        :param parent_names: names of the currently active parent modules. Most
-            counters can ignore it
+        :param active_modules: Active modules for subclasses. Defaults to ``None``.
+        :type active_modules: Optional[set[torch.nn.Module]]
+        :param parent_names: Active scopes for subclasses. Defaults to ``None``.
         :type parent_names: Optional[set[str]]
-
-        :return: the calculated count
-        :rtype: int
+        :return: A number or a dictionary of named increments.
+        :rtype: int | float | dict[str, int | float]
+        :raises KeyError: No rule is registered for ``func``.
         """
-        return int(self.rules[func](args, kwargs, out))
+        return self.rules[func](args, kwargs, out)
 
-    def record(self, scope: str, func: Any, value: int) -> None:
+    def record(self, scope: str, func: Any, value: _Count) -> None:
         r"""
         **API Language** - :ref:`中文 <BaseCounter.record-cn>` | :ref:`English <BaseCounter.record-en>`
 
         ----
 
+        .. _ModuleCounter.record-cn:
         .. _BaseCounter.record-cn:
 
         * **中文**
 
-        向 :attr:`records` 中添加记录。
+        将一次调用的增量计入指定作用域。所有指标通过检查后才更新记录。
 
-        :param scope: 模块作用域字符串，如 ``"SimpleNet.lif1"``
+        :param scope: 模块作用域，例如 ``"SimpleNet.lif1"``。
         :type scope: str
-
-        :param func: 待记录的函数或操作。其类型应与 :attr:`rules` 的键类型一致
+        :param func: 算子、函数或模块事件。模块事件按匹配到的 ``(phase, module_type)`` 记录。
         :type func: Any
-
-        :param value: 计数值
-        :type value: int
+        :param value: 整数、浮点数或按 ``metric_names`` 命名的数值字典。
+        :type value: int | float | dict[str, int | float]
+        :raises TypeError: 计数的结构或数值类型与声明不符。
+        :raises KeyError: 模块事件缺少匹配规则或指标名未声明。
 
         ----
 
+        .. _ModuleCounter.record-en:
         .. _BaseCounter.record-en:
 
         * **English**
 
-        Record the calculated count to :attr:`records`.
+        Add one increment to a scope after checking all its metrics.
 
-        :param scope: the module scope, e.g., ``"SimpleNet.lif1"``
+        :param scope: Module scope, e.g. ``"SimpleNet.lif1"``.
         :type scope: str
-
-        :param func: the function or operation to be recorded. Its type should be the
-            same as the keys in :attr:`rules`
+        :param func: Operator, function or module event. Module events use
+            the matching ``(phase, module_type)`` key.
         :type func: Any
-
-        :param value: the calculated count
-        :type value: int
+        :param value: An integer, a float or a dictionary keyed by ``metric_names``.
+        :type value: int | float | dict[str, int | float]
+        :raises TypeError: The result does not match ``metric_names`` or
+            contains a value other than an integer or float.
+        :raises KeyError: No module rule matches or a metric name is undeclared.
         """
-        self.records[scope][func] += value
+        func = self._rule_key(func)
+        if not self.metric_names:
+            if not isinstance(value, (int, float)):
+                raise TypeError(f"{func}: expected an int or float")
+            record = cast("dict[Any, int | float]", self.records[scope])
+            record[func] += value
+            return
 
-    def get_counts(self) -> dict[str, dict[Any, int]]:
+        if not isinstance(value, dict):
+            raise TypeError(f"{func}: expected a dictionary of named counts")
+        for name, amount in value.items():
+            if name not in self.metric_names:
+                raise KeyError(f"{func}: unknown metric {name!r}")
+            if not isinstance(amount, (int, float)):
+                raise TypeError(f"{func}: expected an int or float for {name!r}")
+
+        counts = cast("dict[str, int | float]", self.records[scope][func])
+        for name, amount in value.items():
+            counts[name] += amount
+
+    def get_counts(self) -> dict[str, dict[Any, _Count]]:
         r"""
         **API Language** - :ref:`中文 <BaseCounter.get_counts-cn>` | :ref:`English <BaseCounter.get_counts-en>`
 
@@ -507,8 +547,9 @@ class BaseCounter:
 
         * **中文**
 
-        :return: 所有计数记录 :attr:`records`
-        :rtype: dict[str, dict[Any, int]]
+        :return: 按作用域、算子分组的计数快照。每个指标字典都包含全部声明的名称。
+            修改快照不会改变计数器。
+        :rtype: dict[str, dict[Any, int | float | dict[str, int | float]]]
 
         ----
 
@@ -516,12 +557,18 @@ class BaseCounter:
 
         * **English**
 
-        :return: all count records in :attr:`records`
-        :rtype: dict[str, dict[Any, int]]
+        :return: A snapshot by scope and operation. Each metric dictionary includes
+            all declared names. Editing the snapshot leaves the counter unchanged.
+        :rtype: dict[str, dict[Any, int | float | dict[str, int | float]]]
         """
-        return {k: dict(v) for k, v in self.records.items()}
+        if not self.metric_names:
+            return {scope: dict(ops) for scope, ops in self.records.items()}
+        return {
+            scope: {op: copy(counts) for op, counts in ops.items()}
+            for scope, ops in self.records.items()
+        }
 
-    def get_total(self) -> int:
+    def get_total(self) -> _Count:
         r"""
         **API Language** - :ref:`中文 <BaseCounter.get_total-cn>` | :ref:`English <BaseCounter.get_total-en>`
 
@@ -531,8 +578,9 @@ class BaseCounter:
 
         * **中文**
 
-        :return: 顶层作用域 ``"Global"`` 下所有计数的总和。
-        :rtype: int
+        :return: ``Global`` 作用域内各算子的总和。命名指标逐项求和。
+            尚无记录时返回零或各项均为零的字典。
+        :rtype: int | float | dict[str, int | float]
 
         ----
 
@@ -540,10 +588,17 @@ class BaseCounter:
 
         * **English**
 
-        :return: the total count of all records in the ``"Global"`` scope.
-        :rtype: int
+        :return: The sum over operations in ``Global``, or one sum per metric.
+            Each sum starts at zero.
+        :rtype: int | float | dict[str, int | float]
         """
-        return sum(self.records["Global"].values())
+        values = self.records.get("Global", {}).values()
+        if not self.metric_names:
+            scalars = cast("Iterable[int | float]", values)
+            return cast(_Count, sum(scalars))
+        metrics = cast("Iterable[dict[str, int | float]]", values)
+        totals = {key: sum(v[key] for v in metrics) for key in self.metric_names}
+        return cast(_Count, totals)
 
     def reset(self) -> None:
         r"""
@@ -555,11 +610,7 @@ class BaseCounter:
 
         * **中文**
 
-        重置计数器，清空所有已记录的计数。
-
-        此方法会将 :attr:`records` 重新初始化为空的嵌套字典，移除之前累积的全部计数结果。
-        适用于开始新的计数会话之前显式清零计数器状态。
-
+        清空所有作用域的计数，保留规则、指标名和要跳过的模块类型。
 
         ----
 
@@ -567,16 +618,13 @@ class BaseCounter:
 
         * **English**
 
-        Reset the counter and clear all recorded counts.
-
-        This method reinitializes :attr:`records` to an empty nested dictionary,
-        removing all previously accumulated count results. Call it before starting
-        a new counting session when a counter instance is reused.
+        Clear counts in all scopes. Keep the rules, metric names and ignored
+        module types.
         """
-        self.records = defaultdict(lambda: defaultdict(int))
+        self.records.clear()
 
 
-class ModuleCounter(BaseCounter):
+class ModuleCounter(BaseCounter[_Count]):
     def __init__(self) -> None:
         r"""
         **API Language** - :ref:`中文 <ModuleCounter.__init__-cn>` | :ref:`English <ModuleCounter.__init__-en>`
@@ -587,9 +635,11 @@ class ModuleCounter(BaseCounter):
 
         * **中文**
 
-        基于实际 ``nn.Module`` 调用的计数器基类。规则键为
-        ``("forward" | "backward", module_type)``，规则函数接收
-        ``(module, args, kwargs, out)`` 并返回整数计数。
+        用 ``("forward", module_type)`` 或 ``("backward", module_type)`` 注册模块规则。
+        规则接收 ``(module, args, kwargs, out)``，返回值格式与 :class:`BaseCounter` 相同。
+
+        :raises TypeError: ``metric_names`` 不是字符串元组。
+        :raises ValueError: 指标名为空或重复。
 
         ----
 
@@ -597,9 +647,12 @@ class ModuleCounter(BaseCounter):
 
         * **English**
 
-        Base counter for executed ``nn.Module`` calls. Rule keys are
-        ``("forward" | "backward", module_type)``. Each rule receives
-        ``(module, args, kwargs, out)`` and returns an integer count.
+        Register rules under ``("forward", module_type)`` or
+        ``("backward", module_type)``. Each rule takes ``(module, args, kwargs, out)``.
+        Rules use the same return format as :class:`BaseCounter`.
+
+        :raises TypeError: ``metric_names`` is not a tuple of strings.
+        :raises ValueError: A metric name is empty or repeated.
         """
         super().__init__()
 
@@ -663,7 +716,7 @@ class ModuleCounter(BaseCounter):
         out: Any,
         active_modules: Optional[set[nn.Module]] = None,
         parent_names: Optional[set[str]] = None,
-    ) -> int:
+    ) -> _Count:
         r"""
         **API Language** - :ref:`中文 <ModuleCounter.count-cn>` |
         :ref:`English <ModuleCounter.count-en>`
@@ -674,22 +727,23 @@ class ModuleCounter(BaseCounter):
 
         * **中文**
 
-        调用与 module event 匹配的最具体规则。
+        按模块类型的继承顺序调用第一个匹配的规则。
 
-        :param func: ``(phase, module)`` event
+        :param func: ``(phase, module)``，其中 ``phase`` 为 ``"forward"`` 或 ``"backward"``。
         :type func: Any
-        :param args: module hook 的位置参数
+        :param args: 模块钩子的位置参数。
         :type args: tuple
-        :param kwargs: module hook 的关键字参数
+        :param kwargs: 模块钩子的关键字参数。
         :type kwargs: dict
-        :param out: forward 输出或 backward gradient 输出
+        :param out: 前向输出或反向的输出梯度。
         :type out: Any
-        :param active_modules: 当前 module 作用域；基础实现不使用
+        :param active_modules: 活跃模块，默认 ``None``，供子类使用。
         :type active_modules: Optional[set[torch.nn.Module]]
-        :param parent_names: 当前作用域名称；基础实现不使用
+        :param parent_names: 活跃作用域名称，默认 ``None``，供子类使用。
         :type parent_names: Optional[set[str]]
-        :return: 本次 event 的整数计数
-        :rtype: int
+        :return: 本次调用的标量或指标字典。
+        :rtype: int | float | dict[str, int | float]
+        :raises KeyError: 当前阶段没有匹配的模块规则。
 
         ----
 
@@ -697,67 +751,31 @@ class ModuleCounter(BaseCounter):
 
         * **English**
 
-        Invoke the most specific rule matching a module event.
+        Run the first matching rule in the module type's method resolution order.
 
-        :param func: ``(phase, module)`` event
+        :param func: ``(phase, module)`` with phase ``"forward"`` or ``"backward"``.
         :type func: Any
-        :param args: Positional module-hook arguments
+        :param args: Positional module-hook arguments.
         :type args: tuple
-        :param kwargs: Keyword module-hook arguments
+        :param kwargs: Keyword module-hook arguments.
         :type kwargs: dict
-        :param out: Forward output or backward gradient output
+        :param out: Forward output or output gradients during backward.
         :type out: Any
-        :param active_modules: Active module scope; unused by the base implementation
+        :param active_modules: Active modules for subclasses. Defaults to ``None``.
         :type active_modules: Optional[set[torch.nn.Module]]
-        :param parent_names: Active scope names; unused by the base implementation
+        :param parent_names: Active scopes for subclasses. Defaults to ``None``.
         :type parent_names: Optional[set[str]]
-        :return: Integer count for this event
-        :rtype: int
+        :return: The scalar or named increments for this call.
+        :rtype: int | float | dict[str, int | float]
+        :raises KeyError: No module rule matches this phase.
         """
-        phase, module = func
-        rule = self.rules[self._rule_key((phase, module))]
-        return int(rule(module, args, kwargs, out))
-
-    def record(self, scope: str, func: Any, value: int) -> None:
-        r"""
-        **API Language** - :ref:`中文 <ModuleCounter.record-cn>` |
-        :ref:`English <ModuleCounter.record-en>`
-
-        ----
-
-        .. _ModuleCounter.record-cn:
-
-        * **中文**
-
-        按匹配后的 ``(phase, module_type)`` 规则键记录计数。
-
-        :param scope: module 作用域名称
-        :type scope: str
-        :param func: ``(phase, module)`` event
-        :type func: Any
-        :param value: 本次 event 的计数
-        :type value: int
-
-        ----
-
-        .. _ModuleCounter.record-en:
-
-        * **English**
-
-        Record a count under the resolved ``(phase, module_type)`` rule key.
-
-        :param scope: Module scope name
-        :type scope: str
-        :param func: ``(phase, module)`` event
-        :type func: Any
-        :param value: Count for this event
-        :type value: int
-        """
-        self.records[scope][self._rule_key(func)] += value
+        _, module = func
+        rule = self.rules[self._rule_key(func)]
+        return rule(module, args, kwargs, out)
 
 
 class _CounterMode:
-    def __init__(self, counters: list[BaseCounter], strict: bool = False):
+    def __init__(self, counters: Sequence[BaseCounter], strict: bool = False):
         super().__init__()
         self.counters = counters
         self.strict = strict

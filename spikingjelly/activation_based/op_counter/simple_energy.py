@@ -275,8 +275,8 @@ class SimpleEnergyReport:
     :type energy_memory_pj: float
     :param breakdown_pj: 分项能耗
     :type breakdown_pj: dict[str, float]
-    :param counts: 运行时操作数和逻辑访存字节数
-    :type counts: dict[str, int]
+    :param counts: 运行时操作数和逻辑访存字节数。内置规则返回整数，自定义计算规则可返回浮点数。
+    :type counts: dict[str, int | float]
     :param warnings: 未覆盖事件、缺失分量或中断执行的告警
     :type warnings: list[str]
     :param model_info: 模型来源与适用范围
@@ -308,8 +308,9 @@ class SimpleEnergyReport:
     :type energy_memory_pj: float
     :param breakdown_pj: Component energy breakdown
     :type breakdown_pj: dict[str, float]
-    :param counts: Runtime operation counts and logical memory bytes
-    :type counts: dict[str, int]
+    :param counts: Runtime operation counts and logical memory bytes. Built-in
+        rules return integers. Custom compute rules can return floats.
+    :type counts: dict[str, int | float]
     :param warnings: Warnings for uncovered events, missing components or interrupted execution
     :type warnings: list[str]
     :param model_info: Model provenance and applicability
@@ -324,7 +325,7 @@ class SimpleEnergyReport:
     energy_ac_pj: float
     energy_memory_pj: float
     breakdown_pj: dict[str, float]
-    counts: dict[str, int]
+    counts: dict[str, int | float]
     warnings: list[str]
     model_info: EnergyModelInfo
     config: SimpleEnergyConfig
@@ -574,7 +575,32 @@ class SimpleEnergyProfiler:
     def get_total(self) -> float:
         return self.get_report().energy_total_pj
 
-    def get_counts(self) -> dict[str, int]:
+    def get_counts(self) -> dict[str, int | float]:
+        r"""
+        **API Language** - :ref:`中文 <SimpleEnergyProfiler.get_counts-cn>` |
+        :ref:`English <SimpleEnergyProfiler.get_counts-en>`
+
+        ----
+
+        .. _SimpleEnergyProfiler.get_counts-cn:
+
+        * **中文**
+
+        :return: 最近一次报告的操作数和逻辑访存字节数。
+        :rtype: dict[str, int | float]
+        :raises RuntimeError: 严格模式下报告不完整、上下文为空或执行中断。
+
+        ----
+
+        .. _SimpleEnergyProfiler.get_counts-en:
+
+        * **English**
+
+        :return: Operation counts and logical memory bytes from the latest report.
+        :rtype: dict[str, int | float]
+        :raises RuntimeError: Strict mode encounters an incomplete report, an
+            empty context or interrupted execution.
+        """
         return self.get_report().counts
 
 

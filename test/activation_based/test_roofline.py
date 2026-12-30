@@ -82,13 +82,43 @@ def test_bmm_uses_gpu_roofline_flop_convention_and_ideal_memory_bytes():
 
 
 def test_dispatch_counter_reports_unsupported_ops_per_counter():
-    counter = op_counter.FlopCounter()
+    relu = torch.ops.aten.relu.default
+    counter = op_counter.FlopCounter(extra_rules={relu: lambda *args: 0.25})
     x = torch.ones(4)
 
     with op_counter.DispatchCounterMode([counter]) as mode:
-        torch.sin(x)
+        torch.sin(torch.relu(x + x))
 
+    assert counter.get_total() == x.numel() + 0.25
     assert mode.get_unsupported(counter) == {"aten.sin.default": 1}
+
+
+def test_named_counts_by_scope_and_operation():
+    class Activity(op_counter.BaseCounter):
+        metric_names = ("events", "energy_pj")
+
+    counter = Activity()
+    relu, sigmoid = torch.ops.aten.relu.default, torch.ops.aten.sigmoid.default
+    events = 2**60 + 1  # A float would lose the last event.
+    counter.rules[relu] = lambda *args: {"events": events}
+    counter.rules[sigmoid] = lambda *args: {"energy_pj": 0.75}
+    model = nn.Sequential(nn.ReLU(), nn.Sigmoid())
+    x = torch.ones(1)
+    with op_counter.DispatchCounterMode([counter], strict=True):
+        model(x)
+        model(x)
+
+    counts = counter.get_counts()
+    assert counts["Sequential.0"] == {relu: {"events": 2 * events, "energy_pj": 0}}
+    counts["Global"][relu]["events"] = 0
+    with pytest.raises(KeyError, match="typo"):
+        counter.record("Global", relu, {"events": 1, "typo": 2})
+    with pytest.raises(TypeError):
+        counter.record("Global", relu, {"events": 1, "energy_pj": x})
+    assert counter.get_total() == {"events": 2 * events, "energy_pj": 1.5}
+    counter.reset()
+    assert counter.get_total() == {"events": 0, "energy_pj": 0}
+    assert counter.get_counts() == {}
 
 
 def test_scaled_dot_product_attention_uses_ideal_tensor_formulas():
@@ -235,20 +265,20 @@ def test_module_counter_mode_uses_most_specific_rule_and_forward_kwargs():
         def forward(self, input, *, scale=1.0):
             return super().forward(input) * scale
 
-    counter = op_counter.ModuleCounter()
-    counter.rules = {
-        ("forward", nn.Linear): lambda module, args, kwargs, out: 1,
-        ("forward", KeywordLinear): lambda module, args, kwargs, out: int(
-            kwargs["scale"]
-        ),
-    }
+    class ScaleCounter(op_counter.ModuleCounter):
+        metric_names = ("scale",)
+
+    counter = ScaleCounter()
+    key = ("forward", KeywordLinear)
+    counter.rules[("forward", nn.Linear)] = lambda *args: {"scale": 1}
+    counter.rules[key] = lambda module, args, kwargs, out: kwargs
     model = KeywordLinear(4, 3, bias=False)
 
     with op_counter.ModuleCounterMode([counter], model=model, strict=True):
-        model(torch.randn(2, 4), scale=3.0)
+        model(torch.randn(2, 4), scale=0.75)
 
-    assert counter.get_total() == 3
-    assert counter.get_counts()["Global"] == {("forward", KeywordLinear): 3}
+    assert counter.get_total() == {"scale": 0.75}
+    assert counter.get_counts()["Global"] == {key: {"scale": 0.75}}
 
 
 def test_module_counter_mode_ignore_subtree_and_strict_diagnostics():
@@ -479,7 +509,7 @@ def test_custom_counter_probes_are_invisible_to_dispatch():
     x = torch.tensor([[1.0, 0.0]])
 
     def probe(*args):
-        return torch.nn.functional.linear(x, model.weight).numel()
+        return torch.nn.functional.linear(x, model.weight).nbytes / 1024
 
     layer = op_counter.ModuleCounter()
     layer.rules[("forward", nn.Linear)] = probe
@@ -492,7 +522,7 @@ def test_custom_counter_probes_are_invisible_to_dispatch():
             model(x)
         with op_counter.FunctionCounterMode([function]):
             model(x)
-    assert layer.get_total() == function.get_total() == 3
+    assert layer.get_total() == function.get_total() == 3 * x.element_size() / 1024
     assert memory.get_total() == 12
     assert flops.get_total() == 2 * (2 * 2 * 3)
 

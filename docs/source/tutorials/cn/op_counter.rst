@@ -34,6 +34,9 @@ English version: :doc:`../en/op_counter`
 要统计反向传播，也在这里调用 ``backward()``。用 ``get_counts()`` 查看各作用域的计数，
 用 ``get_total()`` 读取全局总数。
 
+自定义规则可返回整数或浮点数。要分别累加多个指标，请在子类中声明
+``metric_names``，并让规则返回字典。详见 :ref:`示例 <op-counter-named-metrics>`。
+
 ``train()`` 和 ``eval()`` 都可以统计。若模型包含随机失活或批归一化，
 应选择与目标场景一致的模式。
 

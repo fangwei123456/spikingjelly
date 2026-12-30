@@ -97,7 +97,7 @@ def _ac_native_batch_norm(args, kwargs, out):
     return ac
 
 
-class ACCounter(BaseCounter):
+class ACCounter(BaseCounter[int | float]):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,
