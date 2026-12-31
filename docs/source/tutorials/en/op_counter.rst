@@ -76,9 +76,9 @@ batch normalization, use the mode that matches the target workload.
     print(state.get_total("Sequential.1")["state_reads"])
     print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
 
-The neuron counter keeps bytes and operations in separate metrics. Each
-forward pass adds to ``state_reads``, while ``potential_buffer_bytes`` tracks
-the largest state buffer in the scope.
+``NeuronStateCounter`` tracks state tensors, including the voltage in
+``SimpleIFNode`` and ``SimpleLIFNode``. Forward passes add to ``state_reads``.
+``potential_buffer_bytes`` tracks the largest state buffer in the scope.
 
 With the default hard reset, IF costs 7 FLOPs per element per step and LIF
 costs 10. With soft reset, the counts are 5 and 8. When PyTorch dispatches
@@ -342,23 +342,26 @@ Simple coverage and strict mode
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For the same operands, a module and a direct ``F.linear`` or ``F.conv2d`` call
-incur the same logical reads. In a biased FP32 linear layer with two inputs
-and three outputs, ``[[1., 0.]]`` activates three connections. The layer reads
-12 bytes of weights and 12 bytes of bias. A second call doubles both counts.
+incur the same logical reads. Take an FP32 ``nn.Linear(2, 3)`` with bias
+and all weights set to 0.5. The input ``[[1., 0.]]`` triggers three synaptic
+additions and reads 12 bytes of weights and 12 bytes of bias.
 
-Charge, leak, firing and reset are neuron state updates. They contribute
-no network MACs, ACs or SynOps. Adding an IF or LIF after the linear layer
-above leaves the three synaptic additions unchanged. The three FP32 voltages
-add 12 bytes read and 12 bytes written per step. This also applies to
-``SimpleIFNode`` and ``SimpleLIFNode``. Use ``NeuronStateCounter`` or
-``FlopCounter`` to examine work inside the update.
+Append an IF or LIF layer. Simple counts 12 bytes read and 12 bytes written
+per step for the three voltages. Charge, leak, firing and reset contribute
+no network MACs, ACs or SynOps. The total is 3 ACs, 0 MACs and 48 bytes.
+At the default prices this costs ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``.
 
-Simple prices MACs, ACs and logical memory accesses. Standalone multiplication,
-division, comparisons, ReLU and casts have no unit price. For example,
-``x * 0.5`` can cost zero without a warning. A learned multiplier can still
-trigger a warning for a missing parameter read. Simple also flags unknown
-operators that may hide accumulations. By default ``report.warnings`` lists
-gaps by scope, operator and frequency. The estimate keeps known costs.
+Linear and convolution calls in a neuron subclass or forward hook still
+count as network projections. A bare matrix product inside a neuron may
+update state, so the counter does not infer a linear layer from it.
+
+Standalone multiplication, division, comparisons, ReLU and casts have no
+unit price. ``x * 0.5`` can cost zero without a warning. If the multiplier
+is a model parameter or a view sharing its storage, such as
+``self.scale.view(1, -1)``, a missing parameter read still triggers a warning.
+Simple also flags unknown operators that may hide accumulations. By default
+the estimate keeps known costs and ``report.warnings`` lists gaps by scope,
+operator and frequency.
 
 An unfused BatchNorm can leave parameter and running-statistic reads
 unaccounted for. If deployment folds BatchNorm into convolution, import
@@ -496,11 +499,10 @@ Validation and Sources
 Primary Sources
 ---------------
 
-* Simple Energy (``spikingjelly-defined``) is SpikingJelly's model.
+* Simple Energy (``spikingjelly-defined``) assumes one state read and write per step.
   `Horowitz, ISSCC 2014 <https://doi.org/10.1109/ISSCC.2014.6757323>`_ gives FP32 multiply and add costs
   in Fig. 1.1.9. `Shen et al., NeurIPS 2025 <https://doi.org/10.52202/085713-5334>`_ give the
   default prices in `STEP Table 9 <https://proceedings.neurips.cc/paper_files/paper/2025/file/e9fece10c0f4ffdcf015ab676f370fbd-Paper-Datasets_and_Benchmarks_Track.pdf#page=9>`_.
-  SpikingJelly assumes one state read and write per step.
 * Lemaire (``paper``) follows
   `Lemaire et al., ICONIP 2022, published 2023 <https://doi.org/10.1007/978-3-031-30105-6_48>`_.
   The fully connected equation (2) in `preprint v1 <https://arxiv.org/pdf/2210.13107v1#page=3>`_

@@ -101,8 +101,9 @@ update in the scopes active on entry. Hooks supply the final output or
 state sizes. Match nested calls in stack order. Direct functional transitions
 outside a module lack this metadata.
 
-`NeuronStateCounter` follows live state tensors through primitive operations.
-It recognizes scalar voltage initialization by `full_like`. Custom neurons
+`NeuronStateCounter` tracks tensor state in `BaseNode` and `SimpleBaseNode`.
+Several primitive operations can access the same voltage within a step.
+The counter recognizes `full_like` as voltage initialization. Custom neurons
 that also allocate scratch tensors this way can supply `extra_state_rules`.
 For a registered operator, the state counter uses the declared state
 operands and time dimension. It does not infer intermediate state traffic.
@@ -115,14 +116,15 @@ updates. SpikingJelly follows this convention for network counts. Its
 `ACCounter` also counts residual additions, pooling and BatchNorm. These
 extensions and the Simple Energy equation are specific to SpikingJelly.
 
-- Charge, leak, firing, reset and trace updates inside `BaseNode` and
-  `SimpleBaseNode` belong to the neuron, whether the dispatcher exposes
-  individual operations or a single registered operator. They add no
-  network MACs, ACs or SynOps. An observed parameter read, for example
-  a learned time constant in PLIF, still requires memory accounting.
-- The projection in an OTTT or DPET pair remains a synaptic operation.
-  Count it once, including when training bypasses the projection module.
-  Preserve the state event when excluding the projection.
+- Charge, leak, firing, reset and trace updates add no network MACs, ACs
+  or SynOps, whether PyTorch dispatches individual operations or a single
+  registered operator. Parameter reads such as a PLIF neuron's learned time
+  constant still require memory accounting.
+- Linear and convolution calls in a neuron subclass or forward hook still
+  count as projections. Use the declared linear call to recognize its matrix
+  product and split bias. A bare matrix product inside a neuron can update
+  state and contributes no network MACs or ACs. OTTT and DPET training can
+  bypass the projection module. Ignoring it preserves the state event.
 - A standalone IF or LIF with `N` FP32 voltages over `T` steps contributes
   `4NT` bytes read and `4NT` bytes written to Simple. Placing it after a
   linear layer leaves the layer's MACs, ACs and parameter reads unchanged.
@@ -169,8 +171,9 @@ gradient before it starts the backward graph.
   updates once. Reset discards pending updates.
 - Check only MACs, ACs and logical parameter and state traffic. Standalone
   multiplication, division, comparisons, selection and dtype conversions
-  have no unit price. They do not invalidate a report. A parameter read in
-  one of these operations can still be missing.
+  have no unit price. They do not invalidate a report. Check parameter reads
+  separately, including views that share storage with a strided parameter
+  of the bound model at profile entry. Copies have separate storage.
 - Keep known counts when a priced component is missing. Examples include
   unidentified matrix operands, unaccounted BatchNorm parameters and buffers,
   transposed convolution reads and opaque operations that hide accumulations.

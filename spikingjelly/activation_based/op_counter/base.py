@@ -18,9 +18,16 @@ from spikingjelly.logger import logger
 
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..neuron.base_node import BaseNode, SimpleBaseNode
-from ._aten import _BIAS_ADD_OPS, _PROJECTION_OPS
+from ._aten import (
+    _BIAS_ADD_OPS,
+    _CONVOLUTION_OPS,
+    _MATRIX_OPS,
+    _PROJECTION_OPS,
+    _LinearContext,
+)
 
 _arrow = chr(0x2937)
+_NEURON_BASES = (BaseNode, SimpleBaseNode)
 
 __all__ = [
     "ActiveModuleTracker",
@@ -336,12 +343,18 @@ def _pair_projection(module, func, args):
     )
 
 
-def _is_neuron_update(active_modules, func, args):
+def _is_neuron_update(active_modules, func, args, linear):
     for module in active_modules:
-        if isinstance(module, (BaseNode, SimpleBaseNode)) and not _pair_projection(
+        if not isinstance(module, _NEURON_BASES) or _pair_projection(
             module, func, args
         ):
-            return True
+            continue
+        # A hook can project spikes. A bare matrix product can update state.
+        if func in _MATRIX_OPS:
+            return linear.weight is None and func is not torch.ops.aten.linear.default
+        if func in _BIAS_ADD_OPS and linear.bias is not None:
+            return all(t is not linear.bias for t in args[:2])
+        return func not in _CONVOLUTION_OPS
     return False
 
 
@@ -406,7 +419,7 @@ class BaseCounter(Generic[_Count]):
     def _rule_key(self, event: Any) -> Any:
         return event
 
-    def _is_ignored(self, active_modules, func=None, args=()):
+    def _is_ignored(self, active_modules, func=None, args=(), linear=None):
         if not self.ignore_modules:
             return False
         ignored = tuple(self.ignore_modules)
@@ -686,10 +699,10 @@ class BaseCounter(Generic[_Count]):
 
 
 class _NetworkCounter(BaseCounter[int | float]):
-    def _is_ignored(self, active_modules, func=None, args=()):
-        return _is_neuron_update(active_modules, func, args) or super()._is_ignored(
-            active_modules, func, args
-        )
+    def _is_ignored(self, active_modules, func, args, linear):
+        return _is_neuron_update(
+            active_modules, func, args, linear
+        ) or super()._is_ignored(active_modules, func, args)
 
 
 class ModuleCounter(BaseCounter[_Count]):
@@ -848,22 +861,27 @@ class _CounterMode:
         self.counters = counters
         self.strict = strict
         self._unsupported: dict[BaseCounter, dict[str, int]] = {}
+        self._linear = (
+            _LinearContext()
+            if any(isinstance(c, _NetworkCounter) for c in counters)
+            else None
+        )
 
     def __enter__(self):
         self._unsupported = {counter: {} for counter in self.counters}
-        self.module_tracker.__enter__()
-        try:
+        with ExitStack() as stack:
+            stack.enter_context(self.module_tracker)
+            if self._linear is not None:
+                stack.enter_context(self._linear)
             super().__enter__()
-        except BaseException:
-            self.module_tracker.__exit__(None, None, None)
-            raise
+            self._contexts = stack.pop_all()
         return self
 
     def __exit__(self, *args):
         try:
             return super().__exit__(*args)
         finally:
-            self.module_tracker.__exit__(*args)
+            self._contexts.__exit__(*args)
 
     def get_unsupported(self, counter: BaseCounter) -> dict[str, int]:
         r"""
@@ -922,7 +940,7 @@ class _CounterMode:
         args: tuple,
         active_modules: set[nn.Module],
     ) -> bool:
-        if counter._is_ignored(active_modules, func, args):
+        if counter._is_ignored(active_modules, func, args, self._linear):
             logger.debug("{} ignored by {}", _arrow, counter.__class__.__name__)
             return True
         if counter.has_rule(func):

@@ -8,10 +8,9 @@ import torch
 import torch.nn as nn
 
 from ...layer.online_learning import DPETProjLIF, OTTTProjLIF
-from ...neuron.base_node import BaseNode, SimpleBaseNode
 from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
 from ...neuron.lif import LIFNode, SimpleLIFNode
-from ..base import DispatchCounterMode, EnergyModelInfo, call_model
+from ..base import _NEURON_BASES, DispatchCounterMode, EnergyModelInfo, call_model
 from .config import SpikeSimEnergyConfig
 from .counter import SpikeSimCounter
 from .formulas import (
@@ -48,7 +47,7 @@ _SPIKESIM_SOURCE = (
 def _unsupported_neuron_modules(model: nn.Module) -> list[tuple[str, str]]:
     unsupported: list[tuple[str, str]] = []
     for name, module in model.named_modules():
-        if not isinstance(module, (BaseNode, SimpleBaseNode)):
+        if not isinstance(module, _NEURON_BASES):
             continue
         if isinstance(module, _SUPPORTED_SPIKESIM_NEURONS):
             continue

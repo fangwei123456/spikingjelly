@@ -420,23 +420,22 @@ def test_simple_energy_ignores_module_subtrees():
         lambda **kw: neuron.SimpleLIFNode(2.0, True, **kw),
     ],
 )
-def test_neuromorphic_memory_counter_counts_state_once_per_timestep(node):
-    single = node(step_mode="s")
-    single_counter = op_counter.NeuromorphicMemoryAccessCounter()
-    with op_counter.ModuleCounterMode([single_counter], model=single):
-        _ = single(torch.rand(2, 3))
+def test_neuron_state_and_logical_voltage_traffic(node):
+    for mode, shape in (("s", (2, 3)), ("m", (4, 2, 3))):
+        model = node(step_mode=mode)
+        x = torch.ones(shape)
+        state = op_counter.NeuronStateCounter()
+        memory = op_counter.NeuromorphicMemoryAccessCounter()
+        with (
+            op_counter.DispatchCounterMode([state]),
+            op_counter.ModuleCounterMode([memory], model=model),
+        ):
+            model(x)
 
-    multi = node(step_mode="m")
-    multi_counter = op_counter.NeuromorphicMemoryAccessCounter()
-    with op_counter.ModuleCounterMode([multi_counter], model=multi):
-        _ = multi(torch.rand(4, 2, 3))
-
-    single_counts = single_counter.get_total()
-    multi_counts = multi_counter.get_total()
-    assert single_counts["neuron_state_read_bytes"] == 2 * 3 * 4
-    assert single_counts["neuron_state_write_bytes"] == 2 * 3 * 4
-    assert multi_counts["neuron_state_read_bytes"] == 4 * 2 * 3 * 4
-    assert multi_counts["neuron_state_write_bytes"] == 4 * 2 * 3 * 4
+        assert state.get_total()["state_comps"] == x.numel()
+        counts = memory.get_total()
+        assert counts["neuron_state_read_bytes"] == x.nbytes
+        assert counts["neuron_state_write_bytes"] == x.nbytes
 
 
 def test_reset_discards_an_unfinished_neuron_update():
@@ -593,7 +592,9 @@ def test_batchnorm_missing_parameter_memory_is_reported():
     assert any("parameter" in w for w in report.warnings)
 
 
-@pytest.mark.parametrize("op", [torch.add, torch.mul])
+@pytest.mark.parametrize(
+    "op", [torch.add, torch.mul, lambda x, p: x * p.detach().view(1, -1)]
+)
 def test_parameter_reads_are_checked_independently_of_compute(op):
     class Shift(nn.Module):
         def __init__(self):
@@ -603,10 +604,15 @@ def test_parameter_reads_are_checked_independently_of_compute(op):
         def forward(self, x):
             return op(x, self.offset)
 
-    report = op_counter.estimate_simple_energy(Shift(), torch.ones(2))
+    model, x = Shift(), torch.ones(2)
+    report = op_counter.estimate_simple_energy(model, x)
     assert report.counts["ac"] == (2 if op is torch.add else 0)
     assert len(report.warnings) == 1
     assert "parameter memory" in report.warnings[0]
+    with pytest.raises(RuntimeError, match="parameter memory"):
+        op_counter.estimate_simple_energy(
+            model, x, config=op_counter.SimpleEnergyConfig(strict=True)
+        )
 
 
 def test_empty_reduction_has_zero_energy():
@@ -1135,6 +1141,22 @@ def test_neuron_parameter_reads_are_separate_from_state_arithmetic():
     assert report.counts["neuron_state_read_bytes"] == x.nbytes
     assert len(report.warnings) == 1
     assert "parameter memory" in report.warnings[0]
+
+
+def test_projection_in_neuron_hook_keeps_its_synaptic_work():
+    node = neuron.IFNode().eval()
+    weight = torch.full((3, 2), 0.5)
+    x = torch.ones(1, 2)
+    synops = op_counter.SynOpCounter()
+    with node.register_forward_hook(lambda m, args, out: F.linear(out, weight)):
+        with op_counter.DispatchCounterMode([synops]):
+            node(x)
+        node.reset()
+        report = op_counter.estimate_simple_energy(
+            node, x, config=op_counter.SimpleEnergyConfig(strict=True)
+        )
+    assert synops.get_total() == report.counts["synop"] == report.counts["ac"] == 6
+    assert report.counts["weight_read_bytes"] == weight.nbytes
 
 
 def test_projection_and_residual_survive_neuron_update():

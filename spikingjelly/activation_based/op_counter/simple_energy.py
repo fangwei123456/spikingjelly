@@ -174,6 +174,11 @@ class _SimpleDispatchMode(_MemoryMode):
     def __init__(self, profiler):
         super().__init__(profiler.counter)
         self.profiler = profiler
+        self._parameter_storages = {
+            p.untyped_storage()
+            for p in profiler._model.parameters()
+            if p.layout == torch.strided and not nn.parameter.is_lazy(p)
+        }
 
     def _missing(self, op, reason, scopes=None):
         if scopes is None:
@@ -202,7 +207,9 @@ class _SimpleDispatchMode(_MemoryMode):
         return out
 
     def _observe(self, func, args, kwargs, out):
-        if _is_neuron_update(self.module_tracker.active_modules, func, args):
+        if _is_neuron_update(
+            self.module_tracker.active_modules, func, args, self.counter._linear
+        ):
             # State arithmetic is local to the neuron. Parameter reads still matter.
             counts = super()._observe(func, args, kwargs, out)
         elif self.counter.has_rule(func):
@@ -225,7 +232,13 @@ class _SimpleDispatchMode(_MemoryMode):
             if any(t is not None for t in args[3:5]):
                 self._missing(func, "persistent buffer memory")
         elif func is aten.embedding.default or any(
-            isinstance(t, nn.Parameter) for t in args
+            isinstance(t, nn.Parameter)
+            or (
+                torch.is_tensor(t)
+                and t.layout == torch.strided
+                and t.untyped_storage() in self._parameter_storages
+            )
+            for t in args
         ):
             self._missing(func, "parameter memory")
         return counts

@@ -7,7 +7,6 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from ..neuron.base_node import BaseNode, SimpleBaseNode
 from ._aten import (
     _BIAS_ADD_OPS,
     _CONVOLUTION_OPS,
@@ -18,7 +17,7 @@ from ._aten import (
 )
 from ._projection import _Projection
 from ._sparse_memory import dense_bytes
-from .base import DispatchCounterMode, ModuleCounter
+from .base import _NEURON_BASES, DispatchCounterMode, ModuleCounter
 
 __all__ = ["NeuromorphicMemoryAccessCounter"]
 
@@ -67,9 +66,7 @@ class _MemoryMode(DispatchCounterMode):
     def __init__(self, counter, *, strict=False):
         super().__init__([counter], strict)
         self.counter = counter
-        self._active_states: list[
-            tuple[BaseNode | SimpleBaseNode, _StateCall | None]
-        ] = []
+        self._active_states: list[tuple[nn.Module, _StateCall | None]] = []
 
     @contextmanager
     def profile(self, model, *, bound_only=True):
@@ -77,7 +74,7 @@ class _MemoryMode(DispatchCounterMode):
         self.module_tracker._get_mod_name(model)
         with self, self.counter._linear, ExitStack() as stack:
             for module in model.modules():
-                if isinstance(module, (BaseNode, SimpleBaseNode)):
+                if isinstance(module, _NEURON_BASES):
                     stack.enter_context(
                         module.register_forward_pre_hook(
                             self._enter_state, with_kwargs=True

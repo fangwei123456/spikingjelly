@@ -70,8 +70,9 @@ English version: :doc:`../en/op_counter`
     print(state.get_total("Sequential.1")["state_reads"])
     print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
 
-神经元计数器将字节数与操作次数分开统计。多次前向传播的 ``state_reads``
-相加，``potential_buffer_bytes`` 取该作用域内的缓冲区峰值。
+``NeuronStateCounter`` 跟踪神经元的状态张量，包括 ``SimpleIFNode`` 和
+``SimpleLIFNode`` 的膜电位。多次前向传播的 ``state_reads`` 相加，
+``potential_buffer_bytes`` 取该作用域内的缓冲区峰值。
 
 以默认的硬复位为例，IF 每个元素每步计 7 FLOPs，LIF 计 10 FLOPs。
 软复位时分别为 5 和 8。若 PyTorch 只派发一个注册的 IF 或 LIF 前向算子，
@@ -322,17 +323,20 @@ Simple 的覆盖范围与严格模式
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 使用相同操作数时，模块调用和直接调用 ``F.linear`` 或 ``F.conv2d`` 的逻辑读取量相同。
-以带偏置、两个输入、三个输出的 FP32 线性层为例，``[[1., 0.]]`` 触发三条连接，
-读取 12 字节权重和 12 字节偏置。再执行一次，两项读取量都翻倍。
+以 FP32 的 ``nn.Linear(2, 3)`` 为例，保留偏置，将权重全部设为 0.5。
+输入 ``[[1., 0.]]`` 触发 3 次突触累加，读取 12 字节权重和 12 字节偏置。
 
-神经元的充电、泄漏、发放和复位属于状态更新，不计入网络的 MAC、AC 或 SynOps。
-在上面的线性层后接一个 IF 或 LIF，突触累加仍为 3 次。三个 FP32 膜电位
-每步多读 12 字节、写 12 字节。``SimpleIFNode`` 和 ``SimpleLIFNode`` 也遵循这个规则。
-要分析状态更新内部的运算，请查看 ``NeuronStateCounter`` 或 ``FlopCounter``。
+接上 IF 或 LIF 后，三个膜电位每步多读 12 字节、写 12 字节。
+神经元的充电、泄漏、发放和复位属于状态更新，不计入网络 MAC、AC 或 SynOps。
+合计为 3 次 AC、0 次 MAC 和 48 字节访存，按默认单价为
+``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``。
 
-Simple 只给 MAC、AC 和逻辑访存计价。单独的乘除、比较、ReLU 和类型转换
-没有单价。例如，``x * 0.5`` 可以返回零能耗且没有告警。如果乘数是可学习参数，
-漏计它的读取量仍会触发告警。遇到可能包含累加的未知算子时，Simple 也会告警。
+在神经元子类或前向钩子里调用线性层或卷积，投影仍计入网络计算。
+神经元内部单独的矩阵乘法可能用于更新状态，计数器不会据此认定它是线性层。
+
+单独的乘除、比较、ReLU 和类型转换没有单价。``x * 0.5`` 可以返回零能耗且没有告警。
+如果乘数是模型参数或与它共享存储的视图，例如 ``self.scale.view(1, -1)``，
+漏计参数读取仍会触发告警。遇到可能包含累加的未知算子时，Simple 也会告警。
 默认报告保留已知成本，``report.warnings`` 按作用域、算子和次数列出缺项。
 
 未融合的 BatchNorm 可能缺少参数和运行统计量的读取成本。如果部署时会把
@@ -442,11 +446,10 @@ SpikeSim 运行时能耗
 模型来源
 --------
 
-* Simple Energy（``spikingjelly-defined``）由 SpikingJelly 定义。
+* Simple Energy（``spikingjelly-defined``）按每步读写状态各一次估算逻辑访存。
   `Horowitz，ISSCC 2014 <https://doi.org/10.1109/ISSCC.2014.6757323>`_ 图 1.1.9 列出 FP32 乘法和加法的成本。
   `Shen 等，NeurIPS 2025 <https://doi.org/10.52202/085713-5334>`_ 的
   `STEP 表 9 <https://proceedings.neurips.cc/paper_files/paper/2025/file/e9fece10c0f4ffdcf015ab676f370fbd-Paper-Datasets_and_Benchmarks_Track.pdf#page=9>`_ 给出默认单价。
-  状态每步读写各一次是 SpikingJelly 的假设。
 * Lemaire（``paper``）依据
   `Lemaire 等，ICONIP 2022，2023 年出版 <https://doi.org/10.1007/978-3-031-30105-6_48>`_。
   `预印本 v1 <https://arxiv.org/pdf/2210.13107v1#page=3>`_ 的全连接公式（2）比代码多一个

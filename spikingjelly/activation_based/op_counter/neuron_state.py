@@ -8,7 +8,6 @@ import torch
 import torch.nn as nn
 from torch.overrides import resolve_name
 
-from ..neuron.base_node import BaseNode
 from ._aten import (
     _ADD_SUB_OPS,
     _COMPARISON_OPS,
@@ -18,7 +17,7 @@ from ._aten import (
     _is_identity,
 )
 from ._sparse_memory import active_element_count, dense_bytes, is_sparse_access_tensor
-from .base import BaseCounter, _collect_tensors
+from .base import _NEURON_BASES, BaseCounter, _collect_tensors
 
 __all__ = ["NeuronStateCounter"]
 
@@ -121,7 +120,8 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **中文**
 
-        统计 ``BaseNode`` 的状态读写字节数和各类操作次数。``get_total()`` 逐项求和。
+        统计 ``BaseNode`` 和 ``SimpleBaseNode`` 的状态读写字节数和各类操作次数。
+        ``get_total()`` 逐项求和。
         ``get_projection_counts()`` 给出每个作用域的等效计算量、膜电位读写量和
         缓冲区峰值。多次前向传播的读写量相加，缓冲区容量取最大值。
 
@@ -152,8 +152,8 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **English**
 
-        Count state reads and writes in bytes and operations by type inside
-        ``BaseNode`` modules. ``get_total()`` sums each metric separately.
+        Track state reads and writes in bytes and count operations by type
+        for ``BaseNode`` and ``SimpleBaseNode``. ``get_total()`` sums each metric.
         ``get_projection_counts()`` reports equivalent operations, membrane
         potential reads and writes, and peak buffer size per scope. Across
         forward passes, bytes add up and buffer size takes the maximum.
@@ -273,14 +273,14 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         :return: Metric increments for this operation, empty if it touches no state.
         :rtype: dict[str, int | float]
         """
-        active_base_nodes = [m for m in active_modules or () if isinstance(m, BaseNode)]
-        if not active_base_nodes:
+        neurons = [m for m in active_modules or () if isinstance(m, _NEURON_BASES)]
+        if not neurons:
             return {}
 
         op_name = resolve_name(func)
         state_positions = _REGISTERED_NEURON_STATES.get(op_name)
         state_tensor_keys: set[tuple[Any, ...]] = set()
-        for module in active_base_nodes:
+        for module in neurons:
             for value in module._memories.values():
                 if torch.is_tensor(value):
                     state_tensor_keys.add(_storage_key(value))
@@ -296,7 +296,7 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         # BaseNode initializes scalar voltages with full_like.
         if func is aten.full_like.default and (
             not state_tensor_keys
-            or any(isinstance(m._memories.get("v"), float) for m in active_base_nodes)
+            or any(isinstance(m._memories.get("v"), float) for m in neurons)
         ):
             materialized_state = _collect_tensors(out)[0]
             self._functional_state_refs.append(weakref.ref(materialized_state))
@@ -308,7 +308,7 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         if not state_tensor_keys and state_positions is None:
             return {}
 
-        for module in active_base_nodes:
+        for module in neurons:
             rule = self.extra_state_rules.get(type(module))
             if rule is None:
                 continue
