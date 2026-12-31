@@ -76,9 +76,16 @@ batch normalization, use the mode that matches the target workload.
     print(state.get_total("Sequential.1")["state_reads"])
     print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
 
-The neuron counter keeps bytes and operations in separate metrics. Repeated
-calls add to ``state_reads``, while ``potential_buffer_bytes`` tracks the largest
-state buffer in the scope.
+The neuron counter keeps bytes and operations in separate metrics. Each
+forward pass adds to ``state_reads``, while ``potential_buffer_bytes`` tracks
+the largest state buffer in the scope.
+
+With the default hard reset, IF costs 7 FLOPs per element per step and LIF
+costs 10. With soft reset, the counts are 5 and 8. When PyTorch dispatches
+a single registered IF or LIF forward operator, ``FlopCounter`` uses the
+reference equations. ``MemoryAccessCounter`` counts the operator's tensor
+inputs and outputs. Fusion can change the visible byte count even when
+the FLOPs stay the same.
 
 The package logger emits per-operation ``DEBUG`` records. They can be expensive
 on large models, so enable them only while diagnosing counts:
@@ -286,51 +293,34 @@ High-Level Energy Models
 Model Overview
 --------------
 
-``op_counter`` exposes four high-level entry points and five energy regimes:
-
-* ``estimate_simple_energy``: simple runtime MAC/AC/memory energy;
-* ``estimate_lemaire_energy``: Lemaire-aligned analytical forward inference energy;
-* ``estimate_neuromc_runtime_energy``: runtime NeuroMC-style energy;
-* ``estimate_spikesim_energy``: runtime SpikeSim dense or event Conv2d energy.
-
-Simple Energy and SpikeSim event are defined by SpikingJelly. Lemaire follows
-the paper; NeuroMC and SpikeSim dense follow author models. Source-conformance
-evaluation covers Lemaire, NeuroMC, and SpikeSim dense. Simple Energy and
-SpikeSim event have no independent external reference.
-
 .. list-table::
-    :header-rows: 1
+   :header-rows: 1
+   :widths: 26 27 47
 
-    * - Estimator
-      - Main purpose
-      - Covers
-      - Main boundary
-    * - ``estimate_simple_energy``
-      - normalized runtime energy comparison
-      - MAC, AC, weight/bias reads, and persistent neuron-state accesses
-      - excludes signal flow, FIFOs, routing, addressing, and hardware mapping
-    * - ``estimate_lemaire_energy``
-      - forward SNN inference estimate aligned with Lemaire-style formulas
-      - ops, addressing, runtime-sized memory traffic, neuron-state traffic
-      - forward inference only; analytical estimate, not hardware simulation
-    * - ``estimate_neuromc_runtime_energy``
-      - runtime energy for forward, backward, and optimizer stages
-      - compute and memory under NeuroMC-like mapping rules
-      - covers only supported fragments and stage semantics
-    * - ``estimate_spikesim_energy``
-      - SpikeSim-style Conv2d accelerator estimate
-      - Conv2d stage energy with SpikeSim coefficients
-      - only for supported Conv2d inference stages; not a general full-model energy estimator
+   * - Model
+     - Entry point
+     - What it prices
+   * - Simple Energy
+     - ``estimate_simple_energy``
+     - Forward MACs and ACs, parameter reads and neuron state traffic
+   * - Lemaire
+     - ``estimate_lemaire_energy``
+     - Inference arithmetic, addressing, FIFO and SRAM accesses per layer
+   * - NeuroMC
+     - ``estimate_neuromc_runtime_energy``
+     - Forward, backward and optimizer operations under a fixed hardware mapping
+   * - SpikeSim dense
+     - ``estimate_spikesim_energy``
+     - Conv2d inference using the authors' processing element cycle formula
+   * - SpikeSim event
+     - Same function with ``activity_mode="event"``
+     - Conv2d inference using SpikingJelly's tile activity model
 
-The five regimes use different costs and hardware assumptions. Do not
-compare their absolute values.
-
-Every report exposes ``model_info`` with a stable model ID, sources, technology,
-precision, scope, and fidelity. ``config`` (``memory_config`` for NeuroMC) records
-the actual cost configuration. ``paper`` and ``reference-code`` identify upstream
-parity, ``source-aligned`` identifies an upstream-cost runtime adapter, and
-``spikingjelly-defined`` identifies a formula specified by this project. Report
-the estimator, execution stages, cost configuration, input type, and sparsity.
+Each report's ``model_info`` gives the model ID, sources, process node,
+precision and scope. The primary sources section explains ``fidelity``.
+Compare energy estimates under the same model, execution stages and cost
+settings. Report input type and sparsity. The cost settings are in
+``config`` or, for NeuroMC, ``memory_config``.
 
 Simple Runtime Energy
 ---------------------
@@ -343,9 +333,10 @@ Simple Runtime Energy
 * The estimate treats input currents and output spikes as on-chip signals.
   It excludes FIFOs, addressing, routing, cache reuse and hardware mapping.
 * ``SynOps`` is a subset of AC and contributes no extra energy.
-* The defaults use Horowitz 2014 FP32 arithmetic and STEP Table 9's
-  ``24.96 pJ/byte``. FP16 and INT8 presets change arithmetic costs only.
-  Runtime dtype determines bytes.
+* The FP32 defaults are 4.6 pJ per MAC and 0.9 pJ per AC. STEP Table 9
+  gives 3.12 pJ/bit for a 16 MB cache, equivalent to 24.96 pJ/byte.
+  FP16 and INT8 presets change only the arithmetic prices. Runtime dtype
+  determines the byte count.
 
 Simple coverage and strict mode
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -355,12 +346,25 @@ incur the same logical reads. In a biased FP32 linear layer with two inputs
 and three outputs, ``[[1., 0.]]`` activates three connections. The layer reads
 12 bytes of weights and 12 bytes of bias. A second call doubles both counts.
 
-Check ``report.warnings`` before comparing totals. By default, Simple returns
-a partial estimate and lists missing costs by scope, operator and frequency.
-A LIF layer may expose state sizes while hiding its multiplication, division
-or comparison costs. A matrix product inside ``multi_head_attention_forward``
-may expose arithmetic without identifying the weights. Simple keeps the
-known costs in both cases.
+Charge, leak, firing and reset are neuron state updates. They contribute
+no network MACs, ACs or SynOps. Adding an IF or LIF after the linear layer
+above leaves the three synaptic additions unchanged. The three FP32 voltages
+add 12 bytes read and 12 bytes written per step. This also applies to
+``SimpleIFNode`` and ``SimpleLIFNode``. Use ``NeuronStateCounter`` or
+``FlopCounter`` to examine work inside the update.
+
+Simple prices MACs, ACs and logical memory accesses. Standalone multiplication,
+division, comparisons, ReLU and casts have no unit price. For example,
+``x * 0.5`` can cost zero without a warning. A learned multiplier can still
+trigger a warning for a missing parameter read. Simple also flags unknown
+operators that may hide accumulations. By default ``report.warnings`` lists
+gaps by scope, operator and frequency. The estimate keeps known costs.
+
+An unfused BatchNorm can leave parameter and running-statistic reads
+unaccounted for. If deployment folds BatchNorm into convolution, import
+``fuse_conv_bn_eval_modules`` from ``spikingjelly.activation_based.functional.conv_bn_fusion``.
+For an FX-traceable model, profile the network returned by
+``fuse_conv_bn_eval_modules(model.eval())``.
 
 With ``strict=True``, reading an incomplete report raises ``RuntimeError``.
 Empty or interrupted profiles also fail. A context with only backward work
@@ -388,6 +392,9 @@ simulating hardware cycles.
 * Operations and accesses use the paper's 32-bit precision regardless of the
   tensor dtype. Each SNN FIFO holds 1000 messages by default. Set
   ``snn_fifo_capacity_elements`` to change it.
+* Equation (1) charges one reset AC per output spike and one leakage MAC
+  per LIF neuron per step. SpikingJelly applies this rule to convolutional
+  and fully connected layers in the Lemaire model.
 * Binary inputs use the SNN event formulas. Non-binary inputs use dense FNN
   formulas even when sparse. Spike fanout for grouped and depthwise
   convolutions uses output channels per group.
@@ -398,10 +405,9 @@ simulating hardware cycles.
 NeuroMC Runtime Energy
 -----------------------
 
-``estimate_neuromc_runtime_energy`` profiles real execution fragments and maps
-them through the fixed NeuroMC weight-stationary FE/BE/WE mapping and v1 cost
-table. Results follow the executed branches, call counts, and tensor shapes;
-unexecuted modules do not enter the report.
+``estimate_neuromc_runtime_energy`` records executed operations and estimates
+forward (FE), input-gradient (BE) and weight-gradient (WE) costs separately.
+Unused branches contribute nothing.
 
 For Conv1d, Conv2d, Linear and BatchNorm, module and functional calls use the same ATen
 trace. Each call contributes once, even if several calls share weights and
@@ -425,11 +431,11 @@ A neuron call produces one ``soma.forward`` entry with ``source="trace"``.
 This includes recognized opaque neuron operators. The full backward hook
 provides the soma gradient boundary, with ``source="module"``.
 
-The author code uses ZigZag to derive MAC, partial-sum, and memory traffic from
-static workloads and mappings. SpikingJelly does not invoke ZigZag at runtime;
-it applies the same fixed 16x16 weight-stationary mapping to captured fragments.
-Both paths use the same loop dimensions, data-movement rules, and cost constants.
-The runtime calculation depends on fragment shapes, not network names or layer IDs.
+The authors' ZigZag simulator takes static workloads and mappings.
+SpikingJelly applies a fixed 16×16 weight-stationary mapping to runtime tensor
+shapes and calculates each fragment's cost directly. The report uses
+``technology_nm=32`` for the simulator's memory configuration. The paper
+evaluates RTL at 28 nm.
 
 The convenience function always runs forward. Adding
 ``target`` and ``loss_fn`` runs backward; adding ``optimizer`` also estimates
@@ -473,11 +479,13 @@ With ``SpikeSimEnergyProfiler``, read
 ``profiler.counter.get_total()["dense_pe_cycle_count"]`` for PE cycles and
 ``profiler.counter.get_stage_stats()`` for per-tile row counts.
 
-* The default ``activity_mode="dense"`` uses the original SpikeSim PE-cycle
-  formula. Input zeros do not reduce the number of cycles.
-* ``activity_mode="event"`` selects ``spikingjelly_spikesim_event_v1``. It uses
-  SpikeSim constants and SpikingJelly's A/R/Z formula for binary inputs.
-  Other inputs use the dense formula.
+* With the default ``activity_mode="dense"``, each processing element cycle
+  already includes neuron energy. Input zeros do not reduce the cycle count.
+  The authors' script assumes square kernels and outputs. SpikingJelly uses
+  the actual areas for rectangular shapes.
+* ``activity_mode="event"`` uses the same hardware coefficients. For binary
+  inputs, SpikingJelly counts active input patches per tile, crossbar rows
+  and output tile sites. Other inputs use dense counts.
 * The model excludes grouped and transposed convolutions. With the default
   ``strict=True``, an unsupported stage or an empty report raises an error.
   The default ``require_if_lif_neurons=True`` accepts only IF/LIF-style neurons.
@@ -488,101 +496,94 @@ Validation and Sources
 Primary Sources
 ---------------
 
-* Simple arithmetic costs: `Horowitz 2014 <https://doi.org/10.1109/ISSCC.2014.6757323>`_;
-  memory coefficient: `STEP Table 9 <https://openreview.net/pdf?id=SzwU2XrXIS>`_.
-* Lemaire: `An Analytical Estimation of Spiking Neural Networks Energy Efficiency
-  <https://arxiv.org/abs/2210.13107>`_.
-* SpikeSim dense: author-code commit
-  `c2627bc <https://github.com/Intelligent-Computing-Lab-Yale/SpikeSim/commit/c2627bc091a47bdcb630ca6207eaf44a00bd1da4>`_.
-* NeuroMC: author-code commit
-  `712c66f <https://github.com/dayanhn/NeuroMC/commit/712c66f47cf76ae530a55f8bcad3858bd68788de>`_.
+* Simple Energy (``spikingjelly-defined``) is SpikingJelly's model.
+  `Horowitz, ISSCC 2014 <https://doi.org/10.1109/ISSCC.2014.6757323>`_ gives FP32 multiply and add costs
+  in Fig. 1.1.9. `Shen et al., NeurIPS 2025 <https://doi.org/10.52202/085713-5334>`_ give the
+  default prices in `STEP Table 9 <https://proceedings.neurips.cc/paper_files/paper/2025/file/e9fece10c0f4ffdcf015ab676f370fbd-Paper-Datasets_and_Benchmarks_Track.pdf#page=9>`_.
+  SpikingJelly assumes one state read and write per step.
+* Lemaire (``paper``) follows
+  `Lemaire et al., ICONIP 2022, published 2023 <https://doi.org/10.1007/978-3-031-30105-6_48>`_.
+  The fully connected equation (2) in `preprint v1 <https://arxiv.org/pdf/2210.13107v1#page=3>`_
+  has an extra ``N_in`` factor and omits the reset term. SpikingJelly
+  multiplies the observed input spike count by ``N_out`` and uses the
+  reset rule from equation (1).
+* NeuroMC (``source-aligned``) uses
+  `Li et al., Nature Communications 2026 <https://doi.org/10.1038/s41467-026-70586-x>`_ and the authors'
+  `soma costs <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L942-L956>`_ and
+  `memory configuration <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L10-L26>`_ at ``712c66f``.
+  SpikingJelly maps the operations at runtime.
+* SpikeSim dense (``reference-code``) uses the
+  `compute_energy function at c2627bc <https://github.com/Intelligent-Computing-Lab-Panda/SpikeSim/blob/c2627bc091a47bdcb630ca6207eaf44a00bd1da4/SNN_train_infer_quantization_ela/ela_spikesim.py#L38-L70>`_
+  from `Moitra et al., IEEE TCAD 2023 <https://doi.org/10.1109/TCAD.2023.3274918>`_.
+* SpikeSim event (``spikingjelly-defined``) uses the same coefficients.
+  SpikingJelly defines the `tile activity formula <https://github.com/fangwei123456/spikingjelly/blob/5314fc91e33876a8513cb53acfd1c8a832b66b62/spikingjelly/activation_based/op_counter/spikesim/formulas.py#L75-L123>`_.
+
+`NeuroBench (Yik et al., Nature Communications 2025) <https://doi.org/10.1038/s41467-025-56739-4>`_
+separates synaptic operations from neuron updates. SpikingJelly's network
+ACs also include residual additions and average pooling.
 
 Source-Model Conformance
 ------------------------
 
-Use the reference comparisons to check whether an estimator implements its
-source formulas. They compare analytical models; they do not measure hardware
-energy. SpikeSim and NeuroMC use the pinned author code above. Lemaire uses
-published equations (1) to (20), with one ``N_out`` fanout per observed FC input
-spike, consistent with the paper's definition of ``theta_in``.
+The benchmark reconstructs Lemaire reference values from the equations
+and uses the pinned author code for SpikeSim dense and NeuroMC.
+These comparisons test agreement with the source models. They do not
+measure hardware energy.
 
-Read the comparison metrics as follows:
+Relative error is ``abs(E_SJ / E_origin - 1)``. The raw P90 factor is the
+90th percentile of ``max(E_SJ / E_origin, E_origin / E_SJ)``. A factor
+of 1 means the estimates agree at that percentile.
 
-* Kendall's tau-b compares the ordering of every pair of cases. ``1`` means
-  identical ordering, ``0`` means no consistent ranking association, and
-  ``-1`` means completely reversed ordering.
-* Spearman's rho correlates the ranks of the two score sets. It also ranges
-  from ``-1`` to ``1`` and is more sensitive than tau-b to how far individual
-  cases move in the ranking.
-* The raw P90 symmetric factor is the empirical 90th percentile of
-  ``exp(abs(log(E_SJ / E_origin)))``. ``1.0x`` is ideal; ``1.5x`` places that
-  percentile between ``1 / 1.5`` and ``1.5`` times the reference value.
-* The scale-adjusted P90 symmetric factor applies the same calculation
-  after removing the median log ratio. Comparing it with raw P90 separates a
-  mostly fixed scale bias from workload-dependent shape error.
-
-Reference results (commit 96af9648, pinned source models):
-
-.. list-table:: Validation results
+.. list-table:: Archived comparisons (1,290 cases)
    :header-rows: 1
-   :widths: 18 11 21 11 11 12 14 14
 
-   * - Estimator mode
-     - Comparable cases
-     - Kendall tau-b (95% bootstrap interval)
-     - Spearman rho
-     - Log-Pearson r
+   * - Model
+     - Cases
+     - Unequal pairs in the CSV
+     - Max relative error
      - Raw P90 factor
-     - Scale-adjusted P90
-     - Median scale E_SJ/E_origin
    * - Lemaire
      - 288
-     - 1.00 [1.00, 1.00]
-     - 1.00
-     - 1.00
-     - 1.00x
-     - 1.00x
-     - 1.00x
+     - 24
+     - 0.297%
+     - 1.000000x
    * - SpikeSim dense
      - 216
-     - 1.00 [1.00, 1.00]
-     - 1.00
-     - 1.00
-     - 1.00x
-     - 1.00x
-     - 1.00x
+     - 0
+     - 0%
+     - 1.000000x
    * - NeuroMC
      - 786
-     - 1.00 [1.00, 1.00]
-     - 1.00
-     - 1.00
-     - 1.00x
-     - 1.00x
-     - 1.00x
+     - 524
+     - 0.149%
+     - 1.000408x
 
-Limitations:
+* Both Lemaire calculations use observed input spikes for fully connected
+  layers. Only the runtime estimate charges for resets in those layers.
+  This accounts for the 24 cases with output spikes.
+* For NeuroMC, SpikingJelly estimates slightly less energy for all 262 forward
+  cases and slightly more for all 262 input gradients. All 262 weight
+  gradients agree at the precision of the CSV.
 
-* The NeuroMC implementation and reference share the same author model. This is
-  a conformance check, not independent validation.
-* All references are analytical-model outputs, not hardware measurements.
-* Coverage remains incomplete: published equations reconstruct Lemaire because
-  no author code is public;
-  NeuroMC BN and optimizer formulas, Simple Energy, and SpikeSim event have no
-  independent end-to-end external estimator.
+Kendall's tau-b compares pairwise order and Spearman's rho compares ranks.
+Both, along with the 95% bootstrap bounds for tau-b and log-Pearson r,
+round to 1.00 for each model. The
+:download:`case-level CSV <../../_static/tutorials/op_counter/energy_model_validation.csv>`
+lists the full values, versions and scale-adjusted P90 factors. The latter
+remove the median log ratio before computing the percentile.
+
+These cases do not independently validate NeuroMC BatchNorm or optimizer
+costs, Simple Energy or SpikeSim event.
 
 Cross-Validation on Real Networks
 ---------------------------------
 
-The cross-validation runs VGG-11/13/16/19 and SEW-ResNet-18/34/50 at image
-sizes 32, 40, 48, and 56, for 28 network cases. VGG uses the non-BN variants;
-SEW ResNet uses identity normalization. The script first runs each full network,
-then extracts the inputs of executed Conv2d stages and evaluates the same
-Conv2d-to-IF stages under all five energy regimes. Results cover only the common
-convolution-neuron scope, not full-model energy.
-
-Spikformer is excluded because its attention and MLP primarily use Conv1d,
-while SpikeSim supports only Conv2d; its patch embedding alone does not
-represent the full network.
+The benchmark runs VGG-11/13/16/19 and SEW-ResNet-18/34/50 at image sizes
+32, 40, 48 and 56. VGG omits BatchNorm and SEW-ResNet uses identity
+normalization. For each of the 28 configurations, all five models use the
+same captured Conv2d inputs. The totals cover only Conv2d + IF stages.
+Spikformer is excluded because its attention and MLP mainly use Conv1d,
+which SpikeSim does not support.
 
 .. figure:: ../../_static/tutorials/op_counter/energy_model_cross_validation.png
    :alt: Correlation matrices for five energy models on VGG and SEW ResNet
@@ -590,19 +591,15 @@ represent the full network.
 
    Simple Energy and Lemaire have the closest ranking (Kendall tau-b ``0.94``).
    NeuroMC has tau-b ``0.74`` with SpikeSim dense and ``0.63`` with SpikeSim
-   event. The differences reflect memory, mapping, and activity assumptions;
-   they do not identify one model as more accurate.
+   event. These rankings depend on how each model treats memory, hardware
+   mapping and activity. They give no measure of accuracy on hardware.
 
-For cross-model comparisons, tau-b at or above ``0.90`` indicates
-highly consistent rankings, while ``0.70`` to ``0.90`` indicates strong
-correlation. These are interpretive ranges, not correctness gates; high
-correlation does not imply close absolute energy values.
+The figure also shows Spearman rho and log-Pearson ``r``. Similar rankings
+can coexist with large differences in absolute energy. See the
+:download:`cross-validation CSV <../../_static/tutorials/op_counter/energy_model_cross_validation.csv>`
+for the estimates per configuration.
 
-The figure also reports Spearman rho and log-Pearson ``r``. Per-network results
-for all five regimes are available in the
-:download:`cross-validation CSV <../../_static/tutorials/op_counter/energy_model_cross_validation.csv>`.
-
-Run the benchmark manually with:
+Run the benchmark from the repository root.
 
 .. code-block:: bash
 
@@ -610,6 +607,5 @@ Run the benchmark manually with:
         --spikesim-root /path/to/SpikeSim \
         --neuromc-root /path/to/NeuroMC
 
-Case inputs, paired scores, metrics, and version information are available in
-the :download:`case-level CSV <../../_static/tutorials/op_counter/energy_model_validation.csv>`.
-The benchmark depends on pinned external repositories and does not run in CI.
+The benchmark requires the SpikeSim and NeuroMC commits listed above.
+It runs outside CI.

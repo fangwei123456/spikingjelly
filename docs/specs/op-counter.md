@@ -57,9 +57,10 @@ have different units.
 | SpikeSim | PE cycles, tile activity, rows and calls | Stage geometry and row counts for each input tile |
 | NeuroMC | Fragment counts, primitives, memory bits and energy | Ordered mappings, gradient identity and optimizer groups |
 
-Derive projections from recorded counts. If an addition resets the voltage,
-count it once toward AC. SpikeSim groups convolutions by geometry, so one
-module scope can contribute to several stages.
+`NeuronStateCounter` derives `state_acc_like` and `state_mac_like` from its
+own records. A reset tag describes an existing update. Neither the tag nor
+the projected counts contribute to network ACs or MACs. SpikeSim groups
+convolutions by geometry, so one module can contribute to several stages.
 
 ### Scope and lifetime
 
@@ -75,8 +76,8 @@ module scope can contribute to several stages.
 - Ignoring a module excludes its active subtree. During training,
   [OTTT and DPET](online-learning.md) bypass the projection module. Ignoring
   its type still excludes the matrix or convolution, a separate bias add and
-  convolution gradients. Neuron arithmetic remains visible. Keep the training
-  mode fixed between forward and backward.
+  convolution gradients. The neuron still updates its state. Keep the
+  training mode fixed between forward and backward.
 
 ### Linear projections
 
@@ -103,9 +104,39 @@ outside a module lack this metadata.
 `NeuronStateCounter` follows live state tensors through primitive operations.
 It recognizes scalar voltage initialization by `full_like`. Custom neurons
 that also allocate scratch tensors this way can supply `extra_state_rules`.
-For a registered opaque operator, the counter uses the declared state
-operands and time dimension. Its internal arithmetic remains unknown.
+For a registered operator, the state counter uses the declared state
+operands and time dimension. It does not infer intermediate state traffic.
 A non-`None` result from `extra_state_rules` overrides either default.
+
+### Network operations and neuron state
+
+The [NeuroBench synaptic operations metric][neurobench] excludes neuron
+updates. SpikingJelly follows this convention for network counts. Its
+`ACCounter` also counts residual additions, pooling and BatchNorm. These
+extensions and the Simple Energy equation are specific to SpikingJelly.
+
+- Charge, leak, firing, reset and trace updates inside `BaseNode` and
+  `SimpleBaseNode` belong to the neuron, whether the dispatcher exposes
+  individual operations or a single registered operator. They add no
+  network MACs, ACs or SynOps. An observed parameter read, for example
+  a learned time constant in PLIF, still requires memory accounting.
+- The projection in an OTTT or DPET pair remains a synaptic operation.
+  Count it once, including when training bypasses the projection module.
+  Preserve the state event when excluding the projection.
+- A standalone IF or LIF with `N` FP32 voltages over `T` steps contributes
+  `4NT` bytes read and `4NT` bytes written to Simple. Placing it after a
+  linear layer leaves the layer's MACs, ACs and parameter reads unchanged.
+
+### FLOPs and ideal tensor traffic
+
+`FlopCounter` counts arithmetic inside neurons. For a registered forward,
+use the [IF](../../ops/if_/reference.py), [LIF](../../ops/lif/reference.py)
+and [reset](../../ops/reset.py) equations. Charge takes 1 or 4 operations,
+thresholding takes 2, and hard or soft reset takes 4 or 2. These are
+reference FLOPs per element, independent of network MACs and ACs.
+`MemoryAccessCounter` counts tensor inputs and outputs at each dispatch
+boundary. Fusion can hide intermediates. Match lazy operators by name
+without importing kernels. An explicit overload rule takes precedence.
 
 ## Simple runtime coverage
 
@@ -113,6 +144,11 @@ A non-`None` result from `extra_state_rules` overrides either default.
 counts by ATen operator and enclosing scope. The profiler checks coverage,
 sums the byte counts into `memory_access_bytes` and prices the global totals.
 The standalone counters share the same formulas.
+
+The defaults use [Horowitz, Fig. 1.1.9][horowitz] for arithmetic and
+[STEP, Table 9][step-table] for the FP32 and memory prices. A multiply
+and an add cost 3.7 + 0.9 = 4.6 pJ. STEP quotes 3.12 pJ per bit for a
+16 MB cache, or 24.96 pJ per byte. SpikingJelly defines which bytes count.
 
 `NeuromorphicMemoryAccessCounter` observes the bound model's forward pass.
 `SimpleEnergyProfiler` also includes forward work done directly in its
@@ -128,16 +164,16 @@ gradient before it starts the backward graph.
   once per call, including padding, stride and groups. If both operands are
   binary, only pairs of ones contribute to SynOps. A spike still reads a
   zero weight. Other inputs read all weights along the dense fanout.
-- Each local tensor state incurs one read and write per step at its runtime
-  dtype. Snapshots include completed updates once. Reset discards pending
-  updates, including those waiting for lazy state sizes.
-- Check compute and memory separately. A registered neuron can expose state
-  sizes while hiding compute. A product inside attention can expose compute
-  while hiding parameter roles. Keep the known cost and report the gap.
-- Unmodeled arithmetic or parameter reads, BatchNorm buffers, explicit copies,
-  precision conversions, transposed convolution reads and unsupported scaling
-  produce diagnostics. Layout, allocation, padding, signal movement, inactive
-  dropout and identity casts are excluded.
+- Each local tensor state of a `BaseNode` or `SimpleBaseNode` incurs one read
+  and write per step at its runtime dtype. Snapshots include completed
+  updates once. Reset discards pending updates.
+- Check only MACs, ACs and logical parameter and state traffic. Standalone
+  multiplication, division, comparisons, selection and dtype conversions
+  have no unit price. They do not invalidate a report. A parameter read in
+  one of these operations can still be missing.
+- Keep known counts when a priced component is missing. Examples include
+  unidentified matrix operands, unaccounted BatchNorm parameters and buffers,
+  transposed convolution reads and opaque operations that hide accumulations.
 - By default, group gaps by scope, operator and reason with a call count.
   With `strict=True`, `get_report()` rejects gaps, empty contexts and
   interrupted execution. An executed identity can cost zero.
@@ -148,7 +184,11 @@ Both estimate forward inference only.
 
 - Lemaire uses 32-bit words, the paper's fanout at borders, grouped
   addressing, per-layer FIFO sizes and per-step potential capacity. A supported
-  IF/LIF call contributes its paper cost once. An unclassified matrix product,
+  IF/LIF call adds one reset AC per output spike and one leakage MAC
+  per LIF element per step, following [Eq. (1)][lemaire-eqs]. For a fully
+  connected layer SJ counts `theta_in * N_out` synaptic additions and applies
+  the same reset rule. The printed Eq. (2) in v1 has an extra `N_in` factor
+  and omits the reset term. An unclassified matrix product,
   an unsupported projection or an unknown leaf raises in strict mode and
   warns otherwise. Built-in identity, flatten, unflatten and evaluation
   dropout are exempt. Strict mode rejects training online pairs before they
@@ -156,8 +196,12 @@ Both estimate forward inference only.
   A multi-step projection supplies its time dimension even when it owns
   submodules. Checkpoint replay does not add a second forward cost.
 - SpikeSim counts each eligible module or functional Conv2d stage in evaluation
-  mode with gradients disabled. Dense mode prices full PE cycles. Event mode
-  uses activity-dependent tile counts. Grouped, transposed and non-2D stages
+  mode with gradients disabled. The [authors' cycle cost][spikesim-code]
+  includes neuron energy. For rectangular kernels and outputs, SpikingJelly
+  replaces the script's squared dimensions with the corresponding areas.
+  The [SpikingJelly event model](../../spikingjelly/activation_based/op_counter/spikesim/formulas.py)
+  uses active patches, rows and output tile sites for binary inputs.
+  Other inputs use dense counts. Grouped, transposed and non-2D stages
   fall outside the model. Strict mode rejects training.
   Functional stages in one scope use kernel shape, stride, padding, dilation
   and spatial input size. Repeated calls with the same geometry accumulate.
@@ -185,24 +229,41 @@ Both estimate forward inference only.
   forward, so different backward orders and retained graphs preserve precision.
   The first eligible dispatch opens one `soma.forward` trace event per neuron
   call. The output hook supplies the final layout. A recognized opaque neuron
-  forward belongs to this event. Soma gradients keep `source="module"` and
-  optimizer stages use parameter groups.
+  forward belongs to this event. The [NeuroMC cost model][neuromc-code]
+  prices soma work separately from matrix MACs. Soma gradients keep
+  `source="module"` and optimizer stages use parameter groups.
 - The convenience estimator excludes loss construction from forward cost while
   capturing matrix and BatchNorm metadata needed by backward. Explicitly
   suspended operations supply no such metadata.
 
 ## Energy-model fidelity
 
-Each estimator reports its provenance through `EnergyModelInfo`, and new models must
-do the same.
+Every report identifies its model, scope and references in `model_info`.
+For project-defined models, the external references supply unit costs.
 
-| Model | Fidelity | Basis |
+| Model | `fidelity` | Basis |
 | --- | --- | --- |
-| Simple | SpikingJelly-defined | 45 nm, Horowitz and STEP sources |
-| Lemaire | Paper | 45 nm, arXiv 2210.13107 |
-| SpikeSim dense | Reference code | 65 nm, author code |
-| SpikeSim event | SpikingJelly-defined | 65 nm, separate sparse model |
-| NeuroMC | Source-aligned | 32 nm, author code. BN and optimizer costs lack external validation |
+| Simple | `spikingjelly-defined` | Network operations and logical traffic at [Horowitz][horowitz] and [STEP][step] prices |
+| Lemaire | `paper` | [Lemaire et al., ICONIP 2022][lemaire], 45 nm, with the FC interpretation above |
+| SpikeSim dense | `reference-code` | [Moitra et al., IEEE TCAD 2023][spikesim] and [`compute_energy` at c2627bc][spikesim-code] |
+| SpikeSim event | `spikingjelly-defined` | SJ tile activity and SpikeSim's 65 nm coefficients |
+| NeuroMC | `source-aligned` | [Li et al., Nature Communications 2026][neuromc] and [ZigZag at 712c66f][neuromc-code] |
+
+For NeuroMC, `technology_nm=32` describes the [simulator's memory configuration][neuromc-memory].
+The paper evaluates RTL at 28 nm. SJ maps observed operators to the simulator's
+costs. The reference cases do not validate BatchNorm or optimizer energy.
+
+[neurobench]: https://doi.org/10.1038/s41467-025-56739-4
+[horowitz]: https://doi.org/10.1109/ISSCC.2014.6757323
+[step]: https://doi.org/10.52202/085713-5334
+[step-table]: https://proceedings.neurips.cc/paper_files/paper/2025/file/e9fece10c0f4ffdcf015ab676f370fbd-Paper-Datasets_and_Benchmarks_Track.pdf#page=9
+[lemaire]: https://doi.org/10.1007/978-3-031-30105-6_48
+[lemaire-eqs]: https://arxiv.org/pdf/2210.13107v1#page=3
+[spikesim]: https://doi.org/10.1109/TCAD.2023.3274918
+[spikesim-code]: https://github.com/Intelligent-Computing-Lab-Panda/SpikeSim/blob/c2627bc091a47bdcb630ca6207eaf44a00bd1da4/SNN_train_infer_quantization_ela/ela_spikesim.py#L38-L70
+[neuromc]: https://doi.org/10.1038/s41467-026-70586-x
+[neuromc-code]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L942-L956
+[neuromc-memory]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L10-L26
 
 ## Coverage limits
 

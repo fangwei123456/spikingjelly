@@ -47,11 +47,11 @@ _SIMPLE_MODEL_INFO = EnergyModelInfo(
     fidelity="spikingjelly-defined",
     source_urls=(
         "https://doi.org/10.1109/ISSCC.2014.6757323",
-        "https://openreview.net/pdf?id=SzwU2XrXIS",
+        "https://doi.org/10.52202/085713-5334",
     ),
     technology_nm=45,
     precision="configurable comparison regime; runtime bytes use observed dtype",
-    scope="runtime MAC/AC plus SpikingJelly logical parameter and neuron-state traffic",
+    scope="SpikingJelly network MACs and ACs, parameter reads and neuron state traffic",
 )
 
 
@@ -247,13 +247,13 @@ class SimpleEnergyCostConfig:
 
     基于运行时 MAC、AC 和神经形态逻辑访存量的简单能耗模型成本配置。
 
-    默认值采用 SNN 文献中常见的 Horowitz 2014 口径：45nm、32-bit 浮点
-    ``E_MAC = 4.6 pJ``，``E_AC = 0.9 pJ``。默认访存成本为
-    ``24.96 pJ/byte``，对应 STEP 所引用的 ``3.12 pJ/bit``。
+    三种预设的算术单价均取自 Horowitz 图 1.1.9（45 nm）。默认的 FP32 乘法
+    和加法分别为 3.7 和 0.9 pJ，每次 MAC 为 4.6 pJ，每次 AC 为 0.9 pJ。
+    三种预设均采用 STEP 表 9 的 16 MB 缓存单价 3.12 pJ/bit，即 24.96 pJ/byte。
 
-    这是一个基于真实运行时计数的归一化模型。访存计数包括实际使用的权重、
-    bias 读取，以及持久神经元状态每时间步的一次读取和一次写回；模型不会
-    根据运行时 ``dtype`` 自动改变单位能耗，但字节数会随实际 dtype 改变。
+    网络 MAC 和 AC 不包含神经元状态更新的内部运算。访存包括实际使用的权重和
+    偏置读取，以及每个持久状态张量每步一次读取和一次写回。
+    运行时 ``dtype`` 决定字节数，单价由配置决定。
 
     ----
 
@@ -263,15 +263,15 @@ class SimpleEnergyCostConfig:
 
     Cost configuration for the simple runtime MAC/AC/neuromorphic-memory model.
 
-    Defaults follow the widely used Horowitz 2014 reference costs for 45nm,
-    32-bit floating-point arithmetic: ``E_MAC = 4.6 pJ`` and
-    ``E_AC = 0.9 pJ``. The default memory cost is ``24.96 pJ/byte``,
-    corresponding to the ``3.12 pJ/bit`` reference used by STEP.
+    All three presets use the 45 nm arithmetic costs in Horowitz Fig. 1.1.9.
+    The default FP32 costs are 3.7 pJ per multiply and 0.9 pJ per add, giving
+    4.6 pJ per MAC and 0.9 pJ per AC. All presets use the 16 MB cache price
+    from STEP Table 9, 3.12 pJ/bit or 24.96 pJ/byte.
 
-    This is a normalized runtime model. Memory traffic consists of reads for
-    weights and biases that are actually used, plus one read and one write per
-    timestep for persistent neuron states. The cost per byte is not inferred
-    from runtime ``dtype``; the measured byte count already reflects it.
+    Network MACs and ACs exclude arithmetic inside neuron state updates.
+    Memory traffic includes reads of the weights and biases used, plus one
+    read and one write per persistent state tensor per step. Runtime dtype
+    determines the byte count. This configuration sets the unit prices.
     """
 
     e_mac_pj: float = 4.6

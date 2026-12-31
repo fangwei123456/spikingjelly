@@ -70,8 +70,13 @@ English version: :doc:`../en/op_counter`
     print(state.get_total("Sequential.1")["state_reads"])
     print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
 
-神经元计数器将字节数与操作次数分开统计。重复调用时，``state_reads``
-累加读取的字节数，``potential_buffer_bytes`` 只取该作用域内的缓冲区峰值。
+神经元计数器将字节数与操作次数分开统计。多次前向传播的 ``state_reads``
+相加，``potential_buffer_bytes`` 取该作用域内的缓冲区峰值。
+
+以默认的硬复位为例，IF 每个元素每步计 7 FLOPs，LIF 计 10 FLOPs。
+软复位时分别为 5 和 8。若 PyTorch 只派发一个注册的 IF 或 LIF 前向算子，
+``FlopCounter`` 按参考方程计数，``MemoryAccessCounter`` 只看算子的输入和
+输出张量。因此即使 FLOPs 相同，算子融合后可见的访存字节数也可能不同。
 
 包级日志会以 ``DEBUG`` 级别输出逐算子记录。该日志在大型模型上开销较高，
 只应在排查计数问题时启用：
@@ -271,49 +276,33 @@ Lemaire 估计器还会计入寻址和神经元状态：
 模型概览
 --------
 
-``op_counter`` 目前提供四个高层入口、五种能耗口径：
-
-* ``estimate_simple_energy``：运行时 MAC/AC/访存的简单能耗；
-* ``estimate_lemaire_energy``：Lemaire 风格解析式前向推理能耗；
-* ``estimate_neuromc_runtime_energy``：运行时 NeuroMC 风格能耗；
-* ``estimate_spikesim_energy``：运行时 SpikeSim dense 或 event Conv2d 能耗。
-
-Simple Energy 和 SpikeSim event 由 SpikingJelly 定义。Lemaire 按论文实现，
-NeuroMC 和 SpikeSim dense 按作者模型实现。Lemaire、NeuroMC 和 SpikeSim dense
-已经过来源一致性评测；Simple Energy 和 SpikeSim event 没有独立的外部参考实现。
-
 .. list-table::
-    :header-rows: 1
+   :header-rows: 1
+   :widths: 26 27 47
 
-    * - 估计器
-      - 主要用途
-      - 覆盖范围
-      - 主要边界
-    * - ``estimate_simple_energy``
-      - 归一化的运行时能耗比较
-      - MAC、AC、权重/bias 读取和持久神经元状态读写
-      - 不包含信号流、FIFO、路由、寻址和硬件映射
-    * - ``estimate_lemaire_energy``
-      - 与 Lemaire 公式对齐的前向 SNN 推理估计
-      - ops、寻址、运行时尺寸的访存、神经元状态访存
-      - 仅前向推理；是解析式估计，不是硬件仿真
-    * - ``estimate_neuromc_runtime_energy``
-      - 前向、反向和优化器阶段的运行时能耗
-      - NeuroMC 风格映射下的计算和访存
-      - 仅覆盖受支持的执行片段和阶段语义
-    * - ``estimate_spikesim_energy``
-      - SpikeSim 风格卷积加速器估计
-      - 带有 SpikeSim 系数的 Conv2d 阶段能耗
-      - 只适用于受支持的 Conv2d 推理阶段，不是通用完整模型能耗估计器
+   * - 模型
+     - 入口
+     - 计价范围
+   * - Simple Energy
+     - ``estimate_simple_energy``
+     - 前向传播中的网络 MAC、AC、参数读取和神经元状态读写
+   * - Lemaire
+     - ``estimate_lemaire_energy``
+     - 按层估算推理时的算术、寻址、FIFO 和 SRAM 访问
+   * - NeuroMC
+     - ``estimate_neuromc_runtime_energy``
+     - 将前向、反向和优化器操作映射到指定硬件配置
+   * - SpikeSim dense
+     - ``estimate_spikesim_energy``
+     - 按作者的处理单元周期公式估算 Conv2d 推理
+   * - SpikeSim event
+     - 同上，设 ``activity_mode="event"``
+     - 按 SpikingJelly 的分块活动量估算 Conv2d 推理
 
-五种口径使用不同的成本和硬件假设，绝对值不能交叉比较。
-
-每份报告的 ``model_info`` 给出稳定模型 ID、来源、工艺节点、精度、适用范围和
-保真度。实际成本配置保存在 ``config`` 中，NeuroMC 使用 ``memory_config``。
-``paper``/``reference-code`` 表示论文或作者脚本复刻，``source-aligned`` 表示采用
-作者常量和表格但保留本项目的运行时映射，``spikingjelly-defined`` 表示公式由
-SpikingJelly 明确定义。汇报结果时，应注明估计器、执行阶段、成本配置、输入类型
-和稀疏度。
+报告中的 ``model_info`` 记录模型 ID、出处、工艺、精度和适用范围。
+``fidelity`` 说明公式与来源的关系，详见下文的模型来源。比较能耗时，请使用
+同一模型、执行阶段和成本配置，并注明输入类型和稀疏度。成本配置见
+``config``，NeuroMC 使用 ``memory_config``。
 
 简单运行时能耗模型
 --------------------
@@ -325,8 +314,9 @@ SpikingJelly 明确定义。汇报结果时，应注明估计器、执行阶段�
   每个持久神经元状态张量每步读取和写回各一次。
 * 输入电流和输出脉冲按片上信号流处理。估计不包含 FIFO、寻址、路由、缓存复用和硬件映射。
 * ``SynOps`` 是 AC 的子集，不重复计入能耗。
-* 默认采用 Horowitz 2014 的 FP32 算术成本和 STEP Table 9 的 ``24.96 pJ/byte``。
-  FP16 和 INT8 预设只更换算术单价，字节数取决于运行时的张量类型。
+* 默认 FP32 单价为 4.6 pJ/MAC 和 0.9 pJ/AC。STEP 表 9 给出 16 MB 缓存的
+  访问单价 3.12 pJ/bit，换算为 24.96 pJ/byte。FP16 和 INT8 预设只更换算术
+  单价，字节数取决于运行时的张量类型。
 
 Simple 的覆盖范围与严格模式
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -335,9 +325,20 @@ Simple 的覆盖范围与严格模式
 以带偏置、两个输入、三个输出的 FP32 线性层为例，``[[1., 0.]]`` 触发三条连接，
 读取 12 字节权重和 12 字节偏置。再执行一次，两项读取量都翻倍。
 
-比较总量前，请先查看 ``report.warnings``。默认报告保留已知成本，并按作用域、
-算子和次数列出缺项。例如，LIF 层的状态大小已知，但乘法、除法或比较的成本可能未知。
-``multi_head_attention_forward`` 内的矩阵乘法则可能只知道计算量，无法确定权重。
+神经元的充电、泄漏、发放和复位属于状态更新，不计入网络的 MAC、AC 或 SynOps。
+在上面的线性层后接一个 IF 或 LIF，突触累加仍为 3 次。三个 FP32 膜电位
+每步多读 12 字节、写 12 字节。``SimpleIFNode`` 和 ``SimpleLIFNode`` 也遵循这个规则。
+要分析状态更新内部的运算，请查看 ``NeuronStateCounter`` 或 ``FlopCounter``。
+
+Simple 只给 MAC、AC 和逻辑访存计价。单独的乘除、比较、ReLU 和类型转换
+没有单价。例如，``x * 0.5`` 可以返回零能耗且没有告警。如果乘数是可学习参数，
+漏计它的读取量仍会触发告警。遇到可能包含累加的未知算子时，Simple 也会告警。
+默认报告保留已知成本，``report.warnings`` 按作用域、算子和次数列出缺项。
+
+未融合的 BatchNorm 可能缺少参数和运行统计量的读取成本。如果部署时会把
+BatchNorm 折入卷积，可从 ``spikingjelly.activation_based.functional.conv_bn_fusion``
+导入 ``fuse_conv_bn_eval_modules``，对支持 FX 追踪的模型调用
+``fuse_conv_bn_eval_modules(model.eval())``，再统计返回的网络。
 
 设置 ``strict=True`` 后，读取不完整的报告会抛出 ``RuntimeError``。空上下文和
 中断的执行也会报错。只在模型外分配张量或只执行反向传播，视为空上下文。
@@ -359,6 +360,8 @@ Lemaire 解析式推理能耗
   单独执行的偏置加法归入同一层。参数、FIFO 和膜电位访问逐层计价后再汇总。
 * 运算和访存固定使用论文的 32 位精度，不随张量类型改变。每个 SNN FIFO
   默认容纳 1000 条消息，可通过 ``snn_fifo_capacity_elements`` 修改。
+* 论文公式（1）按每个输出脉冲计一次复位 AC，按每个 LIF 神经元每步计一次泄漏 MAC。
+  SpikingJelly 在 Lemaire 模型的卷积层和全连接层上都采用这条规则。
 * 二元输入使用 SNN 事件公式。非二元输入即使稀疏，也按 FNN 稠密公式计算。
   分组卷积和深度卷积按每组输出通道数计算脉冲扇出。
 * 默认 ``strict=True``，遇到无法确定权重的矩阵乘法、转置卷积或超出论文
@@ -367,9 +370,8 @@ Lemaire 解析式推理能耗
 NeuroMC 运行时能耗
 --------------------
 
-``estimate_neuromc_runtime_energy`` 记录实际执行的模块和 ATen 算子片段，再按
-固定的 NeuroMC 权重驻留 FE/BE/WE 映射和 v1 成本表估算能耗。统计结果
-随实际分支、调用次数和张量形状变化；未执行的模块不计入报告。
+``estimate_neuromc_runtime_energy`` 记录实际执行的算子，分别估算前向（FE）、
+输入梯度（BE）和权重梯度（WE）的成本。未执行的分支不计入。
 
 Conv1d、Conv2d、Linear 和 BatchNorm 的模块调用与函数调用都通过 ATen 追踪。
 即使多次调用共享权重、形状相同，每次调用也只计一次。卷积反向按实际请求的
@@ -389,10 +391,9 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 ``soma.forward`` 记录，包括已识别的不透明神经元算子。胞体梯度由完整反向钩子
 确定边界，来源为 ``source="module"``。
 
-作者代码以静态工作负载和映射为输入，由 ZigZag 计算 MAC、部分和与
-各级访存。SpikingJelly 不在运行时调用 ZigZag，而是把实际捕获的片段代入
-同一个固定 16×16 权重驻留映射。两者使用相同的循环维度、数据搬运
-规则和成本常量。运行时实现按片段形状计算，不按网络名或层号查表。
+作者的 ZigZag 模拟器读取静态工作负载和映射。SpikingJelly 根据运行时张量形状
+应用固定的 16×16 权重驻留映射，直接计算各片段的成本。报告里的
+``technology_nm=32`` 来自模拟器的存储配置，论文中的 28 nm 用于 RTL 评估。
 
 便捷入口始终执行前向；提供 ``target`` 和 ``loss_fn``
 时继续执行反向，另提供 ``optimizer`` 时估算优化器阶段。损失构造不计入前向能耗，
@@ -427,10 +428,11 @@ SpikeSim 运行时能耗
 使用 ``SpikeSimEnergyProfiler`` 时，``profiler.counter.get_total()["dense_pe_cycle_count"]``
 给出 PE 周期总数，``profiler.counter.get_stage_stats()`` 给出各阶段的分块行数。
 
-* 默认的 ``activity_mode="dense"`` 使用 SpikeSim 作者代码中的 PE-cycle 公式。
-  输入中的零值不会减少周期数。
-* ``activity_mode="event"`` 选择 ``spikingjelly_spikesim_event_v1``。二元输入
-  使用 SpikeSim 常量和 SpikingJelly 的 A/R/Z 公式，其他输入使用稠密公式。
+* ``activity_mode="dense"`` 是默认模式。每个处理单元周期的单价已包含神经元成本，
+  输入中的零值不会减少周期数。作者脚本假设卷积核和输出为正方形，
+  SpikingJelly 对矩形卷积核和输出使用实际面积。
+* ``activity_mode="event"`` 使用相同的硬件系数。对于二元输入，SpikingJelly
+  分别统计活跃的输入分块、交叉阵列行和输出分块位置。其他输入采用稠密计数。
 * 模型不支持分组卷积和转置卷积。默认 ``strict=True``，遇到不支持的阶段或空报告时
   报错。默认 ``require_if_lif_neurons=True``，只接受 IF/LIF 风格的神经元。
 
@@ -440,91 +442,82 @@ SpikeSim 运行时能耗
 模型来源
 --------
 
-* Simple Energy 算术单价：`Horowitz 2014 <https://doi.org/10.1109/ISSCC.2014.6757323>`_；
-  访存单价：`STEP Table 9 <https://openreview.net/pdf?id=SzwU2XrXIS>`_。
-* Lemaire：`An Analytical Estimation of Spiking Neural Networks Energy Efficiency
-  <https://arxiv.org/abs/2210.13107>`_。
-* SpikeSim dense：作者代码 commit
-  `c2627bc <https://github.com/Intelligent-Computing-Lab-Yale/SpikeSim/commit/c2627bc091a47bdcb630ca6207eaf44a00bd1da4>`_。
-* NeuroMC：作者代码 commit
-  `712c66f <https://github.com/dayanhn/NeuroMC/commit/712c66f47cf76ae530a55f8bcad3858bd68788de>`_。
+* Simple Energy（``spikingjelly-defined``）由 SpikingJelly 定义。
+  `Horowitz，ISSCC 2014 <https://doi.org/10.1109/ISSCC.2014.6757323>`_ 图 1.1.9 列出 FP32 乘法和加法的成本。
+  `Shen 等，NeurIPS 2025 <https://doi.org/10.52202/085713-5334>`_ 的
+  `STEP 表 9 <https://proceedings.neurips.cc/paper_files/paper/2025/file/e9fece10c0f4ffdcf015ab676f370fbd-Paper-Datasets_and_Benchmarks_Track.pdf#page=9>`_ 给出默认单价。
+  状态每步读写各一次是 SpikingJelly 的假设。
+* Lemaire（``paper``）依据
+  `Lemaire 等，ICONIP 2022，2023 年出版 <https://doi.org/10.1007/978-3-031-30105-6_48>`_。
+  `预印本 v1 <https://arxiv.org/pdf/2210.13107v1#page=3>`_ 的全连接公式（2）比代码多一个
+  ``N_in`` 因子，且没有列出复位项。SpikingJelly 按实际输入脉冲数乘
+  ``N_out`` 计突触累加，复位沿用公式（1）。
+* NeuroMC（``source-aligned``）依据
+  `Li 等，Nature Communications 2026 <https://doi.org/10.1038/s41467-026-70586-x>`_ 及作者提交 ``712c66f`` 的
+  `胞体成本 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L942-L956>`_ 和
+  `存储配置 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L10-L26>`_。算子到硬件的运行时映射由 SpikingJelly 实现。
+* SpikeSim dense（``reference-code``）采用
+  `Moitra 等，IEEE TCAD 2023 <https://doi.org/10.1109/TCAD.2023.3274918>`_ 的作者代码
+  `compute_energy（c2627bc） <https://github.com/Intelligent-Computing-Lab-Panda/SpikeSim/blob/c2627bc091a47bdcb630ca6207eaf44a00bd1da4/SNN_train_infer_quantization_ela/ela_spikesim.py#L38-L70>`_。
+* SpikeSim event（``spikingjelly-defined``）沿用上述系数。
+  `按分块活动量计价的公式 <https://github.com/fangwei123456/spikingjelly/blob/5314fc91e33876a8513cb53acfd1c8a832b66b62/spikingjelly/activation_based/op_counter/spikesim/formulas.py#L75-L123>`_ 由 SpikingJelly 定义。
+
+`NeuroBench（Yik 等，Nature Communications 2025） <https://doi.org/10.1038/s41467-025-56739-4>`_
+将突触运算与神经元更新分开。SpikingJelly 的网络 AC 还包括残差相加、平均池化等操作。
 
 来源模型一致性检查
 ------------------
 
-你可以用参考结果检查估计器是否实现了来源公式。比较双方都是分析模型，结果不代表
-硬件能耗。SpikeSim 和 NeuroMC 使用上述固定版本的作者代码。Lemaire 采用论文
-方程（1）至（20），全连接层按每个输入脉冲产生一次 ``N_out`` 扇出计数，与论文
-对 ``theta_in`` 的定义一致。
+基准用论文公式重建 Lemaire 参考值，用固定版本的作者代码计算 SpikeSim dense 和
+NeuroMC 参考值。三组对照检查公式和实现的一致性，不涉及硬件实测。
 
-各指标的含义如下：
+相对偏差按 ``abs(E_SJ / E_origin - 1)`` 计算。原始 P90 倍率是
+``max(E_SJ / E_origin, E_origin / E_SJ)`` 的第 90 百分位数。
+倍率为 1 表示在该分位点两侧数值一致。
 
-* Kendall tau-b 比较案例两两之间的高低顺序。``1`` 表示顺序完全一致，``0``
-  表示没有稳定的排序关系，``-1`` 表示顺序完全相反。
-* Spearman rho 计算两组名次的相关性。它也位于 ``[-1, 1]``，并且比 tau-b 更
-  关注单个案例的名次移动幅度。
-* 原始 P90 对称倍率是 ``exp(abs(log(E_SJ / E_origin)))`` 的经验 90 分位数。
-  ``1.0x`` 最理想；``1.5x`` 表示该分位点落在参考值的 ``1 / 1.5`` 到
-  ``1.5`` 倍之间。
-* 去尺度 P90 对称倍率在移除 log 比值的中位数后做同样计算。将它与原始 P90
-  对照，可以区分近似固定的尺度偏差和随工作负载改变的形状误差。
-
-参考结果（commit 96af9648，固定版本来源模型）：
-
-.. list-table:: 验证结果
+.. list-table:: 归档对照结果（1,290 个案例）
    :header-rows: 1
-   :widths: 18 11 21 11 11 12 14 14
 
-   * - 估计器模式
-     - 可比案例数
-     - Kendall tau-b（95% bootstrap 区间）
-     - Spearman rho
-     - Log-Pearson r
+   * - 模型
+     - 案例数
+     - CSV 中数值不同的案例数
+     - 最大相对偏差
      - 原始 P90 倍率
-     - 去尺度 P90
-     - 中位尺度 E_SJ/E_origin
    * - Lemaire
      - 288
-     - 1.00 [1.00, 1.00]
-     - 1.00
-     - 1.00
-     - 1.00x
-     - 1.00x
-     - 1.00x
+     - 24
+     - 0.297%
+     - 1.000000x
    * - SpikeSim dense
      - 216
-     - 1.00 [1.00, 1.00]
-     - 1.00
-     - 1.00
-     - 1.00x
-     - 1.00x
-     - 1.00x
+     - 0
+     - 0%
+     - 1.000000x
    * - NeuroMC
      - 786
-     - 1.00 [1.00, 1.00]
-     - 1.00
-     - 1.00
-     - 1.00x
-     - 1.00x
-     - 1.00x
+     - 524
+     - 0.149%
+     - 1.000408x
 
-局限性：
+* Lemaire 的参考值和运行时估计都按实际输入脉冲数计算全连接层的突触累加。
+  只有运行时估计计入全连接层的复位成本，因此有输出脉冲的 24 个案例存在差异。
+* NeuroMC 的 262 个前向案例中，SpikingJelly 的估计都略低于参考值。
+  262 个输入梯度案例的估计都略高。262 个权重梯度案例在 CSV 精度下逐项一致。
 
-* NeuroMC 实现和参考值来自同一作者模型；这里检查来源一致性，不是独立验证。
-* 参考值均为分析模型结果，不是硬件测量。
-* 覆盖仍不完整：Lemaire 参考值由论文方程重建且无公开作者代码；NeuroMC 的 BN
-  和优化器公式、Simple Energy 和 SpikeSim event 未使用独立的端到端外部
-  估计器。
+Kendall tau-b 比较成对案例的顺序，Spearman rho 比较名次。这两项、tau-b 的
+95% 自助法区间端点和 log-Pearson r 在三组结果中保留两位小数后均为 1.00。
+:download:`案例级 CSV <../../_static/tutorials/op_counter/energy_model_validation.csv>`
+列出完整数值、版本和去尺度 P90 倍率。去尺度时，先减去对数比值的中位数再计算分位数。
+
+这些案例未独立验证 NeuroMC 的 BatchNorm 和优化器成本、Simple Energy 或 SpikeSim event。
 
 真实网络交叉比较
 ----------------
 
-交叉比较使用 VGG-11/13/16/19 和 SEW-ResNet-18/34/50，在 32、40、48、56 四种
-输入尺寸下运行，共 28 个网络案例。VGG 使用无 BN 版本，SEW ResNet 使用恒等归一化。脚本先运行完整网络，再提取实际执行的 Conv2d 输入，将同一组 Conv2d 到 IF 的阶段， 分别交给五种能耗口径。结果只覆盖共同支持的卷积-神经元部分，不是整网
-能耗。
-
-Spikformer 未纳入矩阵：其注意力和多层感知机主要使用 Conv1d，而 SpikeSim 只支持
-Conv2d；只统计图像块嵌入不能代表整网。
+脚本在 32、40、48、56 四种输入边长下运行 VGG-11/13/16/19 和 SEW-ResNet-18/34/50，
+共 28 组配置。VGG 不使用 BatchNorm，SEW-ResNet 使用恒等归一化。脚本提取各层
+Conv2d 的实际输入，让五种模型分别估算相同的 Conv2d + IF 阶段。结果只覆盖这些阶段。
+Spikformer 的注意力和多层感知机主要使用 Conv1d，超出了 SpikeSim 的范围。
 
 .. figure:: ../../_static/tutorials/op_counter/energy_model_cross_validation.png
    :alt: 五种能耗模型在 VGG 和 SEW ResNet 上的相关性矩阵
@@ -534,13 +527,11 @@ Conv2d；只统计图像块嵌入不能代表整网。
    SpikeSim dense 为 ``0.74``，与 SpikeSim event 为 ``0.63``。这些差异来自访存、
    硬件映射和稀疏活动假设，不表示某个模型更准确。
 
-交叉比较中，tau-b 不低于 ``0.90`` 表示排序高度一致，``0.70`` 到 ``0.90``
-表示较强相关。这是经验范围；高相关性也不表示绝对能耗接近。
-
-图中同时给出 Spearman rho 和 log-Pearson ``r``。各网络的五种能耗结果记录在
+图中还列出了 Spearman rho 和 log-Pearson ``r``。排序接近的模型可能给出
+相差很大的绝对能耗。各配置的结果见
 :download:`交叉比较 CSV <../../_static/tutorials/op_counter/energy_model_cross_validation.csv>`。
 
-手动运行基准脚本：
+在仓库根目录运行以下命令可复现基准。
 
 .. code-block:: bash
 
@@ -548,6 +539,4 @@ Conv2d；只统计图像块嵌入不能代表整网。
         --spikesim-root /path/to/SpikeSim \
         --neuromc-root /path/to/NeuroMC
 
-案例输入、双边评分、指标和版本信息记录在
-:download:`案例级 CSV <../../_static/tutorials/op_counter/energy_model_validation.csv>` 中。
-该脚本依赖固定版本的外部仓库，因此不在 CI 中运行。
+脚本需要上文指定的 SpikeSim 和 NeuroMC 提交，CI 不运行这项基准。

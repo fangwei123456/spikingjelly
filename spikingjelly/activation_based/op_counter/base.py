@@ -52,9 +52,9 @@ class EnergyModelInfo:
     :type model_id: str
     :param fidelity: 复刻类别，例如 ``paper`` 或 ``reference-code``
     :type fidelity: str
-    :param source_urls: 论文或作者代码链接
+    :param source_urls: 论文或作者代码链接。对于项目自定义模型，链接标明单价或系数的出处。
     :type source_urls: tuple[str, ...]
-    :param technology_nm: 工艺节点；未知时为 ``None``
+    :param technology_nm: 估计所用的工艺节点，单位为 nm。未知时为 ``None``。
     :type technology_nm: Optional[int]
     :param precision: 算术与存储精度说明
     :type precision: str
@@ -73,9 +73,11 @@ class EnergyModelInfo:
     :type model_id: str
     :param fidelity: Fidelity category such as ``paper`` or ``reference-code``
     :type fidelity: str
-    :param source_urls: Paper or author-code URLs
+    :param source_urls: Papers or author code. For SpikingJelly-defined models,
+        the links identify the sources of unit costs or coefficients.
     :type source_urls: tuple[str, ...]
-    :param technology_nm: Technology node, or ``None`` when unspecified
+    :param technology_nm: Process node assumed by the estimate in nm, or
+        ``None`` when unspecified.
     :type technology_nm: Optional[int]
     :param precision: Arithmetic and storage precision
     :type precision: str

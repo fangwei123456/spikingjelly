@@ -39,8 +39,9 @@ _SUPPORTED_SPIKESIM_NEURONS = (
 
 _SPIKESIM_SOURCE = (
     "https://doi.org/10.1109/TCAD.2023.3274918",
-    "https://github.com/Intelligent-Computing-Lab-Yale/SpikeSim/commit/"
-    "c2627bc091a47bdcb630ca6207eaf44a00bd1da4",
+    "https://github.com/Intelligent-Computing-Lab-Panda/SpikeSim/blob/"
+    "c2627bc091a47bdcb630ca6207eaf44a00bd1da4/"
+    "SNN_train_infer_quantization_ela/ela_spikesim.py#L38-L70",
 )
 
 
@@ -236,6 +237,18 @@ class SpikeSimEnergyProfiler:
         :return: Stage energy, statistics, warnings, and provenance
         :rtype: SpikeSimEnergyReport
         """
+        if self.config.activity_mode == "dense":
+            stage_energy = compute_spikesim_dense_energy_breakdown
+            model_id = "spikesim_c2627bc_dense_v1"
+            fidelity = "reference-code"
+            scope = "SpikeSim compute_energy PE cycles for Conv2d inference"
+        else:
+            stage_energy = compute_spikesim_event_energy_breakdown
+            model_id = "spikingjelly_spikesim_event_v1"
+            fidelity = "spikingjelly-defined"
+            scope = (
+                "SpikingJelly Conv2d tile activity priced with SpikeSim coefficients"
+            )
         event_stats_by_stage = self.counter.get_stage_stats()
         stage_metadata = self.counter.get_stage_metadata()
 
@@ -244,14 +257,7 @@ class SpikeSimEnergyProfiler:
         component_totals: dict[str, float] = defaultdict(float)
         for stage, stats in event_stats_by_stage.items():
             metadata = stage_metadata[stage]
-            if self.config.activity_mode == "event":
-                breakdown = compute_spikesim_event_energy_breakdown(
-                    stats=stats, metadata=metadata, config=self.config
-                )
-            else:
-                breakdown = compute_spikesim_dense_energy_breakdown(
-                    stats=stats, metadata=metadata, config=self.config
-                )
+            breakdown = stage_energy(stats=stats, metadata=metadata, config=self.config)
             component_by_stage[stage] = breakdown
             energy_by_stage[stage] = breakdown["total_pj"]
             for key, value in breakdown.items():
@@ -288,20 +294,12 @@ class SpikeSimEnergyProfiler:
             breakdown_pj=totals_dict,
             counts=counts,
             model_info=EnergyModelInfo(
-                model_id=(
-                    "spikesim_c2627bc_dense_v1"
-                    if self.config.activity_mode == "dense"
-                    else "spikingjelly_spikesim_event_v1"
-                ),
-                fidelity=(
-                    "reference-code"
-                    if self.config.activity_mode == "dense"
-                    else "spikingjelly-defined"
-                ),
+                model_id=model_id,
+                fidelity=fidelity,
                 source_urls=_SPIKESIM_SOURCE,
                 technology_nm=65,
                 precision="SpikeSim crossbar and IF/LIF peripheral assumptions",
-                scope="runtime Conv2d inference PE-cycle energy",
+                scope=scope,
             ),
             config=self.config.copy(),
         )

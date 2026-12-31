@@ -18,10 +18,8 @@ class SpikeSimEnergyConfig:
 
     * **中文**
 
-    SpikeSim 事件驱动能耗估计器的运行时能耗配置。
-
-    默认系数有意与已发布的 ``ela_spikesim.py`` 能耗路径保持一致,
-    但计数逻辑已替换为基于运行时事件的分析。
+    两种模式共用 SpikeSim 作者脚本 ``ela_spikesim.py`` 的默认系数。
+    ``dense`` 按处理单元周期计价，``event`` 使用 SpikingJelly 定义的分块活动量。
 
     ----
 
@@ -29,10 +27,9 @@ class SpikeSimEnergyConfig:
 
     * **English**
 
-    Runtime energy configuration for the event-driven SpikeSim estimator.
-
-    The default coefficients intentionally match the released ``ela_spikesim.py``
-    energy path, while the counting logic is replaced by runtime event analysis.
+    Both modes use default coefficients from the authors' ``ela_spikesim.py``.
+    ``dense`` prices processing element cycles. ``event`` uses SpikingJelly's
+    tile activity model.
     """
 
     xbar_size: int = 64

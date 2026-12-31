@@ -203,10 +203,15 @@ spikingjelly.activation_based.op_counter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - Simple Energy, Lemaire and logical memory count each supported projection once, including functional calls. Recompute affected comparisons.
-- Simple Energy skips backward operations and returns partial estimates with warnings by default. With ``strict=True``, reading an incomplete, interrupted or empty report raises ``RuntimeError``.
+- Simple Energy warns about missing MACs, ACs and logical memory accesses. Unpriced operations such as standalone multiplication, division, comparisons and casts no longer trigger compute warnings.
+- Network MACs, ACs and SynOps exclude neuron state updates. Recompute affected counts and Simple Energy estimates.
+- Logical memory and Simple Energy include voltage reads and writes for ``SimpleIFNode`` and ``SimpleLIFNode``.
+- FLOP and ideal memory counters cover registered IF and LIF forward operators, inference-mode matrix products, pooling and views.
+- Simple Energy skips backward work and returns partial estimates by default. Strict mode raises ``RuntimeError`` for incomplete, empty or interrupted reports.
+- Energy reports identify which papers or simulator revisions supply each model's equations or unit costs in ``model_info``.
 - Simple Energy, Lemaire and logical memory skip checkpoint replay during backward.
 - Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip bias reads when ``beta=0``.
-- Simple Energy includes training-time OTTT and DPET projection reads. Ignoring the projection skips its arithmetic and bias addition but keeps neuron arithmetic.
+- Simple Energy includes training-time OTTT and DPET projections. Ignoring the projection preserves neuron state traffic.
 - Lemaire warns about scaled linear projections and scaled bias additions, or rejects them in strict mode.
 - Lemaire preserves per-step SRAM capacity for projections with child modules and accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode.
 - Lemaire requires OTTT and DPET pairs in eval mode and warns about omitted projection energy in training mode with ``strict=False``.
