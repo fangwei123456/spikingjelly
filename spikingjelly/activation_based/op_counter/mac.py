@@ -6,7 +6,7 @@ import torch.nn as nn
 
 from ._aten import _FORWARD_PROJECTIONS
 from ._projection import _Projection
-from .base import BaseCounter
+from .base import _NetworkCounter
 
 aten = torch.ops.aten
 __all__ = ["MACCounter"]
@@ -35,7 +35,7 @@ _MAC_RULES = {
 }
 
 
-class MACCounter(BaseCounter[int | float]):
+class MACCounter(_NetworkCounter):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,
@@ -55,6 +55,7 @@ class MACCounter(BaseCounter[int | float]):
         该投影的 MAC 为零。脉冲触发的累加由
         :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>` 统计。
 
+        神经元的状态更新不计入 MAC。OTTT 和 DPET 的突触投影仍计入。
         默认计入 BatchNorm 内的乘累加。推理时若已将 BatchNorm 融入前一层，
         无需单独处理。也可以通过 ``extra_ignore_modules`` 忽略该模块。
 
@@ -79,8 +80,9 @@ class MACCounter(BaseCounter[int | float]):
         :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`
         counts the spike-driven additions.
 
-        BatchNorm contributes MACs unless you fuse it into the preceding layer
-        for inference or exclude it with ``extra_ignore_modules``.
+        Neuron state updates contribute no MACs. Projections in OTTT and DPET
+        layers still count. BatchNorm contributes MACs unless you fuse it into
+        the preceding layer or exclude it with ``extra_ignore_modules``.
 
         The built-in rules cover the forward pass. Backward coverage is incomplete.
 

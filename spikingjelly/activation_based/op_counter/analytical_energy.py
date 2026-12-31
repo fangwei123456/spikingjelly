@@ -51,12 +51,15 @@ _LEMAIRE_MODEL_INFO = EnergyModelInfo(
     model_id="lemaire_2022_runtime_v1",
     fidelity="paper",
     source_urls=(
-        "https://arxiv.org/abs/2210.13107",
         "https://doi.org/10.1007/978-3-031-30105-6_48",
+        "https://arxiv.org/pdf/2210.13107v1#page=3",
     ),
     technology_nm=45,
     precision="32-bit integer operations and 32-bit SRAM accesses",
-    scope="runtime Conv/Linear forward inference under the Lemaire analytical model",
+    scope=(
+        "Lemaire inference equations. For fully connected layers SpikingJelly "
+        "uses observed input spikes and the reset term from Eq. (1)."
+    ),
 )
 
 _LEMAIRE_LIF_NEURONS = (LIFNode, OTTTProjLIF, DPETProjLIF)

@@ -57,19 +57,24 @@ _MAC_COST_PJ = {
     "ann_we": 0.548 + 0.812,
 }
 
+_ZIGZAG_SOURCE = (
+    "https://github.com/dayanhn/NeuroMC/blob/"
+    "712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag"
+)
 _NEUROMC_MODEL_INFO = EnergyModelInfo(
     model_id="neuromc_712c66_runtime_v2",
     fidelity="source-aligned",
     source_urls=(
-        "https://www.nature.com/articles/s41467-026-70586-x",
-        "https://github.com/dayanhn/NeuroMC/commit/"
-        "712c66f47cf76ae530a55f8bcad3858bd68788de",
+        "https://doi.org/10.1038/s41467-026-70586-x",
+        f"{_ZIGZAG_SOURCE}/classes/cost_model/cost_model.py#L942-L956",
+        f"{_ZIGZAG_SOURCE}/inputs/examples/hardware/aicore/aicore_fe.py#L10-L26",
     ),
     technology_nm=32,
-    precision="1-bit spikes and 16-bit values under the NeuroMC v1 constants",
+    precision="1-bit spikes and 16-bit values",
     scope=(
-        "runtime-mapped NeuroMC FE/BE/WE energy; BN and optimizer use "
-        "source-derived formulas without independent external validation"
+        "SpikingJelly FE/BE/WE mapping with NeuroMC simulator costs "
+        "(32 nm memory configuration). BatchNorm and optimizer costs "
+        "lack independent validation."
     ),
 )
 

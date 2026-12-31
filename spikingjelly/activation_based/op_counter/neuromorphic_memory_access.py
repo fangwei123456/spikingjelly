@@ -7,7 +7,6 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from ..neuron.base_node import BaseNode
 from ._aten import (
     _BIAS_ADD_OPS,
     _CONVOLUTION_OPS,
@@ -18,7 +17,7 @@ from ._aten import (
 )
 from ._projection import _Projection
 from ._sparse_memory import dense_bytes
-from .base import DispatchCounterMode, ModuleCounter
+from .base import _NEURON_BASES, DispatchCounterMode, ModuleCounter
 
 __all__ = ["NeuromorphicMemoryAccessCounter"]
 
@@ -67,7 +66,7 @@ class _MemoryMode(DispatchCounterMode):
     def __init__(self, counter, *, strict=False):
         super().__init__([counter], strict)
         self.counter = counter
-        self._active_states: list[tuple[BaseNode, _StateCall | None]] = []
+        self._active_states: list[tuple[nn.Module, _StateCall | None]] = []
 
     @contextmanager
     def profile(self, model, *, bound_only=True):
@@ -75,7 +74,7 @@ class _MemoryMode(DispatchCounterMode):
         self.module_tracker._get_mod_name(model)
         with self, self.counter._linear, ExitStack() as stack:
             for module in model.modules():
-                if isinstance(module, BaseNode):
+                if isinstance(module, _NEURON_BASES):
                     stack.enter_context(
                         module.register_forward_pre_hook(
                             self._enter_state, with_kwargs=True
@@ -90,8 +89,8 @@ class _MemoryMode(DispatchCounterMode):
                 _resolve_state_events(self.counter)
 
     def _enter_state(self, module, args, kwargs):
-        if self.module_tracker.is_bw or self._is_ignored(
-            self.counter, self.module_tracker.active_modules
+        if self.module_tracker.is_bw or self.counter._is_ignored(
+            self.module_tracker.active_modules
         ):
             self._active_states.append((module, None))
             return
@@ -141,7 +140,7 @@ class _MemoryMode(DispatchCounterMode):
         active = self.module_tracker.active_modules
         if self._modules is not None and self._modules.isdisjoint(active):
             return
-        if self._is_ignored(self.counter, active, func, args):
+        if self.counter._is_ignored(active, func, args):
             return
         if self._active_states:
             _, call = self._active_states[-1]
@@ -197,8 +196,9 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter[dict[str, int | float]]):
         计数器记录该操作，严格模式下抛出 ``NotImplementedError``。
 
         二元输入按脉冲触发的连接计算权重读取量，其他输入按全部连接计算。
-        :class:`BaseNode` 注册的状态张量每步读取和写回各一次。字节数取决于运行时
-        数据类型。输入电流、输出脉冲、FIFO、路由、寻址、中间张量和缓存流量不计入。
+        ``BaseNode`` 和 ``SimpleBaseNode`` 注册的状态张量每步读取和写回各一次。
+        字节数取决于运行时数据类型。输入电流、输出脉冲、FIFO、路由、寻址、
+        中间张量和缓存流量不计入。
 
         ``get_total()`` 分别返回四项字节数。``get_counts()[scope][op]`` 返回
         该作用域内某个 ATen 算子的明细。子类注册的模块规则也须返回指标字典。
@@ -220,8 +220,9 @@ class NeuromorphicMemoryAccessCounter(ModuleCounter[dict[str, int | float]]):
         ``NotImplementedError`` in strict mode.
 
         Binary inputs read weights along active connections. Other inputs use all
-        connections. Each tensor state registered by :class:`BaseNode` incurs one
-        read and write per step. Runtime dtype determines bytes. The count excludes
+        connections. Each tensor state registered by ``BaseNode`` or
+        ``SimpleBaseNode`` incurs one read and write per step. Runtime dtype
+        determines the byte count. The estimate excludes
         input currents, output spikes, FIFOs, routing, addressing, intermediate
         tensors and cache traffic.
 

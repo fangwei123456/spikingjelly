@@ -216,23 +216,22 @@ def test_simple_energy_fp16_preset_changes_only_comparison_regime():
     assert report.energy_total_pj == pytest.approx(4 * 0.4 + 16 * 24.96)
 
 
-def test_simple_energy_warns_when_no_supported_ops_are_profiled():
-    model = nn.ReLU()
-    x = torch.ones(2, 3)
+def test_unpriced_operations_can_have_zero_simple_energy():
+    class Model(nn.Module):
+        def forward(self, x):
+            mask = (torch.relu(x * 0.5) / 2 >= 0).type_as(x)
+            indices = F.dropout(mask).topk(2).indices
+            return (x.gather(1, indices) // 2).argmax(dim=1)
 
-    report = op_counter.estimate_simple_energy(model, x)
-
-    assert report.energy_total_pj == pytest.approx(0.0)
-    assert any("aten.relu.default" in msg for msg in report.warnings)
-
-
-def test_simple_energy_strict_raises_when_no_supported_ops_are_profiled():
-    model = nn.ReLU()
-    x = torch.ones(2, 3)
-    cfg = op_counter.SimpleEnergyConfig(strict=True)
-
-    with pytest.raises(RuntimeError, match="aten.relu.default"):
-        op_counter.estimate_simple_energy(model, x, config=cfg)
+    for context in (torch.no_grad, torch.inference_mode):
+        with context():
+            report = op_counter.estimate_simple_energy(
+                Model(),
+                torch.ones(2, 3),
+                config=op_counter.SimpleEnergyConfig(strict=True),
+            )
+        assert report.energy_total_pj == 0
+        assert not report.warnings
 
 
 def test_simple_energy_strict_allows_zero_work_when_supported_op_matches():
@@ -298,13 +297,14 @@ def test_online_pair_counts_projection_reads_once(pair, training, conv):
     assert counts["weight_read_bytes"] == 3 * 4
     assert counts["bias_read_bytes"] == 3 * 4
     assert counts["neuron_state_read_bytes"] >= 3 * 4
+    assert counts["ac"] == counts["synop"] == 3
+    assert counts["mac"] == 0
 
     config = op_counter.SimpleEnergyConfig(extra_ignore_modules=[type(projection)])
     ignored = op_counter.estimate_simple_energy(model, x, config=config).counts
     assert ignored["weight_read_bytes"] == ignored["bias_read_bytes"] == 0
     assert ignored["neuron_state_read_bytes"] == counts["neuron_state_read_bytes"]
-    assert ignored["synop"] == ignored["mac"] == 0
-    assert ignored["ac"] > 0  # Neuron arithmetic is still counted.
+    assert ignored["synop"] == ignored["mac"] == ignored["ac"] == 0
 
 
 def test_neuromorphic_memory_counter_counts_dense_and_spike_weight_reads():
@@ -412,23 +412,30 @@ def test_simple_energy_ignores_module_subtrees():
     assert report.counts["memory_access_bytes"] == 0
 
 
-def test_neuromorphic_memory_counter_counts_state_once_per_timestep():
-    single = neuron.IFNode(step_mode="s")
-    single_counter = op_counter.NeuromorphicMemoryAccessCounter()
-    with op_counter.ModuleCounterMode([single_counter], model=single):
-        _ = single(torch.rand(2, 3))
+@pytest.mark.parametrize(
+    "node",
+    [
+        neuron.IFNode,
+        neuron.SimpleIFNode,
+        lambda **kw: neuron.SimpleLIFNode(2.0, True, **kw),
+    ],
+)
+def test_neuron_state_and_logical_voltage_traffic(node):
+    for mode, shape in (("s", (2, 3)), ("m", (4, 2, 3))):
+        model = node(step_mode=mode)
+        x = torch.ones(shape)
+        state = op_counter.NeuronStateCounter()
+        memory = op_counter.NeuromorphicMemoryAccessCounter()
+        with (
+            op_counter.DispatchCounterMode([state]),
+            op_counter.ModuleCounterMode([memory], model=model),
+        ):
+            model(x)
 
-    multi = neuron.IFNode(step_mode="m")
-    multi_counter = op_counter.NeuromorphicMemoryAccessCounter()
-    with op_counter.ModuleCounterMode([multi_counter], model=multi):
-        _ = multi(torch.rand(4, 2, 3))
-
-    single_counts = single_counter.get_total()
-    multi_counts = multi_counter.get_total()
-    assert single_counts["neuron_state_read_bytes"] == 2 * 3 * 4
-    assert single_counts["neuron_state_write_bytes"] == 2 * 3 * 4
-    assert multi_counts["neuron_state_read_bytes"] == 4 * 2 * 3 * 4
-    assert multi_counts["neuron_state_write_bytes"] == 4 * 2 * 3 * 4
+        assert state.get_total()["state_comps"] == x.numel()
+        counts = memory.get_total()
+        assert counts["neuron_state_read_bytes"] == x.nbytes
+        assert counts["neuron_state_write_bytes"] == x.nbytes
 
 
 def test_reset_discards_an_unfinished_neuron_update():
@@ -550,34 +557,20 @@ def test_functional_conv_has_same_energy(ndim, dense, bias):
     assert actual.counts["bias_read_bytes"] == (outputs * 4 if bias else 0)
 
 
-@pytest.mark.parametrize(
-    "tail",
-    [
-        torch.exp,
-        lambda x: x * 0.5,
-        lambda x: x / 2,
-        torch.relu,
-        lambda x: x.softmax(-1),
-    ],
-)
-def test_partial_compute_is_reported(tail):
+def test_unpriced_tail_preserves_projection_counts():
     class Model(nn.Module):
         def __init__(self):
             super().__init__()
             self.linear = nn.Linear(2, 3)
 
         def forward(self, x):
-            return tail(self.linear(x))
+            return torch.cos(torch.exp(self.linear(x))) * 0.5
 
     model, x = Model(), torch.full((1, 2), 0.5)
     report = op_counter.estimate_simple_energy(model, x)
     assert report.counts["mac"] == 6
-    assert len(report.warnings) == 1
-    assert "compute" in report.warnings[0]
-    with pytest.raises(RuntimeError, match="compute"):
-        op_counter.estimate_simple_energy(
-            model, x, config=op_counter.SimpleEnergyConfig(strict=True)
-        )
+    assert report.counts["weight_read_bytes"] == 24
+    assert not report.warnings
 
 
 def test_inference_mode_linear_includes_compute_and_memory():
@@ -599,19 +592,27 @@ def test_batchnorm_missing_parameter_memory_is_reported():
     assert any("parameter" in w for w in report.warnings)
 
 
-def test_supported_add_does_not_hide_a_parameter_read():
+@pytest.mark.parametrize(
+    "op", [torch.add, torch.mul, lambda x, p: x * p.detach().view(1, -1)]
+)
+def test_parameter_reads_are_checked_independently_of_compute(op):
     class Shift(nn.Module):
         def __init__(self):
             super().__init__()
             self.offset = nn.Parameter(torch.full((2,), 0.5), requires_grad=False)
 
         def forward(self, x):
-            return x + self.offset
+            return op(x, self.offset)
 
-    report = op_counter.estimate_simple_energy(Shift(), torch.ones(2))
-    assert report.counts["ac"] == 2
+    model, x = Shift(), torch.ones(2)
+    report = op_counter.estimate_simple_energy(model, x)
+    assert report.counts["ac"] == (2 if op is torch.add else 0)
     assert len(report.warnings) == 1
     assert "parameter memory" in report.warnings[0]
+    with pytest.raises(RuntimeError, match="parameter memory"):
+        op_counter.estimate_simple_energy(
+            model, x, config=op_counter.SimpleEnergyConfig(strict=True)
+        )
 
 
 def test_empty_reduction_has_zero_energy():
@@ -701,10 +702,13 @@ def test_shared_module_and_functional_projection_count_per_execution(ignored):
     assert report.warnings == []
 
 
-def test_audit_aggregation_reset_and_exception_cleanup():
+@pytest.mark.parametrize(
+    "op", [lambda x: x.softmax(-1), lambda x: torch.addcmul(x, x, x)]
+)
+def test_audit_aggregation_reset_and_exception_cleanup(op):
     class Model(nn.Module):
         def forward(self, x):
-            return torch.exp(x) + torch.exp(x)
+            return op(x) + op(x)
 
     model = Model()
     profiler = op_counter.SimpleEnergyProfiler()
@@ -713,7 +717,12 @@ def test_audit_aggregation_reset_and_exception_cleanup():
         model(torch.ones(2))
     report = profiler.get_report()
     assert len(report.warnings) == 1
+    assert "compute" in report.warnings[0]
     assert "calls=2" in report.warnings[0]
+    with pytest.raises(RuntimeError, match="compute"):
+        op_counter.estimate_simple_energy(
+            model, torch.ones(2), config=op_counter.SimpleEnergyConfig(strict=True)
+        )
     assert profiler.get_report().warnings == report.warnings
     with pytest.raises(ValueError), profiler:
         raise ValueError("stop")
@@ -793,10 +802,10 @@ def test_functional_reference_does_not_inherit_unexecuted_child_ignore():
     assert report.warnings == []
 
 
-def test_embedding_reports_compute_and_parameter_memory_gaps():
+def test_embedding_reports_only_missing_parameter_reads():
     report = op_counter.estimate_simple_energy(nn.Embedding(4, 2), torch.tensor([1, 2]))
-    assert any("compute" in w for w in report.warnings)
-    assert any("parameter memory" in w for w in report.warnings)
+    assert len(report.warnings) == 1
+    assert "parameter memory" in report.warnings[0]
 
 
 def test_empty_context_is_not_a_zero_work_execution():
@@ -928,11 +937,11 @@ def test_interrupted_ignored_scope_does_not_hide_next_run():
     profiler.bind_model(model)
     with pytest.raises(RuntimeError), profiler:
         model(torch.ones(1, 4))
-    relu = nn.ReLU()
-    profiler.bind_model(relu)
+    embedding = nn.Embedding(4, 2)
+    profiler.bind_model(embedding)
     with profiler:
-        relu(torch.ones(2))
-    assert any("aten.relu" in w for w in profiler.get_report().warnings)
+        embedding(torch.tensor([1, 2]))
+    assert "aten.embedding" in profiler.get_report().warnings[0]
 
 
 def test_noncontiguous_linear_counts_separate_bias_once():
@@ -1013,7 +1022,7 @@ def test_memory_scope_includes_user_output_hooks_and_cleans_up():
     assert not m._forward_hooks
 
 
-def test_strict_inference_allows_identity_dropout_and_noop_dtype_conversion():
+def test_strict_inference_allows_inactive_dropout_and_casts():
     class Identity(nn.Module):
         def forward(self, x):
             return F.dropout(x.float(), training=False)
@@ -1024,12 +1033,10 @@ def test_strict_inference_allows_identity_dropout_and_noop_dtype_conversion():
             Identity(), x, config=op_counter.SimpleEnergyConfig(strict=True)
         )
         assert report.energy_total_pj == 0
-        with pytest.raises(RuntimeError, match="conversion"):
-            op_counter.estimate_simple_energy(
-                Identity(),
-                x.double(),
-                config=op_counter.SimpleEnergyConfig(strict=True),
-            )
+        converted = op_counter.estimate_simple_energy(
+            Identity(), x.double(), config=op_counter.SimpleEnergyConfig(strict=True)
+        )
+        assert converted.energy_total_pj == 0
         assert op_counter.estimate_lemaire_energy(nn.Dropout().eval(), x).total_pj == 0
 
 
@@ -1100,21 +1107,94 @@ def test_linear_override_cannot_hide_scaled_or_unidentified_bias():
     assert any("unresolved linear bias" in msg for msg in report.warnings)
 
 
-def test_registered_neuron_state_does_not_prove_compute_coverage():
-    model = neuron.IFNode(step_mode="m").eval()
-    x = torch.ones(3, 2, 4)
-    with torch.inference_mode():
-        report = op_counter.estimate_simple_energy(model, x)
-        assert report.counts["neuron_state_read_bytes"] == x.numel() * x.element_size()
-        assert any(
-            "sj_if.forward" in msg and "compute" in msg for msg in report.warnings
-        )
-        with pytest.raises(RuntimeError, match="sj_if.forward"):
-            op_counter.estimate_simple_energy(
-                neuron.IFNode(step_mode="m").eval(),
-                x,
-                config=op_counter.SimpleEnergyConfig(strict=True),
+@pytest.mark.parametrize("node", [neuron.IFNode, neuron.LIFNode])
+@pytest.mark.parametrize("reset", [0.0, None])
+def test_neuron_updates_only_charge_state_traffic(node, reset):
+    x = torch.tensor([[[0.0, 1.0]], [[0.5, 2.0]]])
+    for context in (torch.no_grad, torch.inference_mode):
+        model = node(step_mode="m", v_reset=reset).eval()
+        ac, mac = op_counter.ACCounter(), op_counter.MACCounter()
+        state = op_counter.NeuronStateCounter()
+        with context():
+            with op_counter.DispatchCounterMode([ac, mac, state], strict=True):
+                model(x)
+            model.reset()
+            report = op_counter.estimate_simple_energy(
+                model, x, config=op_counter.SimpleEnergyConfig(strict=True)
             )
+        assert not report.warnings
+        assert ac.get_total() == mac.get_total() == 0
+        assert state.get_total()["state_reads"] > 0
+        assert (
+            report.counts["ac"] == report.counts["mac"] == report.counts["synop"] == 0
+        )
+        assert report.counts["neuron_state_read_bytes"] == x.nbytes
+        assert report.counts["neuron_state_write_bytes"] == x.nbytes
+        assert report.energy_total_pj == pytest.approx(2 * x.nbytes * 24.96)
+
+
+def test_neuron_parameter_reads_are_separate_from_state_arithmetic():
+    node = neuron.ParametricLIFNode(step_mode="m").eval()
+    x = torch.ones(2, 1, 4)
+    report = op_counter.estimate_simple_energy(node, x)
+    assert report.energy_compute_pj == 0
+    assert report.counts["neuron_state_read_bytes"] == x.nbytes
+    assert len(report.warnings) == 1
+    assert "parameter memory" in report.warnings[0]
+
+
+@pytest.mark.parametrize("as_module", [True, False])
+def test_projection_in_neuron_hook_keeps_its_synaptic_work(as_module):
+    node = neuron.IFNode().eval()
+    fc = nn.Linear(2, 3, bias=False)
+    nn.init.constant_(fc.weight, 0.5)
+    x = torch.ones(1, 2, requires_grad=True)
+    synops = op_counter.SynOpCounter()
+    macs = op_counter.MACCounter()
+
+    def project(module, args, spikes):
+        return fc(spikes) if as_module else F.linear(spikes, fc.weight)
+
+    with node.register_forward_hook(project):
+        with op_counter.DispatchCounterMode([synops, macs]):
+            y = node(x)
+            assert synops.get_total() == 6
+            y.backward(torch.full_like(y, 0.25))
+        assert macs.get_total() == 6  # input gradient
+        assert synops.get_total() == 12  # forward and weight gradient
+        node.reset()
+        report = op_counter.estimate_simple_energy(
+            node, x, config=op_counter.SimpleEnergyConfig(strict=True)
+        )
+    assert report.counts["synop"] == report.counts["ac"] == 6
+    assert report.counts["weight_read_bytes"] == fc.weight.nbytes
+
+
+def test_projection_and_residual_survive_neuron_update():
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(2, 3, bias=False)
+            self.node = neuron.LIFNode()
+            self.node.register_forward_hook(lambda m, args, out: out + 0.25)
+
+        def forward(self, x):
+            return self.node(self.fc(x)) + 0.25
+
+    model = Model().eval()
+    x = torch.tensor([[1.0, 0.0]])
+    ac, mac = op_counter.ACCounter(), op_counter.MACCounter()
+    with op_counter.DispatchCounterMode([ac, mac]):
+        model(x)
+    model.node.reset()
+    r = op_counter.estimate_simple_energy(
+        model, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    # The hook belongs to the node. Only the projection and outer addition count.
+    assert ac.get_total() == r.counts["ac"] == 3 + 3
+    assert mac.get_total() == r.counts["mac"] == 0
+    assert r.counts["synop"] == 3
+    assert r.counts["memory_access_bytes"] == 3 * 4 + 2 * 3 * 4
 
 
 def test_simple_profiler_excludes_backward_products():

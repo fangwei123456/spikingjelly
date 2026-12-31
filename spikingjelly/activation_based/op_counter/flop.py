@@ -7,6 +7,12 @@ import torch
 import torch.nn as nn
 
 from ._aten import (
+    _ADAPTIVE_AVG_POOL_OPS,
+    _ADD_SUB_OPS,
+    _COMPARISON_OPS,
+    _IF_FORWARD,
+    _LIF_FORWARD,
+    _MUL_DIV_OPS,
     _RESHAPE_OPS,
     _SDPA_BACKWARD_BIAS,
     _SDPA_OPS,
@@ -62,7 +68,7 @@ def _flop_max_pool2d(args, kwargs, out):
     return y.numel() * (prod(kernel_size) - 1)  # K-1 * max
 
 
-def _flop_avg_pool2d(args, kwargs, out):
+def _flop_avg_pool(args, kwargs, out):
     kernel_size = args[1]
     return out.numel() * prod(kernel_size)  # K-1 * add, 1 * div
 
@@ -73,8 +79,8 @@ def _flop_avg_pool2d_backward(args, kwargs, out):
     return grad_output.numel() * (1 + prod(kernel_size))
 
 
-def _flop_adaptive_avg_pool(args, kwargs, out, *, ndim):
-    return _adaptive_pool_window_elements(args[0], out, ndim)
+def _flop_adaptive_avg_pool(args, kwargs, out):
+    return _adaptive_pool_window_elements(args[0], out, len(args[1]))
 
 
 def _flop_adaptive_avg_pool_backward(args, kwargs, out, *, ndim):
@@ -82,9 +88,9 @@ def _flop_adaptive_avg_pool_backward(args, kwargs, out, *, ndim):
     return grad_output.numel() + _adaptive_pool_window_elements(x, grad_output, ndim)
 
 
-def _flop_adaptive_max_pool(args, kwargs, out, *, ndim):
+def _flop_adaptive_max_pool(args, kwargs, out):
     y = out[0]
-    return _adaptive_pool_window_elements(args[0], y, ndim) - y.numel()
+    return _adaptive_pool_window_elements(args[0], y, len(args[1])) - y.numel()
 
 
 def _flop_adaptive_max_pool_backward(args, kwargs, out):
@@ -266,7 +272,8 @@ class FlopCounter(BaseCounter[int | float]):
 
         用 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
         统计已支持的前向和反向算子的浮点运算次数（FLOPs）。一次乘法和一次加法
-        各计 1 FLOP。逐元素运算也计入总数。
+        各计 1 FLOP。逐元素运算也计入总数。注册的 IF 和 LIF 前向算子按参考方程
+        统计每个元素每步的运算次数，包括阈值比较。硬复位分别为 7 和 10，软复位为 5 和 8。
 
         :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
             ``func(args, kwargs, out)`` 返回浮点运算次数。默认 ``None``，只用内置规则。
@@ -284,7 +291,9 @@ class FlopCounter(BaseCounter[int | float]):
         Use :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
         to count floating-point operations in supported forward and backward
         operators. Each multiplication or addition costs one FLOP. The total
-        includes elementwise operations.
+        includes elementwise operations. Registered IF and LIF forward operators
+        use the reference equations, including the threshold comparison. Per
+        element and step, hard reset costs 7 and 10 FLOPs, soft reset 5 and 8.
 
         :param extra_rules: Add or replace rules with ``{aten_op: func}``.
             ``func(args, kwargs, out)`` returns the FLOP count.
@@ -322,6 +331,13 @@ class FlopCounter(BaseCounter[int | float]):
         super().__init__()
         self.rules = {
             **_projection_rules(_flop_matrix, _flop_convolution),
+            # Charge (1 or 4), threshold (2) and reset (4 or 2).
+            _IF_FORWARD: lambda args, kwargs, out: (
+                args[0].numel() * (5 if args[3] is None else 7)
+            ),
+            _LIF_FORWARD: lambda args, kwargs, out: (
+                args[0].numel() * (8 if args[5] is None else 10)
+            ),
             **dict.fromkeys(_SDPA_OPS, _flop_sdpa),
             **dict.fromkeys(_SDPA_BACKWARD_BIAS, _flop_sdpa_backward),
             aten.convolution_backward.default: _flop_convolution_backward,
@@ -337,56 +353,30 @@ class FlopCounter(BaseCounter[int | float]):
             aten.max_pool2d.default: _flop_max_pool2d,
             aten.max_pool2d_with_indices.default: _flop_max_pool2d,
             aten.max_pool2d_with_indices_backward.default: _flop_null,
-            aten.avg_pool2d.default: _flop_avg_pool2d,
+            aten.avg_pool1d.default: _flop_avg_pool,
+            aten.avg_pool2d.default: _flop_avg_pool,
             aten.avg_pool2d_backward.default: _flop_avg_pool2d_backward,
-            aten.adaptive_avg_pool2d.default: partial(_flop_adaptive_avg_pool, ndim=2),
-            aten._adaptive_avg_pool2d.default: partial(_flop_adaptive_avg_pool, ndim=2),
+            **dict.fromkeys(_ADAPTIVE_AVG_POOL_OPS, _flop_adaptive_avg_pool),
             aten._adaptive_avg_pool2d_backward.default: partial(
                 _flop_adaptive_avg_pool_backward, ndim=2
             ),
-            aten.adaptive_max_pool2d.default: partial(_flop_adaptive_max_pool, ndim=2),
+            aten.adaptive_max_pool1d.default: _flop_adaptive_max_pool,
+            aten.adaptive_max_pool2d.default: _flop_adaptive_max_pool,
             aten.adaptive_max_pool2d_backward.default: _flop_adaptive_max_pool_backward,
-            aten.adaptive_max_pool3d.default: partial(_flop_adaptive_max_pool, ndim=3),
+            aten.adaptive_max_pool3d.default: _flop_adaptive_max_pool,
             aten.adaptive_max_pool3d_backward.default: _flop_adaptive_max_pool_backward,
             aten.sum.default: _flop_sum,
             aten.sum.dim_IntList: _flop_sum,
             aten.mean.dim: _flop_mean,
             aten.mean.default: _flop_mean,
+            aten.var.dim: _flop_var,
             aten.var.correction: _flop_var,
             aten.max.dim: _flop_max_dim,
-            aten.add.Tensor: _flop_add,
+            **dict.fromkeys(_ADD_SUB_OPS, _flop_add),
+            **dict.fromkeys(_MUL_DIV_OPS | _COMPARISON_OPS, _flop_element_wise),
             aten.addcmul.default: _flop_addcmul,
-            aten.add_.Tensor: _flop_add,
-            aten.add.Scalar: _flop_add,
-            aten.add_.Scalar: _flop_add,
-            aten.sub.Tensor: _flop_add,
-            aten.sub_.Tensor: _flop_add,
-            aten.sub.Scalar: _flop_add,
-            aten.sub_.Scalar: _flop_add,
-            aten.rsub.Tensor: _flop_add,
-            aten.rsub.Scalar: _flop_add,
             aten.neg.default: _flop_element_wise,
             aten.neg_.default: _flop_element_wise,
-            aten.mul.Tensor: _flop_element_wise,
-            aten.mul_.Tensor: _flop_element_wise,
-            aten.mul.Scalar: _flop_element_wise,
-            aten.mul_.Scalar: _flop_element_wise,
-            aten.div.Tensor: _flop_element_wise,
-            aten.div_.Tensor: _flop_element_wise,
-            aten.div.Scalar: _flop_element_wise,
-            aten.div_.Scalar: _flop_element_wise,
-            aten.eq.Tensor: _flop_element_wise,
-            aten.eq.Scalar: _flop_element_wise,
-            aten.ne.Tensor: _flop_element_wise,
-            aten.ne.Scalar: _flop_element_wise,
-            aten.lt.Tensor: _flop_element_wise,
-            aten.lt.Scalar: _flop_element_wise,
-            aten.le.Tensor: _flop_element_wise,
-            aten.le.Scalar: _flop_element_wise,
-            aten.gt.Tensor: _flop_element_wise,
-            aten.gt.Scalar: _flop_element_wise,
-            aten.ge.Tensor: _flop_element_wise,
-            aten.ge.Scalar: _flop_element_wise,
             aten.logical_and.default: _flop_element_wise,
             aten.logical_or.default: _flop_element_wise,
             aten.logical_xor.default: _flop_element_wise,
@@ -403,8 +393,10 @@ class FlopCounter(BaseCounter[int | float]):
             aten.reciprocal.default: _flop_element_wise,
             aten.cosh_.default: _flop_element_wise,
             aten.masked_fill_.Scalar: _flop_null,  # selection, no arithmetic
+            aten.upsample_nearest2d.vec: _flop_null,
             aten.upsample_nearest2d.default: _flop_null,
             aten.upsample_nearest2d_backward.default: _flop_upsample_nearest_backward,
+            aten.is_nonzero.default: _flop_null,
             aten._local_scalar_dense.default: _flop_null,  # Tensor.item()
             aten.stack.default: _flop_null,
             aten.cat.default: _flop_null,
@@ -429,6 +421,7 @@ class FlopCounter(BaseCounter[int | float]):
             aten.as_strided.default: _flop_null,
             aten.transpose.int: _flop_null,
             aten.permute.default: _flop_null,
+            aten.chunk.default: _flop_null,
             aten.split.Tensor: _flop_null,
             aten.slice.Tensor: _flop_null,
             aten.unsqueeze.default: _flop_null,

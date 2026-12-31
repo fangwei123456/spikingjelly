@@ -3,12 +3,12 @@ from typing import Any, Callable
 import torch.nn as nn
 
 from .ac import _SYNOP_RULES
-from .base import BaseCounter
+from .base import _NetworkCounter
 
 __all__ = ["SynOpCounter"]
 
 
-class SynOpCounter(BaseCounter[int | float]):
+class SynOpCounter(_NetworkCounter):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,
@@ -25,6 +25,7 @@ class SynOpCounter(BaseCounter[int | float]):
 
         用 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
         统计矩阵和向量乘积、线性层及卷积中的突触累加次数（SynOps）。
+        神经元状态更新不产生 SynOps，OTTT 和 DPET 组合层的投影仍计入。
         输入或权重只含 0 和 1 时，值为 1 的位置触发累加。
         若两者都只含 0 和 1，则只统计同时为 1 的位置。
         :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`
@@ -49,7 +50,8 @@ class SynOpCounter(BaseCounter[int | float]):
         to count synaptic additions (SynOps) in matrix and vector products,
         linear layers and convolutions. If the input or weight tensor contains
         only zeros and ones, its ones trigger additions. If both tensors are
-        binary, only pairs of ones count.
+        binary, only pairs of ones count. Neuron state updates contribute no
+        SynOps. The synaptic projections in OTTT and DPET layers still count.
         :class:`ACCounter <spikingjelly.activation_based.op_counter.ac.ACCounter>`
         also counts additions in residual connections and BatchNorm.
 

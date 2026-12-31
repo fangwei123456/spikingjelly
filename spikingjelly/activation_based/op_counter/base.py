@@ -17,9 +17,17 @@ from torch.utils.module_tracker import ModuleTracker
 from spikingjelly.logger import logger
 
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
-from ._aten import _BIAS_ADD_OPS, _PROJECTION_OPS
+from ..neuron.base_node import BaseNode, SimpleBaseNode
+from ._aten import (
+    _BIAS_ADD_OPS,
+    _CONVOLUTION_OPS,
+    _MATRIX_OPS,
+    _PROJECTION_OPS,
+    _LinearContext,
+)
 
 _arrow = chr(0x2937)
+_NEURON_BASES = (BaseNode, SimpleBaseNode)
 
 __all__ = [
     "ActiveModuleTracker",
@@ -51,9 +59,9 @@ class EnergyModelInfo:
     :type model_id: str
     :param fidelity: 复刻类别，例如 ``paper`` 或 ``reference-code``
     :type fidelity: str
-    :param source_urls: 论文或作者代码链接
+    :param source_urls: 论文或作者代码链接。对于项目自定义模型，链接标明单价或系数的出处。
     :type source_urls: tuple[str, ...]
-    :param technology_nm: 工艺节点；未知时为 ``None``
+    :param technology_nm: 估计所用的工艺节点，单位为 nm。未知时为 ``None``。
     :type technology_nm: Optional[int]
     :param precision: 算术与存储精度说明
     :type precision: str
@@ -72,9 +80,11 @@ class EnergyModelInfo:
     :type model_id: str
     :param fidelity: Fidelity category such as ``paper`` or ``reference-code``
     :type fidelity: str
-    :param source_urls: Paper or author-code URLs
+    :param source_urls: Papers or author code. For SpikingJelly-defined models,
+        the links identify the sources of unit costs or coefficients.
     :type source_urls: tuple[str, ...]
-    :param technology_nm: Technology node, or ``None`` when unspecified
+    :param technology_nm: Process node assumed by the estimate in nm, or
+        ``None`` when unspecified.
     :type technology_nm: Optional[int]
     :param precision: Arithmetic and storage precision
     :type precision: str
@@ -325,6 +335,34 @@ class ActiveModuleTracker(ModuleTracker):
 _Count = TypeVar("_Count", bound=int | float | Mapping[str, int | float])
 
 
+def _pair_projection(module, func, args):
+    if not isinstance(module, (OTTTProjLIF, DPETProjLIF)):
+        return False
+    return func in _PROJECTION_OPS or (
+        func in _BIAS_ADD_OPS and any(t is module.projection.bias for t in args[:2])
+    )
+
+
+def _is_neuron_update(active_modules, func, args, linear):
+    for module in active_modules:
+        if not isinstance(module, _NEURON_BASES) or _pair_projection(
+            module, func, args
+        ):
+            continue
+        # A hook can project spikes. A bare matrix product can update state.
+        if func in _MATRIX_OPS:
+            if linear.weight is not None or func is torch.ops.aten.linear.default:
+                return False
+            if not linear.grad_nodes:
+                return True
+            node = torch._C._current_autograd_node()
+            return node is None or id(node.metadata) not in linear.grad_nodes
+        if func in _BIAS_ADD_OPS and linear.bias is not None:
+            return all(t is not linear.bias for t in args[:2])
+        return func not in _CONVOLUTION_OPS
+    return False
+
+
 class BaseCounter(Generic[_Count]):
     metric_names: ClassVar[tuple[str, ...]] = ()
 
@@ -340,6 +378,8 @@ class BaseCounter(Generic[_Count]):
 
         在 ``rules`` 中注册计数规则，在 ``ignore_modules`` 中指定要跳过的模块类型。
         ``records[scope][operation]`` 保存每个作用域中各算子的累计值。
+        延迟注册的自定义算子可以用完整名称（如 ``"sj_if.forward.default"``）作为键。
+        直接以算子重载为键的规则优先。
 
         类属性 ``metric_names`` 默认为 ``()``，此时规则返回整数或浮点数。
         即使子类只声明一个指标，如 ``("calls",)``，规则也要返回字典。
@@ -356,6 +396,8 @@ class BaseCounter(Generic[_Count]):
 
         Register rules in ``rules`` and list module types to skip in ``ignore_modules``.
         ``records[scope][operation]`` stores the running count for each operation.
+        A lazily registered custom operator can use its full name as the rule
+        key, e.g. ``"sj_if.forward.default"``. An explicit overload takes precedence.
 
         With the default ``metric_names = ()``, rules return an integer or a float.
         If a subclass declares any names, even just ``("calls",)``, its rules
@@ -381,6 +423,33 @@ class BaseCounter(Generic[_Count]):
 
     def _rule_key(self, event: Any) -> Any:
         return event
+
+    def _is_ignored(self, active_modules, func=None, args=(), linear=None):
+        if not self.ignore_modules:
+            return False
+        ignored = tuple(self.ignore_modules)
+        for module in active_modules:
+            if isinstance(module, ignored):
+                return True
+            # Training pairs run their projection outside its module scope.
+            if (
+                module.training
+                and _pair_projection(module, func, args)
+                and isinstance(module.projection, ignored)
+            ):
+                return True
+        return False
+
+    def _lookup_rule(self, func):
+        rule = self.rules.get(func)
+        # Custom operators can register after the counter is constructed.
+        if (
+            rule is None
+            and isinstance(func, torch._ops.OpOverload)
+            and func.namespace != "aten"
+        ):
+            return self.rules.get(str(func))
+        return rule
 
     def has_rule(self, func: Any) -> bool:
         r"""
@@ -411,7 +480,7 @@ class BaseCounter(Generic[_Count]):
         :return: whether ``func`` has a corresponding counting rule
         :rtype: bool
         """
-        return func in self.rules
+        return self._lookup_rule(func) is not None
 
     def count(
         self,
@@ -473,7 +542,10 @@ class BaseCounter(Generic[_Count]):
         :rtype: int | float | dict[str, int | float]
         :raises KeyError: No rule is registered for ``func``.
         """
-        return self.rules[func](args, kwargs, out)
+        rule = self._lookup_rule(func)
+        if rule is None:
+            raise KeyError(func)
+        return rule(args, kwargs, out)
 
     def record(self, scope: str, func: Any, value: _Count) -> None:
         r"""
@@ -629,6 +701,13 @@ class BaseCounter(Generic[_Count]):
         module types.
         """
         self.records.clear()
+
+
+class _NetworkCounter(BaseCounter[int | float]):
+    def _is_ignored(self, active_modules, func, args, linear):
+        return _is_neuron_update(
+            active_modules, func, args, linear
+        ) or super()._is_ignored(active_modules, func, args)
 
 
 class ModuleCounter(BaseCounter[_Count]):
@@ -787,22 +866,25 @@ class _CounterMode:
         self.counters = counters
         self.strict = strict
         self._unsupported: dict[BaseCounter, dict[str, int]] = {}
+        self._linear = None
 
     def __enter__(self):
         self._unsupported = {counter: {} for counter in self.counters}
-        self.module_tracker.__enter__()
-        try:
+        with ExitStack() as stack:
+            stack.enter_context(self.module_tracker)
+            if any(isinstance(c, _NetworkCounter) for c in self.counters):
+                self._linear = stack.enter_context(_LinearContext())
+                self._linear.grad_nodes = {}
             super().__enter__()
-        except BaseException:
-            self.module_tracker.__exit__(None, None, None)
-            raise
+            self._contexts = stack.pop_all()
         return self
 
     def __exit__(self, *args):
         try:
             return super().__exit__(*args)
         finally:
-            self.module_tracker.__exit__(*args)
+            self._linear = None
+            self._contexts.__exit__(*args)
 
     def get_unsupported(self, counter: BaseCounter) -> dict[str, int]:
         r"""
@@ -854,33 +936,6 @@ class _CounterMode:
             return f"{phase}:{module_type.__module__}.{module_type.__qualname__}"
         return resolve_name(subject)
 
-    @staticmethod
-    def _is_ignored(
-        counter: BaseCounter,
-        active_modules: set[nn.Module],
-        func: Any = None,
-        args: tuple = (),
-    ) -> bool:
-        if not counter.ignore_modules:
-            return False
-        ignored = tuple(counter.ignore_modules)
-        for module in active_modules:
-            if isinstance(module, ignored):
-                return True
-            # Training pairs run their projection outside its module scope.
-            if (
-                isinstance(module, (OTTTProjLIF, DPETProjLIF))
-                and module.training
-                and isinstance(module.projection, ignored)
-            ):
-                if func in _PROJECTION_OPS:
-                    return True
-                if func in _BIAS_ADD_OPS and any(
-                    t is module.projection.bias for t in args[:2]
-                ):
-                    return True
-        return False
-
     def _should_skip(
         self,
         counter: BaseCounter,
@@ -888,7 +943,7 @@ class _CounterMode:
         args: tuple,
         active_modules: set[nn.Module],
     ) -> bool:
-        if self._is_ignored(counter, active_modules, func, args):
+        if counter._is_ignored(active_modules, func, args, self._linear):
             logger.debug("{} ignored by {}", _arrow, counter.__class__.__name__)
             return True
         if counter.has_rule(func):
@@ -920,6 +975,16 @@ class _CounterMode:
             if active_modules is None
             else active_modules
         )
+        linear = self._linear
+        if linear is not None and linear.weight is not None:
+            # Bind before an in-place squeeze changes the product's grad_fn.
+            linear.bind_product()
+            if (
+                func in _MATRIX_OPS
+                and torch.is_grad_enabled()
+                and any(isinstance(m, _NEURON_BASES) for m in active_modules)
+            ):
+                linear.product = out
         parent_names = (
             set(self.module_tracker.parents) if parent_names is None else parent_names
         )

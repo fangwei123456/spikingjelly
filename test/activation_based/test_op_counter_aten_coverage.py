@@ -195,30 +195,26 @@ FAMILIES = {
 }
 
 
-@pytest.mark.parametrize("train", [False, True], ids=["eval", "train"])
-@pytest.mark.parametrize(
-    "counter_cls", [op_counter.FlopCounter, op_counter.MemoryAccessCounter]
-)
+@pytest.mark.parametrize("mode", ["eval", "train", "inference"])
 @pytest.mark.parametrize("family", sorted(FAMILIES))
-def test_model_families_are_covered_in_strict_mode(family, counter_cls, train):
+def test_model_families_are_covered_in_strict_mode(family, mode):
     torch.manual_seed(0)
     make_net, input_shape = FAMILIES[family]
-    net = make_net().train(train)
-    # Created outside the counter so that ``aten.rand`` is not counted.
+    net = make_net().train(mode == "train")
     x = torch.rand(input_shape)
-    counter = counter_cls()
+    counters = [op_counter.FlopCounter(), op_counter.MemoryAccessCounter()]
 
-    with op_counter.DispatchCounterMode([counter], strict=True):
-        if train:
+    with op_counter.DispatchCounterMode(counters, strict=True):
+        if mode == "train":
             out = net(x)
             # SpikeDHS also returns the auxiliary-head logits (None here).
             out = out[0] if isinstance(out, tuple) else out
             out.sum().backward()
         else:
-            with torch.no_grad():
+            with torch.inference_mode() if mode == "inference" else torch.no_grad():
                 net(x)
 
-    assert counter.get_total() > 0
+    assert all(counter.get_total() > 0 for counter in counters)
 
 
 def _count(counter_cls, fn, *args):
@@ -238,6 +234,18 @@ def _count_flops_and_memory(fn, *args):
 
 def _bytes(*tensors):
     return sum(t.numel() * t.element_size() for t in tensors)
+
+
+@pytest.mark.parametrize("node,hard_flops", [(neuron.IFNode, 7), (neuron.LIFNode, 10)])
+@pytest.mark.parametrize("reset", [0.0, None])
+def test_registered_neuron_forward(node, hard_flops, reset):
+    x = torch.zeros(3, 2, 4)
+    model = node(step_mode="m", v_reset=reset).eval()
+    with torch.inference_mode():
+        flops, memory, _ = _count_flops_and_memory(model, x)
+    assert flops == x.numel() * (hard_flops - 2 * int(reset is None))
+    # Initial allocation, read and write of voltage, input, spikes and charged voltage.
+    assert memory == 3 * x[0].nbytes + 3 * x.nbytes
 
 
 def test_dpet_training_counts_trace_updates_in_strict_mode():
@@ -507,6 +515,20 @@ def test_adaptive_avg_pool2d_is_counted_without_strict():
     with op_counter.DispatchCounterMode([counter]):
         layer.AdaptiveAvgPool2d((2, 2))(x)
     assert counter.get_total() == 2 * 4 * 4
+
+
+def test_inference_dispatch_for_attention_and_temporal_pooling():
+    x = torch.ones(2, 3, 5)
+    y = torch.ones(1, 5, 4)
+    with torch.inference_mode():
+        flops, memory, out = _count_flops_and_memory(torch.matmul, x, y)
+        assert flops == 2 * 5 * out.numel()
+        assert memory == _bytes(x, y, out)
+        flops, memory, out = _count_flops_and_memory(F.adaptive_avg_pool1d, x, 3)
+        assert flops == 2 * 3 * 7
+        assert memory == _bytes(x, out)
+        ac, _ = _count(op_counter.ACCounter, F.adaptive_avg_pool1d, x, 3)
+        assert ac == flops - out.numel()
 
 
 def test_views_and_allocations_are_free_in_flops():
