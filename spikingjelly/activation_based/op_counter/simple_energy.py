@@ -110,6 +110,11 @@ _UNPRICED_OPS = {
     aten.where,
     aten.embedding,
     aten.upsample_nearest2d,
+    aten.rand,
+    aten.rand_like,
+    aten.randn,
+    aten.randn_like,
+    aten.poisson,
     aten.bernoulli,
     aten.bernoulli_,
     aten.dropout,
@@ -339,8 +344,8 @@ class SimpleEnergyConfig:
 
     * **中文**
 
-    Simple Energy 只检查 MAC、AC 和逻辑访存。独立的乘除、比较和类型转换不单独计价，
-    也不会触发计算缺项告警。
+    Simple Energy 只检查 MAC、AC 和逻辑访存。独立的乘除、比较、类型转换和
+    ``PoissonEncoder`` 的随机采样不单独计价，也不会触发计算缺项告警。
 
     :param strict: 默认 ``False``，返回已知成本，在 ``report.warnings`` 中列出缺项。
         设为 ``True`` 时，若报告有缺项、上下文为空或执行中断，
@@ -360,8 +365,8 @@ class SimpleEnergyConfig:
     * **English**
 
     Simple Energy checks MACs, ACs and logical memory accesses. Standalone
-    multiplication, division, comparisons and casts have no separate price
-    and do not trigger missing compute warnings.
+    multiplication, division, comparisons, casts and random sampling by
+    ``PoissonEncoder`` have no unit price and cause no missing compute warnings.
 
     :param strict: By default (``False``), return known costs and list gaps in
         ``report.warnings``. If ``True``, ``get_report()`` raises ``RuntimeError``

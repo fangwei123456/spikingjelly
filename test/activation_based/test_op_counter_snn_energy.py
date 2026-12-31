@@ -609,3 +609,37 @@ def test_lemaire_multistep_projection_keeps_timing_with_an_unused_child():
     actual = op_counter.estimate_lemaire_energy(conv, x)
     assert actual.buffer_sizes_bytes["potential_buffer_bytes"] == 4 * 4
     assert actual.breakdown_pj == expected.breakdown_pj
+
+
+@pytest.mark.parametrize("value", [0.5, 1.0])
+def test_lemaire_packed_sequence_matches_per_step_charges(value):
+    class Project(nn.Module):
+        step_mode = "m"
+
+        def __init__(self, weight):
+            super().__init__()
+            self.weight = weight
+            self.unused = nn.Identity()
+
+        def forward(self, x):
+            return F.linear(x, self.weight)
+
+    x = torch.full((3, 2, 4), value)
+    fc = nn.Linear(4, 5, bias=False)
+    expected = op_counter.estimate_lemaire_energy(fc, x[0])
+    for model in (Project(fc.weight), layer.SeqToANNContainer(fc)):
+        report = op_counter.estimate_lemaire_energy(model, x)
+        assert report.buffer_sizes_bytes == expected.buffer_sizes_bytes
+        assert report.counts == {k: 3 * v for k, v in expected.counts.items()}
+        assert report.total_pj == pytest.approx(3 * expected.total_pj)
+
+
+def test_lemaire_dense_conv_prices_one_frame_per_step():
+    conv = nn.Conv2d(2, 4, 3, padding=1, bias=False)
+    x = torch.full((3, 2, 2, 5, 5), 0.5)
+    packed = op_counter.estimate_lemaire_energy(layer.SeqToANNContainer(conv), x)
+    loop = op_counter.estimate_lemaire_energy(layer.MultiStepContainer(conv), x)
+    assert packed.buffer_sizes_bytes == loop.buffer_sizes_bytes
+    assert packed.counts == loop.counts
+    assert packed.counts["acc_addr"] == 3 * 2 * (2 * 25 + 4 * 25 + 4 * 9)
+    assert packed.total_pj == pytest.approx(loop.total_pj)

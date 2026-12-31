@@ -175,7 +175,7 @@ gradient before it starts the backward graph.
   and write per step at its runtime dtype. Snapshots include completed
   updates once. Reset discards pending updates.
 - Check only MACs, ACs and logical parameter and state traffic. Standalone
-  multiplication, division, comparisons, selection and dtype conversions
+  multiplication, division, comparisons, selection, sampling and casts
   have no unit price. They do not invalidate a report. Check parameter reads
   separately, including views that share storage with a strided parameter
   of the bound model at profile entry. Copies have separate storage.
@@ -201,14 +201,25 @@ Both estimate forward inference only.
   warns otherwise. Built-in identity, flatten, unflatten and evaluation
   dropout are exempt. Strict mode rejects training online pairs before they
   run. Non-strict mode omits their projection. Unused branches cost nothing.
-  A multi-step projection supplies its time dimension even when it owns
-  submodules. Checkpoint replay does not add a second forward cost.
+  Checkpoint replay does not add a second forward cost.
+- The [Lemaire equations][lemaire-eqs] describe one sample or step. SJ keeps
+  one batch of dense activations and potentials resident at a time. A declared
+  multi-step scope supplies `T` even when a stateless container folds it into
+  the batch. A loop already charges each step separately. Accumulate reads,
+  writes and dense kernel addressing over all samples and steps. A bare
+  tensor's rank does not declare a time axis.
+- With stride `S`, Eq. (1) uses `ceil(K/S)` per kernel axis for spike additions.
+  Eqs. (7), (9), (14) and (16) use the full kernel for parameter and potential
+  accesses and addressing. Dense projections use the FNN terms.
 - SpikeSim counts each eligible module or functional Conv2d stage in evaluation
   mode with gradients disabled. The [authors' cycle cost][spikesim-code]
   includes neuron energy. For rectangular kernels and outputs, SpikingJelly
   replaces the script's squared dimensions with the corresponding areas.
   The [SpikingJelly event model](../../spikingjelly/activation_based/op_counter/spikesim/formulas.py)
   uses active patches, rows and output tile sites for binary inputs.
+  The last input tile spreads a full array's row cost over its populated
+  channels. A fully active unpadded tile therefore matches dense pricing.
+  Both entry points apply `require_if_lif_neurons` to executed neurons only.
   Other inputs use dense counts. Grouped, transposed and non-2D stages
   fall outside the model. Strict mode rejects training.
   Functional stages in one scope use kernel shape, stride, padding, dilation

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any
 
 import torch
 import torch.nn as nn
+from torch.nn.modules.module import register_module_forward_pre_hook
 
 from ...layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
@@ -42,19 +44,6 @@ _SPIKESIM_SOURCE = (
     "c2627bc091a47bdcb630ca6207eaf44a00bd1da4/"
     "SNN_train_infer_quantization_ela/ela_spikesim.py#L38-L70",
 )
-
-
-def _unsupported_neuron_modules(model: nn.Module) -> list[tuple[str, str]]:
-    unsupported: list[tuple[str, str]] = []
-    for name, module in model.named_modules():
-        if not isinstance(module, _NEURON_BASES):
-            continue
-        if isinstance(module, _SUPPORTED_SPIKESIM_NEURONS):
-            continue
-        unsupported.append(
-            (name or module.__class__.__name__, module.__class__.__name__)
-        )
-    return unsupported
 
 
 @dataclass
@@ -168,10 +157,11 @@ class SpikeSimEnergyProfiler:
         ``get_report()``。模块和函数式二维卷积均要求 ``groups=1``。
         每次进入上下文都会清空上次的结果。通过 ``counter.get_total()`` 查看
         PE 周期和分块活动量，通过 ``counter.get_stage_stats()`` 查看各阶段明细。
+        默认只检查实际调用的神经元是否属于 IF/LIF 系列。
 
         :param config: 能耗配置，默认为 ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
-        :param strict: 遇到不支持的卷积或空报告时是否报错，默认为 ``True``
+        :param strict: 遇到不支持的卷积、神经元或空报告时是否报错，默认为 ``True``
         :type strict: bool
 
         ----
@@ -185,10 +175,11 @@ class SpikeSimEnergyProfiler:
         ``groups=1``. Entering the context clears previous results.
         Use ``counter.get_total()`` for PE cycles and tile activity or
         ``counter.get_stage_stats()`` for the breakdown by stage.
+        By default the IF/LIF check applies only to neurons that run.
 
         :param config: Energy configuration, defaults to ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
-        :param strict: Whether to raise for unsupported convolutions or an empty
+        :param strict: Whether to raise for unsupported convolutions, neurons or an empty
             report. Defaults to ``True``
         :type strict: bool
         """
@@ -197,15 +188,35 @@ class SpikeSimEnergyProfiler:
         self.strict = strict
         self.counter = SpikeSimCounter(config=self.config, strict=self.strict)
         self._dispatch_mode = DispatchCounterMode([self.counter])
-        self._warnings: list[str] = []
+
+    def _check_neuron(self, module, args):
+        if not isinstance(module, _NEURON_BASES) or isinstance(
+            module, _SUPPORTED_SPIKESIM_NEURONS
+        ):
+            return
+        name = self._dispatch_mode.module_tracker._get_mod_name(module)
+        message = (
+            f"SpikeSim assumes IF/LIF. Unsupported neuron modules: "
+            f"{name} ({type(module).__name__})."
+        )
+        if self.strict:
+            raise ValueError(message)
+        if message not in self.counter.warnings:
+            self.counter.warnings.append(message)
 
     def __enter__(self):
         self.counter.reset()
-        self._dispatch_mode.__enter__()
+        with ExitStack() as stack:
+            stack.enter_context(self._dispatch_mode)
+            if self.config.require_if_lif_neurons:
+                stack.enter_context(
+                    register_module_forward_pre_hook(self._check_neuron)
+                )
+            self._contexts = stack.pop_all()
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        return self._dispatch_mode.__exit__(exc_type, exc, tb)
+        return self._contexts.__exit__(exc_type, exc, tb)
 
     def get_report(self) -> SpikeSimEnergyReport:
         r"""
@@ -264,7 +275,7 @@ class SpikeSimEnergyProfiler:
                     continue
                 component_totals[key] += value
 
-        warnings = list(self._warnings) + list(self.counter.warnings)
+        warnings = list(self.counter.warnings)
         if not energy_by_stage:
             message = (
                 "No supported Conv2d forward inference stages were profiled by "
@@ -380,6 +391,7 @@ def estimate_spikesim_energy(
 
     调用 ``model.eval()`` 后，用此函数在关闭梯度的情况下执行一次前向传播。
     ``nn.Conv2d`` 和 ``F.conv2d`` 均要求 ``groups=1``，按实际执行次数计入报告。
+    默认只检查实际调用的神经元是否属于 IF/LIF 系列。
 
     :param model: 待统计模型
     :type model: torch.nn.Module
@@ -402,7 +414,7 @@ def estimate_spikesim_energy(
 
     Call ``model.eval()`` first. This function runs one forward pass with
     gradients disabled and counts each execution of ``nn.Conv2d`` or ``F.conv2d``
-    with ``groups=1``.
+    with ``groups=1``. By default the IF/LIF check applies only to neurons that run.
 
     :param model: Model to profile
     :type model: torch.nn.Module
@@ -422,32 +434,14 @@ def estimate_spikesim_energy(
         or its input or output shape changes between calls.
     """
     profiler = SpikeSimEnergyProfiler(config=config, strict=strict)
-    cfg = profiler.config
     training_message = (
         "SpikeSim energy only covers forward inference; call model.eval() before "
         "profiling."
     )
-    if model.training:
-        if strict:
-            raise ValueError(training_message)
-    neuron_warnings: list[str] = []
-    if cfg.require_if_lif_neurons:
-        unsupported_neurons = _unsupported_neuron_modules(model)
-        if unsupported_neurons:
-            details = ", ".join(
-                f"{name} ({class_name})" for name, class_name in unsupported_neurons
-            )
-            message = (
-                "SpikeSim assumes IF/LIF neuronal modules. Unsupported neuron "
-                f"modules found: {details}."
-            )
-            if strict:
-                raise ValueError(message)
-            neuron_warnings.append(message)
-    profiler._warnings = neuron_warnings
-    with profiler:
-        with torch.no_grad():
-            _ = call_model(model, inputs)
+    if model.training and strict:
+        raise ValueError(training_message)
+    with profiler, torch.no_grad():
+        call_model(model, inputs)
     report = profiler.get_report()
     if model.training:
         report.warnings.insert(0, training_message)

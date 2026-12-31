@@ -214,9 +214,12 @@ spikingjelly.activation_based.op_counter
 - Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip bias reads when ``beta=0``.
 - Simple Energy includes training-time OTTT and DPET projections. Ignoring the projection preserves neuron state traffic.
 - Lemaire warns about scaled linear projections and scaled bias additions, or rejects them in strict mode.
-- Lemaire preserves per-step SRAM capacity for projections with child modules and accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode.
+- Lemaire prices packed sequences using one batch of SRAM capacity per step and counts dense kernel addresses per sample. Recompute affected estimates.
+- Lemaire accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode.
 - Lemaire requires OTTT and DPET pairs in eval mode and warns about omitted projection energy in training mode with ``strict=False``.
 - SpikeSim counts functional ``conv2d`` calls in eval mode with gradients disabled and ``groups=1``, using separate stages for different convolution geometries.
+- SpikeSim's profiler and convenience function both check the IF/LIF requirement only for neurons that run.
+- Simple Energy no longer warns or fails on unpriced ``PoissonEncoder`` sampling.
 - FLOP, memory and arithmetic counters recognize native inference projections and BatchNorm. Grouped convolution FLOPs reflect the requested gradients.
 - Roofline counters charge for reshapes and ``to`` conversions only when they copy data.
 - Empty reductions contribute zero additions to ``ACCounter`` and Simple Energy.
