@@ -197,9 +197,12 @@ def test_spikesim_named_counts_match_stage_totals():
     assert counts["dense_pe_cycle_count"] == expected_dense_pe_cycles
     assert counts == profiler.counter.get_total()
     assert counts["total_calls"] == counts["dense_fallback_calls"] == 1
+    report = profiler.get_report()
     assert counts["active_row_count"] == sum(
-        profiler.get_report().event_stats_by_stage["Conv2d"]["active_row_count_by_tile"]
+        report.event_stats_by_stage["Conv2d"]["active_row_count_by_tile"]
     )
+    report.stage_metadata["Conv2d"]["input_tile_channels"].clear()
+    assert profiler.counter.get_stage_metadata()["Conv2d"]["input_tile_channels"] == [3]
 
 
 def test_spikesim_counts_cycles_when_the_tile_count_changes():

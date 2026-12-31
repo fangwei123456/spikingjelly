@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from copy import copy
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
@@ -31,11 +31,8 @@ _CALL_METRICS = ("total_calls", "event_driven_calls", "dense_fallback_calls")
 
 
 @dataclass
-class _StageMetadata:
-    scope: str
-    in_channels: int
-    out_channels: int
-    kernel_size: tuple[int, int]
+class _Stage:
+    weight_shape: tuple[int, ...]
     stride: tuple[int, int]
     padding: tuple[int, int]
     dilation: tuple[int, int]
@@ -44,11 +41,6 @@ class _StageMetadata:
     out_channel_tiles: int
     input_tile_channels: list[int]
     shape_mismatch_detected: bool = False
-
-
-@dataclass
-class _Stage:
-    metadata: _StageMetadata
     totals: Counter[str] = field(default_factory=Counter)
     active_rows: list[int] | None = field(default_factory=list)
     dense_rows: list[int] | None = field(default_factory=list)
@@ -213,19 +205,12 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
         return max(names, key=lambda name: (name.count("."), len(name)))
 
     def _spike_event_counts(
-        self,
-        *,
-        x: torch.Tensor,
-        w: torch.Tensor,
-        stride: tuple[int, int],
-        padding: tuple[int, int],
-        dilation: tuple[int, int],
-        out_channel_tiles: int,
+        self, stage: _Stage, x: torch.Tensor, out_channel_tiles: int
     ) -> tuple[int, list[int], int]:
         xbar_size = self.config.xbar_size
         c_in = x.shape[1]
         num_tiles = math.ceil(c_in / xbar_size)
-        k_h, k_w = w.shape[2], w.shape[3]
+        k_h, k_w = stage.weight_shape[2:]
         padded_channels = num_tiles * xbar_size
         if padded_channels == c_in:
             x_padded = x
@@ -244,7 +229,13 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
             )
         ones_kernel = self._ones_kernel_cache[cache_key]
         occupancy = F.conv2d(
-            tile_sums, ones_kernel, None, stride, padding, dilation, num_tiles
+            tile_sums,
+            ones_kernel,
+            None,
+            stage.stride,
+            stage.padding,
+            stage.dilation,
+            num_tiles,
         )
 
         active_patch = occupancy.gt(0)
@@ -281,11 +272,8 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
         ]
         stage = self._stages.get(scope)
         if stage is None:
-            metadata = _StageMetadata(
-                scope=scope,
-                in_channels=int(w.shape[1]),
-                out_channels=int(w.shape[0]),
-                kernel_size=(int(w.shape[2]), int(w.shape[3])),
+            stage = self._stages[scope] = _Stage(
+                weight_shape=tuple(w.shape),
                 stride=stride,
                 padding=padding,
                 dilation=dilation,
@@ -294,15 +282,12 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
                 out_channel_tiles=out_channel_tiles,
                 input_tile_channels=input_tiles,
             )
-            stage = self._stages[scope] = _Stage(metadata)
-        else:
-            metadata = stage.metadata
-            if metadata.input_shape != x.shape or metadata.output_shape != out.shape:
-                metadata.shape_mismatch_detected = True
-                self._warn_or_raise(
-                    f"shape-mismatch:{scope}",
-                    f"SpikeSim stage '{scope}' was invoked with inconsistent shapes.",
-                )
+        elif stage.input_shape != x.shape or stage.output_shape != out.shape:
+            stage.shape_mismatch_detected = True
+            self._warn_or_raise(
+                f"shape-mismatch:{scope}",
+                f"SpikeSim stage '{scope}' was invoked with inconsistent shapes.",
+            )
 
         sites = out.shape[0] * out.shape[2] * out.shape[3]
         dense_patches = sites * len(input_tiles)
@@ -313,12 +298,7 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
         event = self.config.activity_mode == "event" and is_binary_tensor(x)
         if event:
             active_patches, active_rows, active_outputs = self._spike_event_counts(
-                x=x,
-                w=w,
-                stride=stride,
-                padding=padding,
-                dilation=dilation,
-                out_channel_tiles=out_channel_tiles,
+                stage, x, out_channel_tiles
             )
         else:
             active_patches, active_rows, active_outputs = (
@@ -400,24 +380,19 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
         else:
             padding = (0, 0) if conv.padding == "valid" else conv.padding
 
-        if scope in self._stages:
-            metadata = self._stages[scope].metadata
+        stage = self._stages.get(scope)
+        if stage is not None:
             # Functional projections can share a module scope.
-            kernel = (
-                metadata.out_channels,
-                metadata.in_channels,
-                *metadata.kernel_size,
-            )
-            if kernel != tuple(w.shape):
+            if stage.weight_shape != w.shape:
                 scope += f"[{','.join(map(str, w.shape))}]"
-            if (metadata.stride, metadata.padding, metadata.dilation) != (
+            if (stage.stride, stage.padding, stage.dilation) != (
                 stride,
                 padding,
                 dilation,
             ):
                 scope += f"[stride={stride},padding={padding},dilation={dilation}]"
             # ATen can lower asymmetric "same" padding to a larger input.
-            if metadata.input_shape[2:] != x.shape[2:] and not any(
+            if stage.input_shape[2:] != x.shape[2:] and not any(
                 isinstance(m, torch.nn.Conv2d) for m in (active_modules or ())
             ):
                 scope += f"[input={tuple(x.shape[2:])}]"
@@ -489,7 +464,18 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
         """
         return {
             name: {
-                **asdict(stage.metadata),
+                "scope": name,
+                "in_channels": stage.weight_shape[1],
+                "out_channels": stage.weight_shape[0],
+                "kernel_size": stage.weight_shape[2:],
+                "stride": stage.stride,
+                "padding": stage.padding,
+                "dilation": stage.dilation,
+                "input_shape": stage.input_shape,
+                "output_shape": stage.output_shape,
+                "out_channel_tiles": stage.out_channel_tiles,
+                "input_tile_channels": stage.input_tile_channels.copy(),
+                "shape_mismatch_detected": stage.shape_mismatch_detected,
                 **{key: stage.totals[key] for key in _CALL_METRICS},
             }
             for name, stage in self._stages.items()
