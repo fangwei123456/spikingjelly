@@ -384,7 +384,7 @@ def _lemaire_scores() -> list[Score]:
                 workload=f"{kind} + {'LIF' if lif else 'IF'}",
                 oracle_pj=oracle,
                 spikingjelly_pj=report.total_pj,
-                oracle_source="paper equations (1)-(20); no released code",
+                oracle_source="SpikingJelly reconstruction of Lemaire equations (1)-(20)",
                 oracle_revision="arXiv:2210.13107v1",
                 details={
                     "kind": kind,
