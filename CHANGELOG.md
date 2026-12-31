@@ -104,7 +104,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 #### spikingjelly.activation_based.op_counter
 
 - `BaseCounter` and `ModuleCounter` now preserve fractional increments. Return `tensor.item()` for a scalar tensor or use `int()` to keep truncating each increment.
-- Declare `metric_names` on a counter subclass so one rule can return several counts that `get_total()` sums separately.
+- Declare `metric_names` on a counter subclass to sum several metrics separately. `get_total(scope)` returns totals for one module and defaults to `"Global"`.
+- **Breaking change** — `NeuronStateCounter`, `NeuromorphicMemoryAccessCounter` and `SpikeSimCounter` now return named totals. Read `get_total()[metric]` or `get_counts()[scope][op][metric]` and return dictionaries from custom rules.
+- `NeuroMCEnergyProfiler` no longer inherits from `ModuleCounter`. Use its profiling context to collect forward, backward and optimizer costs.
 - **Breaking change** — `SimpleEnergyProfiler` replaces `mac_counter`, `ac_counter`, `synop_counter` and `memory_counter` with `counter`. Use `profiler.counter.get_total()` for raw totals and `profiler.counter.get_counts()` for per-operator counts.
 
 ### Fixes

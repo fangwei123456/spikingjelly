@@ -1,5 +1,5 @@
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
 from dataclasses import dataclass
@@ -322,7 +322,7 @@ class ActiveModuleTracker(ModuleTracker):
                 self._hooks.append(tensor.register_hook(leave))
 
 
-_Count = TypeVar("_Count", bound=int | float | dict[str, int | float])
+_Count = TypeVar("_Count", bound=int | float | Mapping[str, int | float])
 
 
 class BaseCounter(Generic[_Count]):
@@ -533,6 +533,10 @@ class BaseCounter(Generic[_Count]):
             if not isinstance(amount, (int, float)):
                 raise TypeError(f"{func}: expected an int or float for {name!r}")
 
+        self._add_metrics(scope, func, value)
+
+    def _add_metrics(self, scope, func, value):
+        # Reports supply fixed keys. User rules pass through record() first.
         counts = cast("dict[str, int | float]", self.records[scope][func])
         for name, amount in value.items():
             counts[name] += amount
@@ -568,7 +572,7 @@ class BaseCounter(Generic[_Count]):
             for scope, ops in self.records.items()
         }
 
-    def get_total(self) -> _Count:
+    def get_total(self, scope: str = "Global") -> _Count:
         r"""
         **API Language** - :ref:`中文 <BaseCounter.get_total-cn>` | :ref:`English <BaseCounter.get_total-en>`
 
@@ -578,8 +582,9 @@ class BaseCounter(Generic[_Count]):
 
         * **中文**
 
-        :return: ``Global`` 作用域内各算子的总和。命名指标逐项求和。
-            尚无记录时返回零或各项均为零的字典。
+        :param scope: 模块作用域名称，默认 ``"Global"`` 表示整个执行过程。
+        :type scope: str
+        :return: 该作用域内各算子的总和。命名指标逐项求和。没有记录时各项为零。
         :rtype: int | float | dict[str, int | float]
 
         ----
@@ -588,11 +593,13 @@ class BaseCounter(Generic[_Count]):
 
         * **English**
 
-        :return: The sum over operations in ``Global``, or one sum per metric.
+        :param scope: Module scope. The default ``"Global"`` covers the full execution.
+        :type scope: str
+        :return: The sum over operations in this scope, or one sum per named metric.
             Each sum starts at zero.
         :rtype: int | float | dict[str, int | float]
         """
-        values = self.records.get("Global", {}).values()
+        values = self.records.get(scope, {}).values()
         if not self.metric_names:
             scalars = cast("Iterable[int | float]", values)
             return cast(_Count, sum(scalars))
@@ -930,8 +937,6 @@ class _CounterMode:
             logger.debug("{} + {} [{}]", _arrow, value, counter.__class__.__name__)
             for parent in parent_names:
                 counter.record(parent, func, value)
-            if hasattr(counter, "finalize_record"):
-                counter.finalize_record()
 
 
 class ModuleCounterMode(_CounterMode):

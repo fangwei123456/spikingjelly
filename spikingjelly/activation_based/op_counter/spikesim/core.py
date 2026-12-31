@@ -151,7 +151,7 @@ class SpikeSimEnergyProfiler:
         *,
         config: SpikeSimEnergyConfig | None = None,
         strict: bool = True,
-    ):
+    ) -> None:
         r"""
         .. rubric:: API Language
 
@@ -166,7 +166,8 @@ class SpikeSimEnergyProfiler:
 
         在关闭梯度的上下文中执行处于评估模式的模型，然后调用
         ``get_report()``。模块和函数式二维卷积均要求 ``groups=1``。
-        每次进入上下文都会清空上次的结果。
+        每次进入上下文都会清空上次的结果。通过 ``counter.get_total()`` 查看
+        PE 周期和分块活动量，通过 ``counter.get_stage_stats()`` 查看各阶段明细。
 
         :param config: 能耗配置，默认为 ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
@@ -182,6 +183,8 @@ class SpikeSimEnergyProfiler:
         Run an evaluation-mode model with gradients disabled, then call
         ``get_report()``. Module and functional 2D convolutions require
         ``groups=1``. Entering the context clears previous results.
+        Use ``counter.get_total()`` for PE cycles and tile activity or
+        ``counter.get_stage_stats()`` for the breakdown by stage.
 
         :param config: Energy configuration, defaults to ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
@@ -192,18 +195,12 @@ class SpikeSimEnergyProfiler:
         self.config = (config or SpikeSimEnergyConfig()).copy()
         self.config.validate()
         self.strict = strict
-        self._counter = SpikeSimCounter(
-            config=self.config,
-            strict=self.strict,
-        )
-        self._dispatch_mode = DispatchCounterMode(
-            [self._counter],
-            strict=False,
-        )
+        self.counter = SpikeSimCounter(config=self.config, strict=self.strict)
+        self._dispatch_mode = DispatchCounterMode([self.counter])
         self._warnings: list[str] = []
 
     def __enter__(self):
-        self._counter.reset()
+        self.counter.reset()
         self._dispatch_mode.__enter__()
         return self
 
@@ -239,8 +236,8 @@ class SpikeSimEnergyProfiler:
         :return: Stage energy, statistics, warnings, and provenance
         :rtype: SpikeSimEnergyReport
         """
-        event_stats_by_stage = self._counter.get_stage_stats()
-        stage_metadata = self._counter.get_stage_metadata()
+        event_stats_by_stage = self.counter.get_stage_stats()
+        stage_metadata = self.counter.get_stage_metadata()
 
         energy_by_stage: dict[str, float] = {}
         component_by_stage: dict[str, dict[str, float]] = {}
@@ -262,7 +259,7 @@ class SpikeSimEnergyProfiler:
                     continue
                 component_totals[key] += value
 
-        warnings = list(self._warnings) + list(self._counter.warnings)
+        warnings = list(self._warnings) + list(self.counter.warnings)
         if not energy_by_stage:
             message = (
                 "No supported Conv2d forward inference stages were profiled by "
@@ -275,7 +272,7 @@ class SpikeSimEnergyProfiler:
         totals_dict = dict(component_totals)
         total_pj = sum(energy_by_stage.values())
         counts = {
-            "dense_pe_cycle_count": int(self._counter.get_total()),
+            "dense_pe_cycle_count": self.counter.get_total()["dense_pe_cycle_count"],
             "stage_count": len(stage_metadata),
         }
         return SpikeSimEnergyReport(

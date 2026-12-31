@@ -9,6 +9,11 @@ import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
 
 aten = torch.ops.aten
+_ADD_SUB_OPS = {
+    overload
+    for op in (aten.add, aten.add_, aten.sub, aten.sub_, aten.rsub)
+    for overload in (op.Tensor, op.Scalar)
+}
 _BIAS_ADD_OPS = {aten.add.Tensor, aten.add_.Tensor}
 _ADDMM = {aten.addmm.default, aten.baddbmm.default, aten.addmv.default}
 _PRODUCTS = {

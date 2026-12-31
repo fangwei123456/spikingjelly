@@ -38,8 +38,28 @@ incurs a second set of reads.
 With `metric_names = ()`, `BaseCounter` and `ModuleCounter` accept integer and
 floating-point increments. With one or more names, rules return dictionaries.
 `record()` validates the entire increment before adding it. Omitted keys add
-zero. `get_total()` returns a sum per declared name, including zeros after
-reset. Counters calculate peaks and ratios separately.
+zero. `get_counts()[scope][op]` is a snapshot. `get_total(scope)` sums each
+metric over that scope's operations. The default scope is `Global`. Empty
+scopes return zeros without creating records.
+
+### Additive metrics and model-specific data
+
+Return all increments for an operation together from `count()`. Pass that
+result to `record()` for each enclosing scope. A FLOP count is a scalar.
+A neuron update returns a dictionary because bytes and arithmetic operations
+have different units.
+
+| Counter or model | Additive metrics | Data that must stay separate |
+| --- | --- | --- |
+| Logical memory and Simple | Weight, bias and state bytes, plus Simple arithmetic | State sizes pending until the neuron returns |
+| Neuron state | Bytes, operations and logical steps | Peak potential buffer per scope |
+| Lemaire | Arithmetic, addressing and bytes | Per-layer SRAM capacity for pricing accesses |
+| SpikeSim | PE cycles, tile activity, rows and calls | Stage geometry and row counts for each input tile |
+| NeuroMC | Fragment counts, primitives, memory bits and energy | Ordered mappings, gradient identity and optimizer groups |
+
+Derive projections from recorded counts. If an addition resets the voltage,
+count it once toward AC. SpikeSim groups convolutions by geometry, so one
+module scope can contribute to several stages.
 
 ### Scope and lifetime
 

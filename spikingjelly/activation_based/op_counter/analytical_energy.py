@@ -29,6 +29,7 @@ from ._aten import (
 )
 from ._sparse_memory import active_element_count
 from .base import (
+    BaseCounter,
     EnergyModelInfo,
     DispatchCounterMode,
     _exclude_dispatch,
@@ -307,26 +308,44 @@ class LemaireEnergyReport:
 class _LayerCall:
     module: nn.Module
     steps: int
-    observed: bool = False
+    op: Any = None
     elements: int = 0
     spikes: int = 0
 
 
-class _LemaireCounter(DispatchCounterMode):
+@dataclass
+class _ProjectionCall:
+    op: Any
+    counts: dict[str, int]
+    input_capacity: int
+    params_capacity: int
+    potential_capacity: int
+
+
+class _LemaireCounts(BaseCounter[dict[str, int]]):
+    metric_names = (
+        "synop",
+        "mac",
+        "ac",
+        "read_in_bytes",
+        "write_out_bytes",
+        "read_params_bytes",
+        "read_potential_bytes",
+        "write_potential_bytes",
+        "acc_addr",
+        "mac_addr",
+    )
+
+
+class _LemaireMode(DispatchCounterMode):
     def __init__(self, config):
         super().__init__([], config.strict)
         self.linear = _LinearContext()
         self._layers: list[_LayerCall] = []
         self._neurons: list[_LayerCall] = []
-        self._dense_outputs: list[int] = []
+        self._projections: list[_ProjectionCall] = []
         self.fifo_capacity_elements = config.snn_fifo_capacity_elements
         self.warnings: list[str] = []
-        self._accesses: list[tuple[str, int, int]] = []
-        self.paper_ac = 0
-        self.paper_mac = 0
-        self.paper_synop = 0
-        self.paper_acc_addr = 0
-        self.paper_mac_addr = 0
 
     def _warn_or_raise_unsupported(self, module: nn.Module, message: str = ""):
         message = message or (
@@ -343,54 +362,65 @@ class _LemaireCounter(DispatchCounterMode):
     def summarize(
         self, cost: LemaireEnergyCostConfig
     ) -> tuple[dict[str, int], dict[str, int], dict[str, float]]:
-        counts = {
-            "synop": self.paper_synop,
-            "mac": self.paper_mac,
-            "ac": self.paper_ac,
-            "read_in_bytes": 0,
-            "write_out_bytes": 0,
-            "read_params_bytes": 0,
-            "read_potential_bytes": 0,
-            "write_potential_bytes": 0,
-            "acc_addr": self.paper_acc_addr,
-            "mac_addr": self.paper_mac_addr,
-        }
-        buffers = {
-            "inout_buffer_bytes": 0,
-            "params_buffer_bytes": 0,
-            "potential_buffer_bytes": 0,
-        }
-        energy = {"inout_pj": 0.0, "params_pj": 0.0, "potential_pj": 0.0}
-        accesses = list(self._accesses)
-        word = _LEMAIRE_ACCESS_WIDTH_BYTES
-        if not self._neurons:
-            accesses.extend(("write_out_bytes", n, n) for n in self._dense_outputs)
-        for call in self._neurons:
-            counts["ac"] += call.spikes
-            if isinstance(call.module, _LEMAIRE_LIF_NEURONS):
-                counts["mac"] += call.elements
-            steps = call.steps
-            capacity = call.elements // max(steps, 1) * word
-            accesses.append(("read_potential_bytes", capacity * steps, capacity))
-            accesses.append(("write_potential_bytes", capacity * steps, capacity))
-            accesses.append(
-                (
-                    "write_out_bytes",
-                    call.spikes * word,
-                    self.fifo_capacity_elements * word,
+        counter = _LemaireCounts()
+        buffers = dict.fromkeys(
+            ("inout_buffer_bytes", "params_buffer_bytes", "potential_buffer_bytes"), 0
+        )
+        energy = dict.fromkeys(("inout_pj", "params_pj", "potential_pj"), 0.0)
+
+        prices = {}
+
+        def charge(component, capacity, *accesses):
+            key = f"{component}_buffer_bytes"
+            buffers[key] = max(buffers[key], capacity)
+            if capacity not in prices:
+                prices[capacity] = cost.memory_cost_pj(capacity)
+            price = prices[capacity]
+            for size in accesses:
+                energy[f"{component}_pj"] += size * price
+
+        for projection in self._projections:
+            counts = projection.counts
+            if self._neurons and "write_out_bytes" in counts:
+                counts = dict(counts, write_out_bytes=0)
+            counter._add_metrics("Global", projection.op, counts)
+            charge("inout", projection.input_capacity, counts["read_in_bytes"])
+            charge("params", projection.params_capacity, counts["read_params_bytes"])
+            if "read_potential_bytes" in counts:
+                charge(
+                    "potential",
+                    projection.potential_capacity,
+                    counts["read_potential_bytes"],
+                    counts["write_potential_bytes"],
                 )
+
+        # In a spiking network only neuron outputs enter the output FIFO.
+        if not self._neurons:
+            for projection in self._projections:
+                size = projection.counts.get("write_out_bytes", 0)
+                if size:
+                    charge("inout", size, size)
+        word = _LEMAIRE_ACCESS_WIDTH_BYTES
+        for call in self._neurons:
+            capacity = call.elements // max(call.steps, 1) * word
+            traffic = capacity * call.steps
+            output = call.spikes * word
+            counter._add_metrics(
+                "Global",
+                call.op,
+                {
+                    "ac": call.spikes,
+                    "mac": call.elements
+                    if isinstance(call.module, _LEMAIRE_LIF_NEURONS)
+                    else 0,
+                    "read_potential_bytes": traffic,
+                    "write_potential_bytes": traffic,
+                    "write_out_bytes": output,
+                },
             )
-        for name, access_bytes, capacity_bytes in accesses:
-            counts[name] += access_bytes
-            if name in ("read_in_bytes", "write_out_bytes"):
-                buffer_name, component = "inout_buffer_bytes", "inout_pj"
-            elif name == "read_params_bytes":
-                buffer_name, component = "params_buffer_bytes", "params_pj"
-            else:
-                buffer_name, component = "potential_buffer_bytes", "potential_pj"
-            buffers[buffer_name] = max(buffers[buffer_name], capacity_bytes)
-            energy[component] += access_bytes * cost.memory_cost_pj(capacity_bytes)
-        return counts, buffers, energy
+            charge("potential", capacity, traffic, traffic)
+            charge("inout", self.fifo_capacity_elements * word, output)
+        return counter.get_total(), buffers, energy
 
     def _enter_layer(self, module, args, kwargs):
         if self.module_tracker.is_bw:
@@ -423,7 +453,7 @@ class _LemaireCounter(DispatchCounterMode):
         call = self._layers.pop()
         if out is None:
             return
-        if not call.observed:
+        if call.op is None:
             if isinstance(module, BaseNode) or not any(module.children()):
                 self._warn_or_raise_unsupported(module)
         elif isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
@@ -449,10 +479,11 @@ class _LemaireCounter(DispatchCounterMode):
             if isinstance(module, BaseNode):
                 if not isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
                     return
-                if not call.observed:
+                if call.op is None:
                     self._neurons.append(call)
                 neuron = True
-            call.observed = True
+            if call.op is None:
+                call.op = func
             if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
                 return
         word = _LEMAIRE_ACCESS_WIDTH_BYTES
@@ -489,13 +520,10 @@ class _LemaireCounter(DispatchCounterMode):
                 self._unsupported_op(func)
                 return
             # Both parameter accesses use the capacity of this layer's SRAM.
-            name, read_bytes, capacity = self._accesses[-1]
-            self.paper_ac += out.numel()
-            self._accesses[-1] = (
-                name,
-                read_bytes + out.numel() * word,
-                capacity + split_bias.numel() * word,
-            )
+            projection = self._projections[-1]
+            projection.counts["ac"] += out.numel()
+            projection.counts["read_params_bytes"] += out.numel() * word
+            projection.params_capacity += split_bias.numel() * word
             return
         else:
             if not neuron:
@@ -504,32 +532,41 @@ class _LemaireCounter(DispatchCounterMode):
 
         out_bytes = out.numel() * word
         bias_uses = out.numel() if bias is not None else 0
-        self.paper_ac += bias_uses
+        counts = {"ac": bias_uses}
+        potential_capacity = 0
         if is_binary_tensor(x):
             spikes = active_element_count(x)
             weight_uses = spikes * memory_fanout
-            self.paper_ac += spikes * synapses
-            self.paper_synop += spikes * synapses
-            self.paper_acc_addr += weight_uses
+            counts["synop"] = spikes * synapses
+            counts["ac"] += counts["synop"]
+            counts["acc_addr"] = weight_uses
             if convolution:
-                self.paper_mac_addr += 2 * spikes
+                counts["mac_addr"] = 2 * spikes
             input_reads = spikes
             capacity = self.fifo_capacity_elements * word
             steps = self._layers[-1].steps if self._layers else 1
             potential_capacity = out_bytes // max(steps, 1)
-            for metric in ("read_potential_bytes", "write_potential_bytes"):
-                self._accesses.append((metric, weight_uses * word, potential_capacity))
+            counts["read_potential_bytes"] = counts["write_potential_bytes"] = (
+                weight_uses * word
+            )
         else:
             weight_uses = dense_uses
-            self.paper_mac += dense_uses
-            self.paper_acc_addr += x.numel() + out.numel() + kernel_addresses
+            counts["mac"] = dense_uses
+            counts["acc_addr"] = x.numel() + out.numel() + kernel_addresses
             input_reads = dense_uses if convolution else x.numel()
             capacity = x.numel() * word
-            self._dense_outputs.append(out_bytes)
-        self._accesses.append(("read_in_bytes", input_reads * word, capacity))
+            counts["write_out_bytes"] = out_bytes
+        counts["read_in_bytes"] = input_reads * word
+        counts["read_params_bytes"] = (weight_uses + bias_uses) * word
         params = weight_size + (bias.numel() if bias is not None else 0)
-        self._accesses.append(
-            ("read_params_bytes", (weight_uses + bias_uses) * word, params * word)
+        self._projections.append(
+            _ProjectionCall(
+                func,
+                counts,
+                capacity,
+                params * word,
+                potential_capacity,
+            )
         )
 
     def _unsupported_op(self, func):
@@ -623,7 +660,7 @@ class LemaireEnergyProfiler:
         :type config: LemaireEnergyConfig | None
         """
         self.config = copy.deepcopy(config or LemaireEnergyConfig())
-        self.lemaire_counter = _LemaireCounter(self.config)
+        self.lemaire_counter = _LemaireMode(self.config)
         self._model: nn.Module | None = None
         self._context = None
 
@@ -669,7 +706,7 @@ class LemaireEnergyProfiler:
             )
         if self._context is not None:
             raise RuntimeError("LemaireEnergyProfiler is already active.")
-        self.lemaire_counter = _LemaireCounter(self.config)
+        self.lemaire_counter = _LemaireMode(self.config)
         context = self.lemaire_counter.profile(self._model)
         context.__enter__()
         self._context = context

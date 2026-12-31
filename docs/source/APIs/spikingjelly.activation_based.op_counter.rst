@@ -29,6 +29,14 @@ Named counts
 To count both the elements and the size of a ReLU output, declare
 ``metric_names`` on a ``BaseCounter`` or ``ModuleCounter`` subclass.
 Return a dictionary even if you declare just one metric. Omitted keys add zero.
+Read ``get_total()`` for global totals, ``get_total(scope)`` for one module or
+``get_counts()[scope][op]`` for one operator in that module.
+
+The same interface applies to ``NeuronStateCounter``,
+``NeuromorphicMemoryAccessCounter`` and ``SpikeSimCounter``. For state metrics
+and projections, replace ``metric_records`` and ``projection_records`` with
+``get_metric_counts()`` and ``get_projection_counts()``. For SpikeSim stages,
+use ``get_stage_stats()`` and ``get_stage_metadata()``.
 
 .. code-block:: python
 

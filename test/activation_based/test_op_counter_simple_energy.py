@@ -313,14 +313,14 @@ def test_neuromorphic_memory_counter_counts_dense_and_spike_weight_reads():
 
     with op_counter.ModuleCounterMode([counter], model=model):
         _ = model(torch.full((2, 4), 0.5))
-    dense = counter.get_counts()["Global"]
+    dense = counter.get_total()
     assert dense["weight_read_bytes"] == 24 * 4
     assert dense["bias_read_bytes"] == 6 * 4
 
     counter.reset()
     with op_counter.ModuleCounterMode([counter], model=model):
         _ = model(torch.tensor([[1.0, 0.0, 1.0, 0.0]]))
-    spike = counter.get_counts()["Global"]
+    spike = counter.get_total()
     assert spike["weight_read_bytes"] == 6 * 4
     assert spike["bias_read_bytes"] == 3 * 4
 
@@ -335,7 +335,7 @@ def test_neuromorphic_memory_counter_uses_actual_conv_spike_fanout():
         _ = model(x)
 
     # A corner spike reaches 2 x 2 positions in each of two output channels.
-    assert counter.get_counts()["Global"]["weight_read_bytes"] == 8 * 4
+    assert counter.get_total()["weight_read_bytes"] == 8 * 4
 
 
 def test_neuromorphic_memory_counter_preserves_large_integer_fanout():
@@ -349,7 +349,7 @@ def test_neuromorphic_memory_counter_preserves_large_integer_fanout():
         model(x)
 
     expected_weight_uses = (64 * (3 * size - 2) ** 2 - 9) * 16
-    assert counter.get_counts()["Global"]["weight_read_bytes"] == (
+    assert counter.get_total()["weight_read_bytes"] == (
         expected_weight_uses * model.weight.element_size()
     )
 
@@ -364,7 +364,7 @@ def test_neuromorphic_memory_counter_supports_string_conv_padding(padding, weigh
     with op_counter.ModuleCounterMode([counter], model=model):
         _ = model(x)
 
-    assert counter.get_counts()["Global"]["weight_read_bytes"] == weight_uses * 4
+    assert counter.get_total()["weight_read_bytes"] == weight_uses * 4
 
 
 def test_neuromorphic_memory_probe_does_not_dispatch_extra_padding():
@@ -389,7 +389,7 @@ def test_neuromorphic_memory_probe_does_not_dispatch_extra_padding():
 def test_neuromorphic_memory_counter_empty_reads_do_not_create_scopes():
     counter = op_counter.NeuromorphicMemoryAccessCounter()
 
-    assert counter.get_total() == 0
+    assert counter.get_total() == dict.fromkeys(counter.metric_names, 0)
     assert counter.get_counts() == {}
 
 
@@ -423,8 +423,8 @@ def test_neuromorphic_memory_counter_counts_state_once_per_timestep():
     with op_counter.ModuleCounterMode([multi_counter], model=multi):
         _ = multi(torch.rand(4, 2, 3))
 
-    single_counts = single_counter.get_counts()["Global"]
-    multi_counts = multi_counter.get_counts()["Global"]
+    single_counts = single_counter.get_total()
+    multi_counts = multi_counter.get_total()
     assert single_counts["neuron_state_read_bytes"] == 2 * 3 * 4
     assert single_counts["neuron_state_write_bytes"] == 2 * 3 * 4
     assert multi_counts["neuron_state_read_bytes"] == 4 * 2 * 3 * 4
@@ -450,7 +450,7 @@ def test_neuromorphic_memory_counter_supports_multistep_conv_and_runtime_dtype()
     with op_counter.ModuleCounterMode([counter], model=model):
         _ = model(x)
 
-    assert counter.get_counts()["Global"]["weight_read_bytes"] == 4 * 2
+    assert counter.get_total()["weight_read_bytes"] == 4 * 2
 
 
 def test_simple_energy_breaks_memory_energy_into_parameter_and_state_parts():
@@ -981,12 +981,12 @@ def test_standalone_memory_counts_only_executed_projections_in_bound_model():
     with op_counter.ModuleCounterMode([counter], model=model, strict=True):
         outside(x)
         model(x)
-    counts = counter.get_counts()
-    assert counts["Global"]["weight_read_bytes"] == 36
-    assert counts["Global"]["bias_read_bytes"] == 12
-    assert counts["Model.proj"]["weight_read_bytes"] == 24
-    assert counts["Model.node"]["neuron_state_write_bytes"] == 12
-    assert counter.get_total() == 72
+    totals = counter.get_total()
+    assert totals["weight_read_bytes"] == 36
+    assert totals["bias_read_bytes"] == 12
+    assert counter.get_total("Model.proj")["weight_read_bytes"] == 24
+    assert counter.get_total("Model.node")["neuron_state_write_bytes"] == 12
+    assert sum(totals.values()) == 72
 
 
 def test_memory_scope_includes_user_output_hooks_and_cleans_up():
@@ -998,7 +998,7 @@ def test_memory_scope_includes_user_output_hooks_and_cleans_up():
         memory = op_counter.NeuromorphicMemoryAccessCounter()
         with op_counter.ModuleCounterMode([memory], model=m):
             m(x)
-        assert memory.get_counts()["Linear"]["weight_read_bytes"] == (6 + 12) * 4
+        assert memory.get_total("Linear")["weight_read_bytes"] == (6 + 12) * 4
         ignored = op_counter.estimate_simple_energy(
             m,
             x,
@@ -1184,7 +1184,7 @@ def test_checkpoint_replay_does_not_change_forward_energy(reentrant):
         forward = simple.get_report()
         y.backward(grad)
     assert mode.get_unsupported(memory) == {}
-    assert memory.get_total() == 2 * x.numel() * x.element_size()
+    assert sum(memory.get_total().values()) == 2 * x.numel() * x.element_size()
     assert simple.get_report().warnings == forward.warnings
     assert simple.get_counts() == forward.counts
     assert lemaire.get_report().counts["read_potential_bytes"] == x.numel() * 4

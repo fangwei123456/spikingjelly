@@ -37,7 +37,8 @@ Using ``DispatchCounterMode``
 
 Pass the counters to ``DispatchCounterMode`` and run the forward pass inside
 the context. Call ``backward()`` there to include the backward pass.
-Use ``get_counts()`` for counts by scope or ``get_total()`` for the global total.
+Read ``get_total()`` for global totals or ``get_total("Sequential.1")`` for
+one layer. ``get_counts()[scope][op]`` gives the contribution of one operator.
 
 Custom rules can return integers or floats. To sum several metrics separately,
 declare ``metric_names`` on the subclass and return a dictionary.
@@ -61,9 +62,10 @@ batch normalization, use the mode that matches the target workload.
 
     flop_counter = op_counter.FlopCounter()
     mem_counter = op_counter.MemoryAccessCounter()
+    state = op_counter.NeuronStateCounter()
 
     with op_counter.DispatchCounterMode(
-        [flop_counter, mem_counter],
+        [flop_counter, mem_counter, state],
         strict=False,
     ):
         _ = model(x)
@@ -71,6 +73,12 @@ batch normalization, use the mode that matches the target workload.
     print("FLOPs:", flop_counter.get_total())
     print("Memory access (bytes):", mem_counter.get_total())
     print("Global FLOP record:", flop_counter.get_counts()["Global"])
+    print(state.get_total("Sequential.1")["state_reads"])
+    print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
+
+The neuron counter keeps bytes and operations in separate metrics. Repeated
+calls add to ``state_reads``, while ``potential_buffer_bytes`` tracks the largest
+state buffer in the scope.
 
 The package logger emits per-operation ``DEBUG`` records. They can be expensive
 on large models, so enable them only while diagnosing counts:
@@ -109,8 +117,15 @@ the root class name and qualified child paths.
     ) as mode:
         _ = model(x)
 
-    print(memory_counter.get_counts()["Global"])
+    totals = memory_counter.get_total()
+    print(totals["weight_read_bytes"], totals["bias_read_bytes"])
+    print(sum(totals.values()))
     print(mode.get_unsupported(memory_counter))
+
+The four built-in metrics all count bytes, so their sum gives total logical
+traffic. To read one layer, replace ``memory_counter.get_counts()[scope]``
+with ``memory_counter.get_total(scope)``. Custom module rules on this counter
+must return a dictionary of declared metrics.
 
 After any mode exits, call ``mode.get_unsupported(counter)`` to inspect subjects
 skipped by a non-strict run.
@@ -453,6 +468,10 @@ stages with gradients disabled. Put the model in ``eval`` mode. Functional
 calls in the same scope accumulate by kernel shape, stride, padding, dilation
 and spatial input size. Repeated calls to the same ``nn.Conv2d`` layer still
 require consistent input and output shapes.
+
+With ``SpikeSimEnergyProfiler``, read
+``profiler.counter.get_total()["dense_pe_cycle_count"]`` for PE cycles and
+``profiler.counter.get_stage_stats()`` for per-tile row counts.
 
 * The default ``activity_mode="dense"`` uses the original SpikeSim PE-cycle
   formula. Input zeros do not reduce the number of cycles.

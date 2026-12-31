@@ -5,7 +5,7 @@ from typing import Any, Callable
 import torch
 import torch.nn as nn
 
-from ._aten import _FORWARD_PROJECTIONS, _adaptive_pool_window_elements
+from ._aten import _ADD_SUB_OPS, _FORWARD_PROJECTIONS, _adaptive_pool_window_elements
 from ._projection import _Projection
 from ._sparse_memory import active_element_count
 from .base import BaseCounter, is_binary_tensor
@@ -70,11 +70,7 @@ _AC_RULES = {
     aten.sum.default: _ac_reduction,
     aten.sum.dim_IntList: _ac_reduction,
     aten.mean.dim: _ac_reduction,
-    **{
-        overload: _ac_element_wise
-        for op in (aten.add, aten.add_, aten.sub, aten.sub_, aten.rsub)
-        for overload in (op.Tensor, op.Scalar)
-    },
+    **dict.fromkeys(_ADD_SUB_OPS, _ac_element_wise),
     aten.sigmoid.default: _ac_sigmoid,
     aten.sigmoid_.default: _ac_sigmoid,
 }

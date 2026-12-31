@@ -30,7 +30,7 @@ from .neuromorphic_memory_access import (
     _MEMORY_METRICS,
     _MemoryMode,
     _parameter_reads,
-    _state_updates,
+    _resolve_state_events,
 )
 
 
@@ -84,21 +84,17 @@ class _SimpleEnergyCounter(BaseCounter[dict[str, int | float]]):
             for op in _FORWARD_PROJECTIONS | _AC_RULES.keys() | _MAC_RULES.keys()
         }
 
-    def _resolve_state_events(self):
-        for scope, op, counts in _state_updates(self._state_events):
-            self.record(scope, op, counts)
-
     def reset(self):
         super().reset()
         self._state_events.clear()
 
     def get_counts(self):
-        self._resolve_state_events()
+        _resolve_state_events(self)
         return super().get_counts()
 
-    def get_total(self):
-        self._resolve_state_events()
-        return super().get_total()
+    def get_total(self, scope="Global"):
+        _resolve_state_events(self)
+        return super().get_total(scope)
 
 
 class _SimpleDispatchMode(_MemoryMode):
@@ -135,8 +131,6 @@ class _SimpleDispatchMode(_MemoryMode):
     def _observe(self, func, args, kwargs, out):
         if self.counter.has_rule(func):
             counts = self.counter.count(func, args, kwargs, out)
-            for scope in self.module_tracker.parents:
-                self.counter.record(scope, func, counts)
             if _has_scaled_operands(kwargs):
                 self._missing(func, "compute: unsupported alpha/beta")
         else:
