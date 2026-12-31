@@ -686,12 +686,18 @@ def _estimate_cross_stage(conv: nn.Conv2d, inputs: torch.Tensor) -> dict[str, fl
 
 def _energy_model_cross_validation() -> list[dict[str, Any]]:
     rows = []
+    silent = later = 0
+    first_shares = []
     for case_id, family, image_size, model, inputs in _cross_validation_networks():
-        totals = {name: 0.0 for name in CROSS_ESTIMATORS}
         stages = _capture_conv2d_stages(model, inputs)
-        for conv, stage_inputs in stages:
+        totals = _estimate_cross_stage(*stages[0])
+        first = totals["Simple"]
+        later += len(stages) - 1
+        for conv, stage_inputs in stages[1:]:
+            silent += int(stage_inputs.count_nonzero()) == 0
             for name, value in _estimate_cross_stage(conv, stage_inputs).items():
                 totals[name] += value
+        first_shares.append(first / totals["Simple"])
         rows.append(
             {
                 "case_id": case_id,
@@ -701,6 +707,10 @@ def _energy_model_cross_validation() -> list[dict[str, Any]]:
                 **totals,
             }
         )
+    print(
+        f"Zero inputs after the first stage {silent}/{later}. "
+        f"Simple first-stage share {min(first_shares):.1%} to {max(first_shares):.1%}."
+    )
     return rows
 
 

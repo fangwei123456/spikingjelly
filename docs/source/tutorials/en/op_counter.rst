@@ -29,6 +29,12 @@ Several counters can share a run. An operation contributes to ``Global``
 and each enclosing module. Read ``Global`` for the total. The forward pass
 can update neuron state and training buffers.
 
+Call ``functional.reset_net(model)`` before measuring each independent sequence.
+Keep the state between chunks of one continuous stream. Standalone counters
+accumulate until you call ``counter.reset()``. A zero count can be valid.
+Look for the layer and operator in ``counter.get_counts()`` and check
+``mode.get_unsupported(counter)`` for operations this counter skipped.
+
 Basic Counting Workflow
 ++++++++++++++++++++++++
 
@@ -51,7 +57,7 @@ batch normalization, use the mode that matches the target workload.
 
     import torch
     import torch.nn as nn
-    from spikingjelly.activation_based import neuron, op_counter
+    from spikingjelly.activation_based import functional, neuron, op_counter
 
     model = nn.Sequential(
         nn.Linear(8, 16, bias=False),
@@ -64,15 +70,16 @@ batch normalization, use the mode that matches the target workload.
     mem_counter = op_counter.MemoryAccessCounter()
     state = op_counter.NeuronStateCounter()
 
+    functional.reset_net(model)
     with op_counter.DispatchCounterMode(
-        [flop_counter, mem_counter, state],
-        strict=False,
-    ):
+        [flop_counter, mem_counter, state], strict=False
+    ) as mode:
         _ = model(x)
 
     print("FLOPs:", flop_counter.get_total())
     print("Memory access (bytes):", mem_counter.get_total())
-    print("Global FLOP record:", flop_counter.get_counts()["Global"])
+    print("First layer FLOPs:", flop_counter.get_total("Sequential.0"))
+    print("Skipped by FlopCounter:", mode.get_unsupported(flop_counter))
     print(state.get_total("Sequential.1")["state_reads"])
     print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
 
@@ -315,6 +322,12 @@ Model Overview
    * - SpikeSim event
      - Same function with ``activity_mode="event"``
      - Conv2d inference using SpikingJelly's tile activity model
+
+Use Simple for network arithmetic and logical traffic, Lemaire for local SRAM
+and addressing, NeuroMC for training stages and SpikeSim for crossbar
+convolutions. Hold the step count, batch size, precision and execution mode
+fixed. A single non-binary value can change the classification of an entire
+projection operand.
 
 Each report's ``model_info`` gives the model ID, sources, process node,
 precision and scope. The primary sources section explains ``fidelity``.
@@ -579,8 +592,14 @@ remove the median log ratio before computing the percentile.
 These cases do not independently validate NeuroMC BatchNorm or optimizer
 costs, Simple Energy or SpikeSim event.
 
-Cross-Validation on Real Networks
----------------------------------
+Single-step regression with random weights
+------------------------------------------
+
+The archived benchmark uses one random input and one step per configuration.
+On replay, 535 of the 596 convolution calls after the first stage received
+only zeros. The first stage contributed 73.4% to 96.7% of Simple energy.
+The figure compares these configurations. The next section compares samples
+after training.
 
 The benchmark runs VGG-11/13/16/19 and SEW-ResNet-18/34/50 at image sizes
 32, 40, 48 and 56. VGG omits BatchNorm and SEW-ResNet uses identity
@@ -613,3 +632,50 @@ Run the benchmark from the repository root.
 
 The benchmark requires the SpikeSim and NeuroMC commits listed above.
 It runs outside CI.
+
+Multi-step inference after training on MNIST
+---------------------------------------------
+
+We trained three convolutional IF stages on all 60,000
+`MNIST training images <https://raw.githubusercontent.com/pytorch/vision/v0.27.0/torchvision/datasets/mnist.py>`_ for three epochs at four steps with
+seed 2026. Accuracy on the full 10,000-image test set was 97.29%, 97.44%
+and 97.36% at two, four and eight steps.
+
+For energy estimates we used the same
+:download:`trained weights <../../_static/tutorials/op_counter/mnist_if.npz>`
+and the first ten test images of each digit in dataset order. Each sequence
+repeats one image scaled by 1/255. Voltage persists between steps and resets
+between images. All five estimators replay the same three Conv2d + IF stages.
+The classifier is excluded. At four steps the mean firing rates were
+17.33%, 19.17% and 30.53% in layer order.
+
+.. csv-table:: Mean energy per four-step sequence (µJ)
+   :header: Model, All, Without first, Gap, First share, τ, τ without first
+
+   Simple, 21.419, 13.645, 0, 36.3%, 1.0000, 1.0000
+   Lemaire, 4.348, 3.824, 17.071, 12.1%, 0.9496, 0.9500
+   NeuroMC, 2.537, 1.364, 18.882, 46.2%, —, —
+   SpikeSim dense, 0.974, 0.325, 20.445, 66.7%, —, —
+   SpikeSim event, 0.885, 0.235, 20.534, 73.4%, 0.7681, 0.7681
+
+First share divides the first stage's energy across all images by the
+three-stage total across the same images. The gap is the mean absolute
+difference from Simple for the full three-stage
+sequence. Kendall's tau-b (τ) compares each model's ranking of the 100 images
+with Simple at fixed sequence length. A dash means all images tied.
+Differences between estimators do not measure hardware error.
+
+The :download:`stage CSV <../../_static/tutorials/op_counter/energy_mnist.csv>`
+contains 900 rows with image indices, input nonzeros, output spike counts
+and energy in pJ. None of the 600 later-stage inputs was silent for the
+entire sequence. We used commit ``02032cc9``, NeuroMC runtime v2,
+PyTorch 2.12.0, CPU FP32 and batch size one. Check the version and weight
+digest when rerunning.
+
+.. code-block:: bash
+
+    uv run python benchmark/energy_model_mnist.py --data-root ./data
+
+The script downloads missing data and writes to
+``benchmark/output/energy_mnist/``. Add ``--train`` to train fresh weights
+there. Use the archived weights for cross-version comparisons.
