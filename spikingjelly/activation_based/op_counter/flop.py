@@ -9,6 +9,7 @@ import torch.nn as nn
 from ._aten import (
     _ADAPTIVE_AVG_POOL_OPS,
     _ADD_SUB_OPS,
+    _AVG_POOL_DIMS,
     _COMPARISON_OPS,
     _IF_FORWARD,
     _LIF_FORWARD,
@@ -16,11 +17,14 @@ from ._aten import (
     _RESHAPE_OPS,
     _SDPA_BACKWARD_BIAS,
     _SDPA_OPS,
+    _SOFTMAX_OPS,
     _TO_OPS,
     _adaptive_pool_window_elements,
     _convolution_args,
+    _linear_backward,
     _matrix_args,
     _projection_rules,
+    _spatial,
 )
 from .base import BaseCounter
 
@@ -68,15 +72,14 @@ def _flop_max_pool2d(args, kwargs, out):
     return y.numel() * (prod(kernel_size) - 1)  # K-1 * max
 
 
-def _flop_avg_pool(args, kwargs, out):
-    kernel_size = args[1]
-    return out.numel() * prod(kernel_size)  # K-1 * add, 1 * div
+def _flop_avg_pool(ndim, args, kwargs, out):
+    return out.numel() * prod(_spatial(args[1], ndim))  # K-1 adds, one division
 
 
-def _flop_avg_pool2d_backward(args, kwargs, out):
+def _flop_avg_pool_backward(ndim, args, kwargs, out):
     grad_output, kernel_size = args[0], args[2]
     # One scale per output gradient and one add per window element.
-    return grad_output.numel() * (1 + prod(kernel_size))
+    return grad_output.numel() * (1 + prod(_spatial(kernel_size, ndim)))
 
 
 def _flop_adaptive_avg_pool(args, kwargs, out):
@@ -144,18 +147,46 @@ def _flop_sigmoid_backward(args, kwargs, out):
 
 def _flop_sdpa(args, kwargs, out):
     q, k, v = args[:3]
-    b, h_q, s_q, d_q = q.shape
-    s_k = k.shape[2]
-    d_v = v.shape[3]
-    return 2 * b * h_q * s_q * s_k * (d_q + d_v)
+    y = out[0] if isinstance(out, tuple) else out
+    return 2 * prod(y.shape[:-1]) * k.shape[-2] * (q.shape[-1] + v.shape[-1])
 
 
 def _flop_sdpa_backward(args, kwargs, out):
     grad_out, q, k, v = args[:4]
-    b, h_q, s_q, d_q = q.shape
-    s_k = k.shape[2]
-    d_v = v.shape[3]
-    return 2 * b * h_q * s_q * s_k * (3 * d_q + 2 * d_v)
+    scores = prod(grad_out.shape[:-1]) * k.shape[-2]
+    return 2 * scores * (3 * q.shape[-1] + 2 * v.shape[-1])
+
+
+def _flop_softmax(args, kwargs, out, *, backward=False):
+    n = out.numel()
+    dim = args[2] if backward else args[1]
+    rows = n // out.shape[dim] if n and out.ndim else n
+    # Forward: max, subtract, exp, sum, divide. Backward: y * (dy - sum(dy * y)).
+    return 4 * n - rows if backward else 5 * n - 2 * rows
+
+
+def _flop_layer_norm(args, kwargs, out):
+    x, shape = args[:2]
+    n = x.numel()
+    rows = n // prod(shape) if n else 0
+    affine = sum(t is not None for t in args[2:4])
+    # Center once, then reuse the centered values for variance and normalization.
+    return (5 + affine) * n + 2 * rows
+
+
+def _flop_layer_norm_backward(args, kwargs, out):
+    grad, x, shape, mean, rstd, weight, bias, (dx, dw, db) = args
+    n = x.numel()
+    reductions = max(0, n - prod(shape))
+    flops = 2 * n if dx or dw else 0  # z = (x - mean) * rstd
+    if dx:
+        # g = grad * weight, dx = (g - mean(g) - z * mean(g * z)) * rstd
+        flops += (7 + (weight is not None)) * n
+    if dw:
+        flops += n + reductions
+    if db:
+        flops += reductions
+    return flops
 
 
 def _flop_native_batch_norm(args, kwargs, out):
@@ -274,6 +305,8 @@ class FlopCounter(BaseCounter[int | float]):
         统计已支持的前向和反向算子的浮点运算次数（FLOPs）。一次乘法和一次加法
         各计 1 FLOP。逐元素运算也计入总数。注册的 IF 和 LIF 前向算子按参考方程
         统计每个元素每步的运算次数，包括阈值比较。硬复位分别为 7 和 10，软复位为 5 和 8。
+        单个缩放点积注意力前向算子只计两次矩阵乘法。若 PyTorch 将其拆开执行，
+        单独派发的缩放和 Softmax 也计入总数。
 
         :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
             ``func(args, kwargs, out)`` 返回浮点运算次数。默认 ``None``，只用内置规则。
@@ -294,6 +327,9 @@ class FlopCounter(BaseCounter[int | float]):
         includes elementwise operations. Registered IF and LIF forward operators
         use the reference equations, including the threshold comparison. Per
         element and step, hard reset costs 7 and 10 FLOPs, soft reset 5 and 8.
+        A single scaled dot-product attention forward operator counts the two
+        matrix products. Separately dispatched scaling and softmax operations
+        also count when PyTorch decomposes attention.
 
         :param extra_rules: Add or replace rules with ``{aten_op: func}``.
             ``func(args, kwargs, out)`` returns the FLOP count.
@@ -340,7 +376,15 @@ class FlopCounter(BaseCounter[int | float]):
             ),
             **dict.fromkeys(_SDPA_OPS, _flop_sdpa),
             **dict.fromkeys(_SDPA_BACKWARD_BIAS, _flop_sdpa_backward),
+            **dict.fromkeys(_SOFTMAX_OPS, _flop_softmax),
+            aten._softmax_backward_data.default: partial(_flop_softmax, backward=True),
+            aten.layer_norm.default: _flop_layer_norm,
+            aten.native_layer_norm.default: _flop_layer_norm,
+            aten.native_layer_norm_backward.default: _flop_layer_norm_backward,
             aten.convolution_backward.default: _flop_convolution_backward,
+            aten.linear_backward.default: partial(
+                _linear_backward, _flop_matrix, count_bias=True
+            ),
             aten.batch_norm.default: _flop_native_batch_norm,
             aten.native_batch_norm.default: _flop_native_batch_norm,
             aten.native_batch_norm_backward.default: _flop_native_batch_norm_backward,
@@ -353,12 +397,15 @@ class FlopCounter(BaseCounter[int | float]):
             aten.max_pool2d.default: _flop_max_pool2d,
             aten.max_pool2d_with_indices.default: _flop_max_pool2d,
             aten.max_pool2d_with_indices_backward.default: _flop_null,
-            aten.avg_pool1d.default: _flop_avg_pool,
-            aten.avg_pool2d.default: _flop_avg_pool,
-            aten.avg_pool2d_backward.default: _flop_avg_pool2d_backward,
+            **{op: partial(_flop_avg_pool, dim) for op, dim in _AVG_POOL_DIMS.items()},
+            aten.avg_pool2d_backward.default: partial(_flop_avg_pool_backward, 2),
+            aten.avg_pool3d_backward.default: partial(_flop_avg_pool_backward, 3),
             **dict.fromkeys(_ADAPTIVE_AVG_POOL_OPS, _flop_adaptive_avg_pool),
             aten._adaptive_avg_pool2d_backward.default: partial(
                 _flop_adaptive_avg_pool_backward, ndim=2
+            ),
+            aten._adaptive_avg_pool3d_backward.default: partial(
+                _flop_adaptive_avg_pool_backward, ndim=3
             ),
             aten.adaptive_max_pool1d.default: _flop_adaptive_max_pool,
             aten.adaptive_max_pool2d.default: _flop_adaptive_max_pool,
@@ -393,6 +440,8 @@ class FlopCounter(BaseCounter[int | float]):
             aten.reciprocal.default: _flop_element_wise,
             aten.cosh_.default: _flop_element_wise,
             aten.masked_fill_.Scalar: _flop_null,  # selection, no arithmetic
+            aten.where.self: _flop_null,
+            aten.scalar_tensor.default: _flop_null,
             aten.upsample_nearest2d.vec: _flop_null,
             aten.upsample_nearest2d.default: _flop_null,
             aten.upsample_nearest2d_backward.default: _flop_upsample_nearest_backward,

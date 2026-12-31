@@ -155,10 +155,17 @@ A tensor is binary if all its values are zero or one, even when its dtype is
 floating point. In a linear layer, each multiply-accumulate counts as a MAC
 when neither tensor is binary. If one tensor is binary, its ones trigger
 synaptic additions. If both are binary, only pairs of ones count as SynOps.
+Matrix products count these pairs directly, so rounding or overflow in the
+output cannot change the count.
 
 For a single output with weights ``[0., 1.]``, the input ``[0.5, 0.2]`` gives
 one SynOp. The input ``[1., 0.]`` gives zero SynOps, although the layer still
 reads the first weight.
+
+For binary residual addition or subtraction, count the ones in both inputs
+after broadcasting. Adding ``[1., 0., 1.]`` to a zero tensor of shape ``[8, 3]``
+costs two ACs per row, or 16 ACs in total. In-place ``add_`` gives the same
+count. These ACs contribute no SynOps.
 
 .. code-block:: python
 
@@ -208,10 +215,20 @@ one training step. Remove ``backward()`` for inference.
     print("total memory access (bytes):", mem_bytes)
     print("arithmetic intensity (FLOPs/byte):", intensity)
 
-The result is the workload point for a roofline chart; combine it with hardware
-peak FLOPs and bandwidth. The counts use an idealized model: two FLOPs per MAC,
-one read per logical input, and one write per logical output. They exclude
-tiling, caches, fusion, bank conflicts, and physical DRAM traffic.
+To plot a roofline chart, supply the hardware's peak compute and bandwidth.
+Each MAC counts as two FLOPs. Ideal traffic assumes each operator reads its
+inputs once and writes its outputs once. Caching and tiling affect actual
+DRAM traffic.
+
+For per-layer backward costs, run both passes in the same context as above.
+Each branch accounts for its own gradient computations. Merging shared
+gradients counts in the scopes the branches have in common.
+
+When comparing attention models, check which operators PyTorch dispatched.
+For a single scaled dot-product attention operator, FLOPs cover the two
+matrix products. Traffic covers Q, K, V, the optional mask and the output.
+If PyTorch decomposes the operation, the counters also see separate scaling
+and softmax operations and traffic for intermediate tensors.
 
 Energy Estimation Example
 +++++++++++++++++++++++++++++++++++

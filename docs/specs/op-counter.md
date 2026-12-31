@@ -65,9 +65,15 @@ convolutions by geometry, so one module can contribute to several stages.
 ### Scope and lifetime
 
 - Hooks supply module names, time steps and state sizes. A scope includes
-  local forward hooks. Recursive calls track depth so a parent receives each
-  event once. Each backward graph task has its own scopes. A nested or failed
-  backward must leave subsequent operations in the right scope.
+  local forward hooks. Recursive calls count each event once per module.
+- Walk back from the outputs and registered memories to find the autograd
+  nodes created by a call. Stop at earlier nodes and keep the innermost
+  assignment. A shared input can receive gradients long after a branch
+  finishes, so its gradient arrival cannot close the branch's scope.
+- In the same profiling context, backward operations inherit the current
+  node's forward scope. A gradient merge at a module boundary belongs to
+  the contributors' common scopes. Match contributions by graph task and
+  gradient edge. Exiting the context removes the hooks and scope records.
 - `ModuleCounterMode` and `FunctionCounterMode` support explicit user rules
   for module and function calls. A backward hook belongs to the context that
   observed its forward, even if the graph outlives that context. Explicit
@@ -94,6 +100,12 @@ weight's local SRAM. Lemaire requires `alpha=1` and `beta` of zero or one.
 Other scales raise in strict mode. Otherwise Lemaire warns and skips the
 scaled operation.
 
+For a native `linear_backward`, flatten the sample dimensions and use the
+same matrix rules for `dY @ W` and `dY.T @ X` as for decomposed products.
+The bias reduction contributes FLOPs and ACs. Follow the requested gradient
+mask even when a backend also returns unused tensors. Count one read of
+`dY` for the native operation. Simple only observes the forward pass.
+
 ### Neuron updates
 
 The first eligible dispatch inside a neuron call establishes one logical
@@ -116,6 +128,14 @@ updates. SpikingJelly follows this convention for network counts. Its
 `ACCounter` also counts residual additions, pooling and BatchNorm. These
 extensions and the Simple Energy equation are specific to SpikingJelly.
 
+- For two binary matrices, count pairs of ones along the contracted axis.
+  At each index multiply the active row count by the active column count,
+  then sum over indices and batches. Low-precision products can overflow
+  or round even when the event count is exact.
+- For binary residual addition or subtraction, count each one in both
+  broadcast operands. Read this count before an in-place write and record
+  it only on success. Other additions and subtractions cost one AC per
+  output element. Residual ACs add no SynOps.
 - Charge, leak, firing, reset and trace updates add no network MACs, ACs
   or SynOps, whether PyTorch dispatches individual operations or a single
   registered operator. Parameter reads such as a PLIF neuron's learned time
@@ -144,6 +164,23 @@ reference FLOPs per element, independent of network MACs and ACs.
 `MemoryAccessCounter` counts tensor inputs and outputs at each dispatch
 boundary. Fusion can hide intermediates. Match lazy operators by name
 without importing kernels. An explicit overload rule takes precedence.
+
+These roofline conventions do not set energy prices. Let `N` be the number
+of elements and `R` the number of rows along the reduction dimensions.
+
+- For a single scaled dot-product attention event, count the two matrix
+  products in [Vaswani et al., Eq. 1](https://arxiv.org/pdf/1706.03762#page=4).
+  Charge one read each for Q, K, V and the optional mask, and one write
+  for the result. A decomposed path also exposes intermediate tensors and
+  operations such as scaling and softmax. Count each dispatch once.
+- Stable softmax costs `5N - 2R` FLOPs for max, subtraction, exponential,
+  sum and division. Its gradient costs `4N - R`.
+- LayerNorm uses the statistics in [Ba et al., Eq. 3](https://arxiv.org/pdf/1607.06450#page=2).
+  Reusing centered values costs `5N + 2R` FLOPs, plus `N` each for the
+  optional scale and bias. Count the mean and reciprocal standard deviation
+  when ATen returns them. Backward counts only the requested gradients.
+- Average pooling in one to three dimensions charges a window of `K` elements
+  for `K - 1` additions and one division. Only the additions count as ACs.
 
 ## Simple runtime coverage
 

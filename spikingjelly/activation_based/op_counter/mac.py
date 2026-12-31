@@ -4,7 +4,7 @@ from typing import Any, Callable
 import torch
 import torch.nn as nn
 
-from ._aten import _FORWARD_PROJECTIONS
+from ._aten import _FORWARD_PROJECTIONS, _linear_backward
 from ._projection import _Projection
 from .base import _NetworkCounter
 
@@ -119,6 +119,9 @@ class MACCounter(_NetworkCounter):
         """
         super().__init__()
         self.rules = {op: partial(_mac_projection, op) for op in _FORWARD_PROJECTIONS}
+        self.rules[aten.linear_backward.default] = partial(
+            _linear_backward, _mac_projection
+        )
         self.rules.update(_MAC_RULES)
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

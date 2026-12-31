@@ -122,14 +122,18 @@ def test_named_counts_by_scope_and_operation():
     assert counter.get_counts() == {}
 
 
-def test_scaled_dot_product_attention_uses_ideal_tensor_formulas():
+@pytest.mark.parametrize("inference", [False, True])
+def test_scaled_dot_product_attention_uses_ideal_tensor_formulas(inference):
     q = torch.randn(2, 4, 8, 16)
     k = torch.randn(2, 4, 8, 16)
     v = torch.randn(2, 4, 8, 16)
     flop_counter = op_counter.FlopCounter()
     memory_counter = op_counter.MemoryAccessCounter()
 
-    with op_counter.DispatchCounterMode([flop_counter, memory_counter]):
+    with (
+        torch.inference_mode(inference),
+        op_counter.DispatchCounterMode([flop_counter, memory_counter], strict=True),
+    ):
         out = F.scaled_dot_product_attention(q, k, v)
 
     assert flop_counter.get_total() == 2 * 2 * 4 * 8 * 8 * 16 * 2
@@ -148,6 +152,17 @@ def test_scaled_dot_product_attention_counts_mask_and_backward_bias_traffic():
         tensor.numel() * tensor.element_size() for tensor in (q, q, q, mask, out)
     )
     assert counter.get_total() == expected_forward_bytes
+
+    # The math backend exposes mask conversion, softmax and intermediate tensors.
+    flops, traffic = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+    valid = mask > 0
+    with (
+        sdpa_kernel(SDPBackend.MATH),
+        op_counter.DispatchCounterMode([flops, traffic], strict=True),
+    ):
+        F.scaled_dot_product_attention(q, q, q, attn_mask=valid)
+    assert flops.get_total() > 2 * 2 * 4 * 4 * (8 + 8)
+    assert traffic.get_total() > expected_forward_bytes
 
     grad_out = torch.randn_like(out)
     logsumexp = torch.randn(1, 2, 4)
@@ -393,6 +408,55 @@ def test_max_pool2d_backward_memory_reads_indices():
         grad_output_bytes
         + indices.numel() * indices.element_size()
         + x.numel() * x.element_size()
+    )
+
+
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_sibling_linear_gradients_belong_to_their_branch(requires_grad):
+    class Fork(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.left = nn.Linear(4, 4, bias=False)
+            self.right = nn.Linear(4, 4, bias=False)
+
+        def forward(self, x):
+            return self.left(x), self.right(x)
+
+    x = torch.randn(2, 4, requires_grad=requires_grad)
+    model = Fork()
+    model.right.weight = model.left.weight
+    inputs = (model.left.weight, x) if requires_grad else (model.left.weight,)
+    grad = torch.ones_like(x)
+    counter = op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([counter]):
+        outer, inner = model(x), model(x)
+
+        def nested(g):
+            torch.autograd.grad(inner, inputs, (g, g))
+
+        outer[0].register_hook(nested)
+        torch.autograd.grad(outer, inputs, (grad, grad))
+    # Each pass uses one product for forward, one for dW and optionally one for dX.
+    branch = 2 * (2 + requires_grad) * 2 * x.numel() * 4
+    assert counter.get_total("Fork.left") == counter.get_total("Fork.right") == branch
+    merges = 2 * (model.left.weight.numel() + x.numel() * requires_grad)
+    assert counter.get_total("Fork") == counter.get_total() == 2 * branch + merges
+
+
+@pytest.mark.parametrize("linear_first", [True, False])
+def test_ignored_neuron_does_not_hide_sibling_matrix_gradients(linear_first):
+    x = torch.full((2, 4), 0.5, requires_grad=True)
+    fc = nn.Linear(4, 4, bias=False)
+    nn.init.constant_(fc.weight, 0.3)
+    cell = neuron.IFNode()
+    macs = op_counter.MACCounter()
+    flops = op_counter.FlopCounter(extra_ignore_modules=[neuron.IFNode])
+    with op_counter.DispatchCounterMode([macs, flops]):
+        y = fc(x) + cell(x) if linear_first else cell(x) + fc(x)
+        y.backward(torch.full_like(y, 0.25))
+    assert macs.get_total() == 3 * 2 * 4 * 4
+    assert (
+        flops.get_counts()["Global"][torch.ops.aten.mm.default] == 2 * macs.get_total()
     )
 
 

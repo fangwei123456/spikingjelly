@@ -467,35 +467,39 @@ def test_cudnn_batch_norm_counts():
     assert memory == 1212 + _bytes(reserve)
 
 
-def test_adaptive_avg_pool2d_matches_avg_pool2d_on_divisible_input():
-    x = torch.randn(2, 3, 8, 8)
-    for counter_cls in (op_counter.FlopCounter, op_counter.MemoryAccessCounter):
-        adaptive, _ = _count(counter_cls, F.adaptive_avg_pool2d, x, (4, 4))
-        fixed, _ = _count(counter_cls, F.avg_pool2d, x, 2)
-        assert adaptive == fixed
+@pytest.mark.parametrize(
+    "module, forward, backward",
+    [
+        (nn.LayerNorm((2, 3)), (88, 40), (144, 58)),
+        (nn.Softmax(dim=1), (48, 24), (42, 36)),
+    ],
+)
+def test_normalization_flops_and_elements_transferred(module, forward, backward):
+    x = torch.randn(2, 2, 3, requires_grad=True)
+    flops, memory, y = _count_flops_and_memory(module, x)
+    assert (flops, memory) == (forward[0], forward[1] * x.element_size())
+    flops, memory, _ = _count_flops_and_memory(
+        torch.autograd.grad, y, (x, *module.parameters()), torch.ones_like(y)
+    )
+    assert (flops, memory) == (backward[0], backward[1] * x.element_size())
 
-    grad = torch.ones(2, 3, 2, 2)
-    x = torch.randn(2, 3, 4, 4)
-    aten = torch.ops.aten
-    fixed, _ = _count(
-        op_counter.FlopCounter,
-        aten.avg_pool2d_backward.default,
-        grad,
-        x,
-        (2, 2),
-        (2, 2),
-        (0, 0),
-        False,
-        True,
-        None,
-    )
-    adaptive, _ = _count(
-        op_counter.FlopCounter,
-        aten._adaptive_avg_pool2d_backward.default,
-        grad,
-        x,
-    )
-    assert adaptive == fixed == 120
+
+@pytest.mark.parametrize(
+    "dims, fixed, adaptive",
+    [
+        (2, F.avg_pool2d, F.adaptive_avg_pool2d),
+        (3, F.avg_pool3d, F.adaptive_avg_pool3d),
+    ],
+)
+def test_average_pool_on_divisible_input(dims, fixed, adaptive):
+    x = torch.randn(2, 3, *([4] * dims), requires_grad=True)
+    for pool, size in ((fixed, 2), (adaptive, (2,) * dims)):
+        flops, memory, y = _count_flops_and_memory(pool, x, size)
+        assert flops == x.numel() and memory == _bytes(x, y)
+        flops, memory, _ = _count_flops_and_memory(
+            torch.autograd.grad, y, x, torch.ones_like(y)
+        )
+        assert flops == x.numel() + y.numel() and memory == _bytes(x, y)
 
 
 def test_adaptive_pool2d_flops_count_overlapping_windows():
@@ -517,6 +521,26 @@ def test_adaptive_avg_pool2d_is_counted_without_strict():
     assert counter.get_total() == 2 * 4 * 4
 
 
+def test_native_linear_backward_counts_requested_products_and_bias():
+    x = torch.tensor([[1.0, 0.0], [1.0, 1.0]])
+    w = torch.full((3, 2), 0.25)
+    dy = torch.full((2, 3), 0.5)
+    args = x, dy, w, (True, True, True)
+    out = dy @ w, dy.t() @ x, dy.sum(0)
+    # Dense dX, nine active pairs in dW and three additions for db.
+    for counter, expected in (
+        (op_counter.FlopCounter(), 51),
+        (op_counter.MemoryAccessCounter(), _bytes(x, dy, w, *out)),
+        (op_counter.MACCounter(), 12),
+        (op_counter.SynOpCounter(), 9),
+        (op_counter.ACCounter(), 12),
+    ):
+        assert (
+            counter.count(torch.ops.aten.linear_backward.default, args, {}, out)
+            == expected
+        )
+
+
 def test_inference_dispatch_for_attention_and_temporal_pooling():
     x = torch.ones(2, 3, 5)
     y = torch.ones(1, 5, 4)
@@ -529,6 +553,15 @@ def test_inference_dispatch_for_attention_and_temporal_pooling():
         assert memory == _bytes(x, out)
         ac, _ = _count(op_counter.ACCounter, F.adaptive_avg_pool1d, x, 3)
         assert ac == flops - out.numel()
+        flops, memory, out = _count_flops_and_memory(F.layer_norm, x, (5,))
+        assert flops == 5 * 30 + 2 * 6 and memory == 2 * x.nbytes
+        flops, memory, _ = _count_flops_and_memory(F.softmax, out, -1)
+        assert flops == 5 * 30 - 2 * 6 and memory == 2 * x.nbytes
+
+        volume = torch.ones(1, 1, 4, 4, 4)
+        pool = torch.ops.aten.avg_pool3d.default
+        # ATen repeats the single kernel extent across all three axes.
+        assert _count(op_counter.ACCounter, pool, volume, [2])[0] == 8 * 7
 
 
 def test_views_and_allocations_are_free_in_flops():
@@ -622,6 +655,16 @@ def test_dispatch_probes_do_not_enter_an_outer_counter():
         with op_counter.DispatchCounterMode([op_counter.ACCounter()]):
             model(x)
     assert flops.get_total() == 2 * 3 * 2 + 3
+
+
+def test_custom_inplace_rule_skips_builtin_binary_probe():
+    x = torch.eye(3).to_sparse()
+    counter = op_counter.ACCounter(
+        extra_rules={torch.ops.aten.add_.Tensor: lambda args, kwargs, out: out._nnz()}
+    )
+    with op_counter.DispatchCounterMode([counter]):
+        x.add_(x.clone())
+    assert counter.get_total() == 3
 
 
 def test_inference_batch_norm_and_pooling_charge_the_exposed_operands():
