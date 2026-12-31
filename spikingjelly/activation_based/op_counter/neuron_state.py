@@ -9,7 +9,7 @@ import torch.nn as nn
 from torch.overrides import resolve_name
 
 from ..neuron.base_node import BaseNode
-from ._aten import _REGISTERED_NEURON_STATES, _TO_OPS, _is_identity
+from ._aten import _ADD_SUB_OPS, _REGISTERED_NEURON_STATES, _TO_OPS, _is_identity
 from ._sparse_memory import active_element_count, dense_bytes, is_sparse_access_tensor
 from .base import BaseCounter, _collect_tensors
 
@@ -34,55 +34,16 @@ _IGNORED_OP_PREFIXES = (
     "aten.lift_fresh",
 )
 
-_ADD_OPS = {
-    aten.add.Tensor,
-    aten.add_.Tensor,
-    aten.add.Scalar,
-    aten.add_.Scalar,
-    aten.sub.Tensor,
-    aten.sub_.Tensor,
-    aten.sub.Scalar,
-    aten.sub_.Scalar,
-    aten.rsub.Tensor,
-    aten.rsub.Scalar,
-}
-
 _MUL_OPS = {
-    aten.mul.Tensor,
-    aten.mul_.Tensor,
-    aten.mul.Scalar,
-    aten.mul_.Scalar,
-    aten.div.Tensor,
-    aten.div_.Tensor,
-    aten.div.Scalar,
-    aten.div_.Scalar,
+    overload
+    for op in (aten.mul, aten.mul_, aten.div, aten.div_)
+    for overload in (op.Tensor, op.Scalar)
 }
 
 _COMP_OPS = {
-    aten.eq.Tensor,
-    aten.eq.Scalar,
-    aten.ne.Tensor,
-    aten.ne.Scalar,
-    aten.lt.Tensor,
-    aten.lt.Scalar,
-    aten.le.Tensor,
-    aten.le.Scalar,
-    aten.gt.Tensor,
-    aten.gt.Scalar,
-    aten.ge.Tensor,
-    aten.ge.Scalar,
-}
-
-_NONLINEAR_OPS = {
-    aten.sigmoid.default,
-    aten.sigmoid_.default,
-    aten.rsqrt.default,
-    aten.sqrt.default,
-    aten.sqrt_.default,
-    aten.exp.default,
-    aten.exp_.default,
-    aten.tanh.default,
-    aten.tanh_.default,
+    overload
+    for op in (aten.eq, aten.ne, aten.lt, aten.le, aten.gt, aten.ge)
+    for overload in (op.Tensor, op.Scalar)
 }
 
 _INPLACE_NONLINEAR_OPS = {
@@ -90,6 +51,13 @@ _INPLACE_NONLINEAR_OPS = {
     aten.sqrt_.default,
     aten.exp_.default,
     aten.tanh_.default,
+}
+_NONLINEAR_OPS = _INPLACE_NONLINEAR_OPS | {
+    aten.sigmoid.default,
+    aten.rsqrt.default,
+    aten.sqrt.default,
+    aten.exp.default,
+    aten.tanh.default,
 }
 
 _SELECT_OPS = {
@@ -158,25 +126,22 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **中文**
 
-        神经元内部状态计数器，用于统计 ``BaseNode`` 及其子类在运行时的状态读写和原语操作。
+        统计 ``BaseNode`` 的状态读写字节数和各类操作次数。``get_total()`` 逐项求和。
+        ``get_projection_counts()`` 给出每个作用域的等效计算量、膜电位读写量和
+        缓冲区峰值。多次前向传播的读写量相加，缓冲区容量取最大值。
 
-        初始标量电压通过 ``full_like`` 分配推断。自定义前向中的同类临时分配可能被误计为
-        状态，必要时可用 ``extra_state_rules`` 覆盖该类神经元的统计。
+        注册神经元算子隐藏了内部算术操作。计数器按每步读取和写回状态各一次
+        估算访存量，用输入元素数作为 ``neuron_logical_steps``。
 
-        ``get_total()`` 分别统计状态读写字节数、各类操作次数和逻辑步数。
-        ``get_projection_counts()`` 按作用域给出等效计算量、膜电位读写量和
-        所需缓冲区的峰值。多次更新只累加操作数和字节数。
+        计数器通过 ``full_like`` 识别从标量初始化的膜电位。如果自定义神经元还用
+        ``full_like`` 分配临时张量，可用 ``extra_state_rules`` 覆盖该类的计数。
 
-        注册神经元算子不暴露内部原语。此时 ``state_reads`` 和
-        ``state_writes`` 按每步状态字节数乘以时间步数估算，
-        ``neuron_logical_steps`` 等于输入元素数；不会推断内部原语分解。
-
-        :param strict: 默认 ``False``。当前内置规则在两种设置下均跳过与状态无关的操作。
+        :param strict: 默认为 ``False``。此设置不改变内置规则的计数行为。
         :type strict: bool
         :param extra_state_rules: 额外的状态规则，格式为
           ``{module_type: callable}``。其中 ``callable`` 的签名为
-          ``(module, func, args, kwargs, out, state_tensor_keys) -> dict | None``；
-          其中 ``state_tensor_keys`` 为 ``_storage_key(tensor)`` 形式的键集合；
+          ``(module, func, args, kwargs, out, state_tensor_keys) -> dict | None``。
+          ``state_tensor_keys`` 是由 ``_storage_key(tensor)`` 生成的键集合。
           返回非 ``None`` 时覆盖默认规则，包括已注册的神经元算子。
           规则返回的键必须在 ``metric_names`` 中声明，省略项按零计。
         :type extra_state_rules: Optional[dict[type[nn.Module], Callable]]
@@ -192,31 +157,27 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **English**
 
-        Counter for tracking runtime state reads/writes and primitive operations
-        inside ``BaseNode`` and its subclasses.
+        Count state reads and writes in bytes and operations by type inside
+        ``BaseNode`` modules. ``get_total()`` sums each metric separately.
+        ``get_projection_counts()`` reports equivalent operations, membrane
+        potential reads and writes, and peak buffer size per scope. Across
+        forward passes, bytes add up and buffer size takes the maximum.
 
-        Initial scalar voltages are inferred from ``full_like`` allocations.
-        Similar scratch allocations in custom forwards can be counted as state.
-        Use ``extra_state_rules`` to override counts for those neuron types.
+        For registered neuron operators, count one state read and write per
+        step and set ``neuron_logical_steps`` to the input element count.
+        The operator hides its internal arithmetic.
 
-        ``get_total()`` reports bytes read and written, operation counts and
-        logical steps separately. ``get_projection_counts()`` gives equivalent
-        operations, potential traffic and peak buffer size per scope. Repeated
-        updates add traffic and operations while retaining the largest buffer.
+        The counter recognizes ``full_like`` as voltage initialization from a
+        scalar. If a custom neuron also allocates scratch tensors this way,
+        override its counts with ``extra_state_rules``.
 
-        Registered neuron operators do not expose their internal primitives.
-        For them, ``state_reads`` and ``state_writes`` estimate state bytes
-        per step multiplied by the number of steps, and
-        ``neuron_logical_steps`` equals the input element count. The counter
-        does not infer a primitive-operation breakdown.
-
-        :param strict: Defaults to ``False``. Built-in rules skip operations unrelated to state in either mode.
+        :param strict: Defaults to ``False``. This setting has no effect on
+            the built-in rules.
         :type strict: bool
         :param extra_state_rules: additional rules in the form
           ``{module_type: callable}``. The callable signature is
-          ``(module, func, args, kwargs, out, state_tensor_keys) -> dict | None``;
-          ``state_tensor_keys`` contains ``_storage_key(tensor)`` tuples, and a
-          custom rule should compare against those keys rather than ``id(tensor)``.
+          ``(module, func, args, kwargs, out, state_tensor_keys) -> dict | None``.
+          ``state_tensor_keys`` is a set of ``_storage_key(tensor)`` tuples.
           A non-``None`` result overrides the default, including for registered
           neuron operators. Return keys declared in ``metric_names``.
           Omitted metrics add zero.
@@ -273,17 +234,10 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **中文**
 
-        统计一次 Aten 操作或注册神经元算子对神经元内部状态的影响。
+        计算一个 ATen 或注册神经元算子的状态读写量和操作次数。内置规则更新缓冲区峰值。
+        ``DispatchCounterMode`` 将返回的增量交给 ``record()``，按作用域累加。
 
-        该函数会判断当前操作是否涉及 ``BaseNode`` 子类的内部状态张量，
-        并根据操作类型（加法、乘法、比较、非线性、选择等）记录对应的
-        细粒度状态统计。如果启用了稀疏内存估计，还会根据输入张量的
-        稀疏度调整计数方式。
-
-        对注册神经元算子，状态读写按状态字节数乘以时间步数估算，并记录
-        ``neuron_logical_steps``；不将不透明实现拆解为虚构的原语操作数。
-
-        :param func: 待计算的 aten 操作
+        :param func: 已执行的算子。
         :type func: Any
         :param args: func 的位置参数
         :type args: tuple
@@ -291,7 +245,7 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         :type kwargs: dict
         :param out: func 的输出
         :type out: Any
-        :param active_modules: 当前活跃模块集合
+        :param active_modules: 活跃模块集合。默认 ``None`` 时返回空字典。
         :type active_modules: Optional[set[nn.Module]]
         :param parent_names: 记录状态缓冲区峰值的作用域，默认 ``None`` 表示 ``Global``。
         :type parent_names: Optional[set[str]]
@@ -304,22 +258,11 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **English**
 
-        Count the impact of an ATen operation or registered neuron operator on
-        internal neuron state.
+        Compute state traffic and operation counts for one ATen or registered
+        neuron operator. Built-in rules update the peak buffer size here.
+        ``DispatchCounterMode`` passes the increments to ``record()`` for each scope.
 
-        This function checks whether the current operation involves internal
-        state tensors of ``BaseNode`` subclasses, and records fine-grained
-        state metrics according to the operation type (addition, multiplication,
-        comparison, nonlinear, selection, etc.). When sparse memory estimation
-        is enabled, the counting is adjusted based on the sparsity of input
-        tensors.
-
-        For registered neuron operators, state reads and writes are estimated
-        from state bytes multiplied by time steps, and ``neuron_logical_steps``
-        is recorded. Opaque implementations are not assigned an invented
-        primitive-operation breakdown.
-
-        :param func: the aten operation to be calculated
+        :param func: The operator that ran.
         :type func: Any
         :param args: positional arguments of func
         :type args: tuple
@@ -327,7 +270,8 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         :type kwargs: dict
         :param out: output of func
         :type out: Any
-        :param active_modules: currently active module instances
+        :param active_modules: Active modules. If omitted or ``None``, the
+            counter returns an empty dictionary.
         :type active_modules: Optional[set[nn.Module]]
         :param parent_names: Scopes for the peak buffer size. ``None`` uses ``Global``.
         :type parent_names: Optional[set[str]]
@@ -438,7 +382,7 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
                 1 if kwargs.get("value", 1) == 1 else 2
             )
             writes_state = True
-        elif func in _ADD_OPS:
+        elif func in _ADD_SUB_OPS:
             metrics["state_adds"] = out_numel
             writes_state = True
         elif func in _MUL_OPS:

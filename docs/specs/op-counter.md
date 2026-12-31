@@ -44,22 +44,22 @@ scopes return zeros without creating records.
 
 ### Additive metrics and model-specific data
 
-A rule returns all its increments together. The same result goes to every
-enclosing scope. Never pass a second breakdown through mutable fields between
-`count()` and `record()`. Keep single-unit counters such as FLOPs scalar.
+Return all increments for an operation together from `count()`. Pass that
+result to `record()` for each enclosing scope. A FLOP count is a scalar.
+A neuron update returns a dictionary because bytes and arithmetic operations
+have different units.
 
 | Counter or model | Additive metrics | Data that must stay separate |
 | --- | --- | --- |
 | Logical memory and Simple | Weight, bias and state bytes, plus Simple arithmetic | State sizes pending until the neuron returns |
 | Neuron state | Bytes, operations and logical steps | Peak potential buffer per scope |
-| Lemaire | Arithmetic, addressing and bytes | Each access's SRAM capacity determines its price |
+| Lemaire | Arithmetic, addressing and bytes | Per-layer SRAM capacity for pricing accesses |
 | SpikeSim | PE cycles, tile activity, rows and calls | Stage geometry and row counts for each input tile |
 | NeuroMC | Fragment counts, primitives, memory bits and energy | Ordered mappings, gradient identity and optimizer groups |
 
-Derive projections and report totals from these counts. For example, a state
-reset can also involve an addition. Its tag does not add another operation
-to the projected AC count. A layer can contain several SpikeSim stages, so
-stage totals and enclosing module totals answer different questions.
+Derive projections from recorded counts. If an addition resets the voltage,
+count it once toward AC. SpikeSim groups convolutions by geometry, so one
+module scope can contribute to several stages.
 
 ### Scope and lifetime
 
