@@ -351,9 +351,11 @@ per step for the three voltages. Charge, leak, firing and reset contribute
 no network MACs, ACs or SynOps. The total is 3 ACs, 0 MACs and 48 bytes.
 At the default prices this costs ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``.
 
-Linear and convolution calls in a neuron subclass or forward hook still
-count as network projections. A bare matrix product inside a neuron may
-update state, so the counter does not infer a linear layer from it.
+A neuron's forward hooks run in its scope, so ``out + 0.25`` in a hook
+adds no network ACs. To count a residual addition, perform it after the
+neuron returns. Linear and convolution calls in the neuron or its hooks
+still count as projections. A bare matrix product may update state, so
+the counter does not infer a linear layer from it.
 
 Standalone multiplication, division, comparisons, ReLU and casts have no
 unit price. ``x * 0.5`` can cost zero without a warning. If the multiplier

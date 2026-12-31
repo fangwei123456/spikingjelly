@@ -171,7 +171,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 
 - Simple Energy, Lemaire and logical memory count each supported projection once, including functional calls. Recompute affected comparisons.
 - Simple Energy accepts unpriced operations such as standalone multiplication, division, comparisons and casts. Missing parameter reads still trigger warnings, including reads through views.
-- Network MACs, ACs and SynOps exclude neuron state updates and retain projections in neuron hooks. Recompute affected counts and Simple Energy estimates.
+- Network MACs, ACs and SynOps exclude neuron state updates, including standalone arithmetic in neuron hooks. Recompute affected counts and Simple Energy estimates.
+- Network counters track linear projections and their backward matrix products inside neurons and forward hooks.
 - `NeuronStateCounter` tracks state operations in `SimpleIFNode` and `SimpleLIFNode`. Logical memory and Simple Energy count one voltage read and write per step.
 - FLOP and ideal memory counters cover registered IF and LIF forward operators, inference-mode matrix products, pooling and views.
 - Simple Energy skips backward work and returns partial estimates by default. Strict mode raises `RuntimeError` for incomplete, empty or interrupted reports.

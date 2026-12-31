@@ -351,7 +351,12 @@ def _is_neuron_update(active_modules, func, args, linear):
             continue
         # A hook can project spikes. A bare matrix product can update state.
         if func in _MATRIX_OPS:
-            return linear.weight is None and func is not torch.ops.aten.linear.default
+            if linear.weight is not None or func is torch.ops.aten.linear.default:
+                return False
+            if not linear.grad_nodes:
+                return True
+            node = torch._C._current_autograd_node()
+            return node is None or id(node.metadata) not in linear.grad_nodes
         if func in _BIAS_ADD_OPS and linear.bias is not None:
             return all(t is not linear.bias for t in args[:2])
         return func not in _CONVOLUTION_OPS
@@ -861,18 +866,15 @@ class _CounterMode:
         self.counters = counters
         self.strict = strict
         self._unsupported: dict[BaseCounter, dict[str, int]] = {}
-        self._linear = (
-            _LinearContext()
-            if any(isinstance(c, _NetworkCounter) for c in counters)
-            else None
-        )
+        self._linear = None
 
     def __enter__(self):
         self._unsupported = {counter: {} for counter in self.counters}
         with ExitStack() as stack:
             stack.enter_context(self.module_tracker)
-            if self._linear is not None:
-                stack.enter_context(self._linear)
+            if any(isinstance(c, _NetworkCounter) for c in self.counters):
+                self._linear = stack.enter_context(_LinearContext())
+                self._linear.grad_nodes = {}
             super().__enter__()
             self._contexts = stack.pop_all()
         return self
@@ -881,6 +883,7 @@ class _CounterMode:
         try:
             return super().__exit__(*args)
         finally:
+            self._linear = None
             self._contexts.__exit__(*args)
 
     def get_unsupported(self, counter: BaseCounter) -> dict[str, int]:
@@ -972,6 +975,16 @@ class _CounterMode:
             if active_modules is None
             else active_modules
         )
+        linear = self._linear
+        if linear is not None and linear.weight is not None:
+            # Bind before an in-place squeeze changes the product's grad_fn.
+            linear.bind_product()
+            if (
+                func in _MATRIX_OPS
+                and torch.is_grad_enabled()
+                and any(isinstance(m, _NEURON_BASES) for m in active_modules)
+            ):
+                linear.product = out
         parent_names = (
             set(self.module_tracker.parents) if parent_names is None else parent_names
         )

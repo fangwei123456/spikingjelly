@@ -202,6 +202,7 @@ class _LinearContext(TorchFunctionMode):
     weight = None
     bias = None
     product = None
+    grad_nodes = None
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
@@ -214,7 +215,18 @@ class _LinearContext(TorchFunctionMode):
         try:
             return func(*args, **kwargs)
         finally:
+            self.bind_product()
             self.weight, self.bias, self.product = previous
+
+    def bind_product(self):
+        if self.product is None or self.grad_nodes is None:
+            return
+        # Autograd attaches grad_fn after dispatch. Keep only the node's metadata.
+        node = self.product.grad_fn
+        self.product = None
+        if node is not None:
+            metadata = node.metadata
+            self.grad_nodes[id(metadata)] = metadata
 
     def operands(self, op, operands, kwargs):
         if op is not aten.linear.default and self.weight is None:

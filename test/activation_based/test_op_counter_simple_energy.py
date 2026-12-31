@@ -1143,20 +1143,31 @@ def test_neuron_parameter_reads_are_separate_from_state_arithmetic():
     assert "parameter memory" in report.warnings[0]
 
 
-def test_projection_in_neuron_hook_keeps_its_synaptic_work():
+@pytest.mark.parametrize("as_module", [True, False])
+def test_projection_in_neuron_hook_keeps_its_synaptic_work(as_module):
     node = neuron.IFNode().eval()
-    weight = torch.full((3, 2), 0.5)
-    x = torch.ones(1, 2)
+    fc = nn.Linear(2, 3, bias=False)
+    nn.init.constant_(fc.weight, 0.5)
+    x = torch.ones(1, 2, requires_grad=True)
     synops = op_counter.SynOpCounter()
-    with node.register_forward_hook(lambda m, args, out: F.linear(out, weight)):
-        with op_counter.DispatchCounterMode([synops]):
-            node(x)
+    macs = op_counter.MACCounter()
+
+    def project(module, args, spikes):
+        return fc(spikes) if as_module else F.linear(spikes, fc.weight)
+
+    with node.register_forward_hook(project):
+        with op_counter.DispatchCounterMode([synops, macs]):
+            y = node(x)
+            assert synops.get_total() == 6
+            y.backward(torch.full_like(y, 0.25))
+        assert macs.get_total() == 6  # input gradient
+        assert synops.get_total() == 12  # forward and weight gradient
         node.reset()
         report = op_counter.estimate_simple_energy(
             node, x, config=op_counter.SimpleEnergyConfig(strict=True)
         )
-    assert synops.get_total() == report.counts["synop"] == report.counts["ac"] == 6
-    assert report.counts["weight_read_bytes"] == weight.nbytes
+    assert report.counts["synop"] == report.counts["ac"] == 6
+    assert report.counts["weight_read_bytes"] == fc.weight.nbytes
 
 
 def test_projection_and_residual_survive_neuron_update():
@@ -1165,6 +1176,7 @@ def test_projection_and_residual_survive_neuron_update():
             super().__init__()
             self.fc = nn.Linear(2, 3, bias=False)
             self.node = neuron.LIFNode()
+            self.node.register_forward_hook(lambda m, args, out: out + 0.25)
 
         def forward(self, x):
             return self.node(self.fc(x)) + 0.25
@@ -1178,6 +1190,7 @@ def test_projection_and_residual_survive_neuron_update():
     r = op_counter.estimate_simple_energy(
         model, x, config=op_counter.SimpleEnergyConfig(strict=True)
     )
+    # The hook belongs to the node. Only the projection and outer addition count.
     assert ac.get_total() == r.counts["ac"] == 3 + 3
     assert mac.get_total() == r.counts["mac"] == 0
     assert r.counts["synop"] == 3

@@ -120,11 +120,16 @@ extensions and the Simple Energy equation are specific to SpikingJelly.
   or SynOps, whether PyTorch dispatches individual operations or a single
   registered operator. Parameter reads such as a PLIF neuron's learned time
   constant still require memory accounting.
-- Linear and convolution calls in a neuron subclass or forward hook still
-  count as projections. Use the declared linear call to recognize its matrix
-  product and split bias. A bare matrix product inside a neuron can update
-  state and contributes no network MACs or ACs. OTTT and DPET training can
-  bypass the projection module. Ignoring it preserves the state event.
+- A neuron's scope includes its local forward hooks. Network counters and
+  Simple treat standalone elementwise arithmetic there as part of the update.
+  Put a residual addition after the neuron returns to count it as network work.
+- Linear and convolution calls inside a neuron or its hooks still count as
+  projections. A bare matrix product can update state. Use the declared
+  linear call to identify the projection and its split bias. When counting
+  backward, match matrix products to the forward product's autograd node
+  in the same profiling context. Simple counts forward only.
+- OTTT and DPET training can bypass the projection module. Ignoring it
+  preserves the state event.
 - A standalone IF or LIF with `N` FP32 voltages over `T` steps contributes
   `4NT` bytes read and `4NT` bytes written to Simple. Placing it after a
   linear layer leaves the layer's MACs, ACs and parameter reads unchanged.

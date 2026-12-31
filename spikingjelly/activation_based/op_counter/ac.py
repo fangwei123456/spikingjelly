@@ -101,8 +101,9 @@ class ACCounter(_NetworkCounter):
         统计累加（AC）次数。AC 包括
         :class:`SynOpCounter <spikingjelly.activation_based.op_counter.synop.SynOpCounter>`
         统计的突触操作，也包括残差相加、池化和 BatchNorm 等算子中的加减法。
-        神经元内部的充电、发放和复位属于状态更新，不计入 AC。
-        OTTT 和 DPET 组合层中的突触投影仍计入。
+        神经元的充电、发放和复位不计入 AC。神经元的前向钩子也在该作用域内，
+        单独的逐元素加法不计入 AC。要统计残差相加，请在神经元返回后执行。
+        钩子以及 OTTT、DPET 组合层中的突触投影仍计入。
 
         若推理时无需单独统计 BatchNorm，可将它融入前一层，
         或通过 ``extra_ignore_modules`` 忽略该模块。
@@ -126,8 +127,11 @@ class ACCounter(_NetworkCounter):
         to count accumulations (ACs). The total includes the synaptic operations
         reported by :class:`SynOpCounter <spikingjelly.activation_based.op_counter.synop.SynOpCounter>`
         as well as additions and subtractions in residual connections, pooling
-        and BatchNorm. Neuron state updates (charge, fire and reset) contribute
-        no ACs. The synaptic projections in OTTT and DPET layers still count.
+        and BatchNorm. Charge, firing and reset contribute no ACs. A neuron's
+        scope includes standalone additions in its forward hooks, so the
+        counter excludes those too. To count a residual addition, perform it
+        after the neuron returns. Synaptic projections in hooks and in OTTT
+        and DPET layers still count.
 
         To exclude BatchNorm at inference, fuse it into the preceding layer
         or pass its type in ``extra_ignore_modules``.
