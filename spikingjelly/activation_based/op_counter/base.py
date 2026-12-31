@@ -17,6 +17,7 @@ from torch.utils.module_tracker import ModuleTracker
 from spikingjelly.logger import logger
 
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
+from ..neuron.base_node import BaseNode, SimpleBaseNode
 from ._aten import _BIAS_ADD_OPS, _PROJECTION_OPS
 
 _arrow = chr(0x2937)
@@ -325,6 +326,23 @@ class ActiveModuleTracker(ModuleTracker):
 _Count = TypeVar("_Count", bound=int | float | Mapping[str, int | float])
 
 
+def _pair_projection(module, func, args):
+    if not isinstance(module, (OTTTProjLIF, DPETProjLIF)):
+        return False
+    return func in _PROJECTION_OPS or (
+        func in _BIAS_ADD_OPS and any(t is module.projection.bias for t in args[:2])
+    )
+
+
+def _is_neuron_update(active_modules, func, args):
+    for module in active_modules:
+        if isinstance(module, (BaseNode, SimpleBaseNode)) and not _pair_projection(
+            module, func, args
+        ):
+            return True
+    return False
+
+
 class BaseCounter(Generic[_Count]):
     metric_names: ClassVar[tuple[str, ...]] = ()
 
@@ -340,6 +358,8 @@ class BaseCounter(Generic[_Count]):
 
         在 ``rules`` 中注册计数规则，在 ``ignore_modules`` 中指定要跳过的模块类型。
         ``records[scope][operation]`` 保存每个作用域中各算子的累计值。
+        延迟注册的自定义算子可以用完整名称（如 ``"sj_if.forward.default"``）作为键。
+        直接以算子重载为键的规则优先。
 
         类属性 ``metric_names`` 默认为 ``()``，此时规则返回整数或浮点数。
         即使子类只声明一个指标，如 ``("calls",)``，规则也要返回字典。
@@ -356,6 +376,8 @@ class BaseCounter(Generic[_Count]):
 
         Register rules in ``rules`` and list module types to skip in ``ignore_modules``.
         ``records[scope][operation]`` stores the running count for each operation.
+        A lazily registered custom operator can use its full name as the rule
+        key, e.g. ``"sj_if.forward.default"``. An explicit overload takes precedence.
 
         With the default ``metric_names = ()``, rules return an integer or a float.
         If a subclass declares any names, even just ``("calls",)``, its rules
@@ -381,6 +403,33 @@ class BaseCounter(Generic[_Count]):
 
     def _rule_key(self, event: Any) -> Any:
         return event
+
+    def _is_ignored(self, active_modules, func=None, args=()):
+        if not self.ignore_modules:
+            return False
+        ignored = tuple(self.ignore_modules)
+        for module in active_modules:
+            if isinstance(module, ignored):
+                return True
+            # Training pairs run their projection outside its module scope.
+            if (
+                module.training
+                and _pair_projection(module, func, args)
+                and isinstance(module.projection, ignored)
+            ):
+                return True
+        return False
+
+    def _lookup_rule(self, func):
+        rule = self.rules.get(func)
+        # Custom operators can register after the counter is constructed.
+        if (
+            rule is None
+            and isinstance(func, torch._ops.OpOverload)
+            and func.namespace != "aten"
+        ):
+            return self.rules.get(str(func))
+        return rule
 
     def has_rule(self, func: Any) -> bool:
         r"""
@@ -411,7 +460,7 @@ class BaseCounter(Generic[_Count]):
         :return: whether ``func`` has a corresponding counting rule
         :rtype: bool
         """
-        return func in self.rules
+        return self._lookup_rule(func) is not None
 
     def count(
         self,
@@ -473,7 +522,10 @@ class BaseCounter(Generic[_Count]):
         :rtype: int | float | dict[str, int | float]
         :raises KeyError: No rule is registered for ``func``.
         """
-        return self.rules[func](args, kwargs, out)
+        rule = self._lookup_rule(func)
+        if rule is None:
+            raise KeyError(func)
+        return rule(args, kwargs, out)
 
     def record(self, scope: str, func: Any, value: _Count) -> None:
         r"""
@@ -629,6 +681,13 @@ class BaseCounter(Generic[_Count]):
         module types.
         """
         self.records.clear()
+
+
+class _NetworkCounter(BaseCounter[int | float]):
+    def _is_ignored(self, active_modules, func=None, args=()):
+        return _is_neuron_update(active_modules, func, args) or super()._is_ignored(
+            active_modules, func, args
+        )
 
 
 class ModuleCounter(BaseCounter[_Count]):
@@ -854,33 +913,6 @@ class _CounterMode:
             return f"{phase}:{module_type.__module__}.{module_type.__qualname__}"
         return resolve_name(subject)
 
-    @staticmethod
-    def _is_ignored(
-        counter: BaseCounter,
-        active_modules: set[nn.Module],
-        func: Any = None,
-        args: tuple = (),
-    ) -> bool:
-        if not counter.ignore_modules:
-            return False
-        ignored = tuple(counter.ignore_modules)
-        for module in active_modules:
-            if isinstance(module, ignored):
-                return True
-            # Training pairs run their projection outside its module scope.
-            if (
-                isinstance(module, (OTTTProjLIF, DPETProjLIF))
-                and module.training
-                and isinstance(module.projection, ignored)
-            ):
-                if func in _PROJECTION_OPS:
-                    return True
-                if func in _BIAS_ADD_OPS and any(
-                    t is module.projection.bias for t in args[:2]
-                ):
-                    return True
-        return False
-
     def _should_skip(
         self,
         counter: BaseCounter,
@@ -888,7 +920,7 @@ class _CounterMode:
         args: tuple,
         active_modules: set[nn.Module],
     ) -> bool:
-        if self._is_ignored(counter, active_modules, func, args):
+        if counter._is_ignored(active_modules, func, args):
             logger.debug("{} ignored by {}", _arrow, counter.__class__.__name__)
             return True
         if counter.has_rule(func):

@@ -15,16 +15,16 @@ import torch.nn as nn
 from spikingjelly.logger import logger
 
 from ._aten import (
+    _ADD_SUB_OPS,
     _ALLOCATION_OPS,
     _BIAS_ADD_OPS,
     _FORWARD_PROJECTIONS,
     _PROJECTION_OPS,
-    _TO_OPS,
     _LinearContext,
     _has_scaled_operands,
 )
 from .ac import _AC_RULES
-from .base import BaseCounter, EnergyModelInfo, call_model
+from .base import BaseCounter, EnergyModelInfo, _is_neuron_update, call_model
 from .mac import _MAC_RULES
 from .neuromorphic_memory_access import (
     _MEMORY_METRICS,
@@ -56,6 +56,79 @@ _SIMPLE_MODEL_INFO = EnergyModelInfo(
 
 
 aten = torch.ops.aten
+
+_POINTWISE_ACCUMULATIONS = {op.overloadpacket for op in _ADD_SUB_OPS} | {
+    aten.addcmul,
+    aten.addcmul_,
+    aten.addcdiv,
+    aten.addcdiv_,
+    aten.lerp,
+    aten.lerp_,
+}
+_UNPRICED_OPS = {
+    aten.floor_divide,
+    aten.floor_divide_,
+    aten.prod,
+    aten.cumprod,
+    aten.all,
+    aten.any,
+    aten.allclose,
+    aten.min,
+    aten.max,
+    aten.amin,
+    aten.amax,
+    aten.aminmax,
+    aten.median,
+    aten.nanmedian,
+    aten.argmin,
+    aten.argmax,
+    aten.argsort,
+    aten.sort,
+    aten.topk,
+    aten.max_pool1d,
+    aten.max_pool2d,
+    aten.max_pool2d_with_indices,
+    aten.max_pool3d,
+    aten.max_pool3d_with_indices,
+    aten.adaptive_max_pool1d,
+    aten.adaptive_max_pool2d,
+    aten.adaptive_max_pool3d,
+    aten.to,
+    aten.type_as,
+    aten._to_copy,
+    aten.copy_,
+    aten.repeat,
+    aten.roll,
+    aten.flip,
+    aten.hstack,
+    aten.vstack,
+    aten.index,
+    aten.index_select,
+    aten.masked_select,
+    aten.gather,
+    aten.nonzero,
+    aten.where,
+    aten.embedding,
+    aten.upsample_nearest2d,
+    aten.bernoulli,
+    aten.bernoulli_,
+    aten.dropout,
+    aten.dropout_,
+    aten.feature_dropout,
+    aten.feature_dropout_,
+    aten.native_dropout,
+    aten._local_scalar_dense,
+    aten.is_nonzero,
+}
+
+
+def _may_accumulate(func):
+    if func.namespace != "aten":
+        return True
+    op = func.overloadpacket
+    if torch.Tag.pointwise in func.tags:
+        return op in _POINTWISE_ACCUMULATIONS
+    return op not in _UNPRICED_OPS
 
 
 def _simple_counts(linear, func, args, kwargs, out):
@@ -129,16 +202,17 @@ class _SimpleDispatchMode(_MemoryMode):
         return out
 
     def _observe(self, func, args, kwargs, out):
-        if self.counter.has_rule(func):
+        if _is_neuron_update(self.module_tracker.active_modules, func, args):
+            # State arithmetic is local to the neuron. Parameter reads still matter.
+            counts = super()._observe(func, args, kwargs, out)
+        elif self.counter.has_rule(func):
             counts = self.counter.count(func, args, kwargs, out)
             if _has_scaled_operands(kwargs):
                 self._missing(func, "compute: unsupported alpha/beta")
         else:
             counts = {}
             self.counter._linear.observe(func, args, out)
-            if func in _TO_OPS or func in (aten.copy_.default, aten._to_copy.default):
-                self._missing(func, "copy or precision conversion")
-            else:
+            if _may_accumulate(func):
                 self._missing(func, "compute")
 
         if func in _PROJECTION_OPS or (
@@ -252,7 +326,8 @@ class SimpleEnergyConfig:
 
     * **中文**
 
-    Simple Energy 分别检查计算与访存成本。
+    Simple Energy 只检查 MAC、AC 和逻辑访存。独立的乘除、比较和类型转换不单独计价，
+    也不会触发计算缺项告警。
 
     :param strict: 默认 ``False``，返回已知成本，在 ``report.warnings`` 中列出缺项。
         设为 ``True`` 时，若报告有缺项、上下文为空或执行中断，
@@ -271,7 +346,9 @@ class SimpleEnergyConfig:
 
     * **English**
 
-    Simple Energy checks compute and memory costs separately.
+    Simple Energy checks MACs, ACs and logical memory accesses. Standalone
+    multiplication, division, comparisons and casts have no separate price
+    and do not trigger missing compute warnings.
 
     :param strict: By default (``False``), return known costs and list gaps in
         ``report.warnings``. If ``True``, ``get_report()`` raises ``RuntimeError``
@@ -393,7 +470,8 @@ class SimpleEnergyProfiler:
 
         Simple Energy 按 ATen 事件统计计算和访存。函数观察器标记线性投影的
         权重和偏置，模块钩子提供作用域、时间步和状态大小。
-        仅统计前向操作。若神经元只暴露状态读写而隐藏内部算术，报告会注明缺少计算成本。
+        只统计前向操作。神经元状态更新的算术不计入网络 MAC 和 AC，
+        状态读写和参数读取单独核算。OTTT 和 DPET 组合层的突触投影仍计入网络计算。
 
         先调用 ``bind_model(model)``，再在上下文内执行前向传播，退出后调用
         ``get_report()``。每次进入上下文会清空上次的计数和告警，模型状态由调用者管理。
@@ -412,9 +490,9 @@ class SimpleEnergyProfiler:
 
         Simple Energy counts compute and memory from ATen events. Function mode
         identifies linear weights and biases. Module hooks supply scopes, step
-        counts and state sizes. Only forward operations count. When a neuron
-        exposes its state traffic but hides its arithmetic, the report flags
-        missing compute costs.
+        counts and state sizes. Only forward operations count. Network MACs
+        and ACs exclude neuron updates but include the projections in OTTT
+        and DPET layers. State traffic and parameter reads are checked separately.
 
         Call ``bind_model(model)``, run the forward pass in the context, then call
         ``get_report()``. Each entry clears previous counts and warnings. The
@@ -512,8 +590,8 @@ class SimpleEnergyProfiler:
 
         * **中文**
 
-        返回最近一次运行的 Simple Energy 报告。非严格模式的告警列出未覆盖的
-        事件、作用域、分量和次数；明确排除的纯布局路径可以返回零能耗。
+        返回最近一次运行的 Simple Energy 报告。默认按算子、作用域和次数列出缺失的
+        MAC、AC 或访存成本。只执行模型不计价的操作时，能耗可以为零。
 
         :return: 计算、访存、计数、告警和来源信息
         :rtype: SimpleEnergyReport
@@ -525,9 +603,9 @@ class SimpleEnergyProfiler:
 
         * **English**
 
-        Return the Simple Energy report for the latest run. Non-strict warnings
-        identify uncovered events, scopes, components and call counts. Explicitly
-        excluded layout-only paths can return zero energy.
+        Return the latest Simple Energy report. By default, warnings list
+        missing MAC, AC or memory costs by operator, scope and call count.
+        A run with only unpriced operations can cost zero.
 
         :return: Compute, memory, counts, warnings, and provenance
         :rtype: SimpleEnergyReport

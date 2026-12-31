@@ -5,6 +5,12 @@ import torch
 import torch.nn as nn
 
 from ._aten import (
+    _ADAPTIVE_AVG_POOL_OPS,
+    _ADD_SUB_OPS,
+    _COMPARISON_OPS,
+    _MUL_DIV_OPS,
+    _IF_FORWARD,
+    _LIF_FORWARD,
     _RESHAPE_OPS,
     _SDPA_BACKWARD_BIAS,
     _SDPA_OPS,
@@ -25,6 +31,11 @@ def _bytes(x: torch.Tensor):
 
 def _memory_null(args, kwargs, out):
     return 0
+
+
+def _memory_neuron(args, kwargs, out):
+    # Sequence input, initial voltage and the outputs visible at the operator boundary.
+    return sum(_bytes(t) for t in (*args[:2], *out))
 
 
 def _memory_matrix(op, args, kwargs, out):
@@ -225,7 +236,8 @@ class MemoryAccessCounter(BaseCounter[int | float]):
 
         用 :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
         按算子读写的张量大小估算理想访存量下界，单位为字节。
-        视图操作无需搬运数据。实际硬件流量取决于内核实现和缓存。
+        视图操作无需搬运数据。注册的 IF 和 LIF 前向算子只计输入和输出张量，
+        内部临时张量不可见。实际硬件流量取决于内核实现和缓存。
 
         :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
             ``func(args, kwargs, out)`` 返回读写字节数。默认 ``None``，只用内置规则。
@@ -243,7 +255,8 @@ class MemoryAccessCounter(BaseCounter[int | float]):
         Use :class:`DispatchCounterMode <spikingjelly.activation_based.op_counter.base.DispatchCounterMode>`
         to estimate a lower bound on memory traffic in bytes from the tensors
         each operator reads and writes. Views move no data. Actual hardware
-        traffic depends on the kernel and the cache.
+        traffic depends on the kernel and the cache. For registered IF and
+        LIF forward operators, only tensor inputs and outputs are visible.
 
         :param extra_rules: Add or replace rules with ``{aten_op: func}``.
             ``func(args, kwargs, out)`` returns the number of bytes read and written.
@@ -280,6 +293,8 @@ class MemoryAccessCounter(BaseCounter[int | float]):
         super().__init__()
         self.rules = {
             **_projection_rules(_memory_matrix, _memory_convolution),
+            _IF_FORWARD: _memory_neuron,
+            _LIF_FORWARD: _memory_neuron,
             **dict.fromkeys(_SDPA_OPS, _memory_sdpa),
             **{
                 op: partial(_memory_sdpa_backward, bias_index=index)
@@ -298,11 +313,12 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.max_pool2d.default: _memory_read_write,
             aten.max_pool2d_with_indices.default: _memory_max_pool2d_with_indices,
             aten.max_pool2d_with_indices_backward.default: _memory_max_pool2d_with_indices_backward,
+            aten.avg_pool1d.default: _memory_read_write,
             aten.avg_pool2d.default: _memory_read_write,
             aten.avg_pool2d_backward.default: _memory_read_write,
-            aten.adaptive_avg_pool2d.default: _memory_read_write,
-            aten._adaptive_avg_pool2d.default: _memory_read_write,
+            **dict.fromkeys(_ADAPTIVE_AVG_POOL_OPS, _memory_read_write),
             aten._adaptive_avg_pool2d_backward.default: _memory_read_write,
+            aten.adaptive_max_pool1d.default: _memory_read_write_tuple,
             aten.adaptive_max_pool2d.default: _memory_read_write_tuple,
             aten.adaptive_max_pool2d_backward.default: _memory_adaptive_max_pool_backward,
             aten.adaptive_max_pool3d.default: _memory_read_write_tuple,
@@ -311,19 +327,14 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.sum.dim_IntList: _memory_read_write,
             aten.mean.dim: _memory_read_write,
             aten.mean.default: _memory_read_write,
+            aten.var.dim: _memory_read_write,
             aten.var.correction: _memory_read_write,
             aten.max.dim: _memory_read_write_tuple,
-            aten.add.Tensor: _memory_element_wise_binary,
+            **dict.fromkeys(
+                _ADD_SUB_OPS | _MUL_DIV_OPS | _COMPARISON_OPS,
+                _memory_element_wise_binary,
+            ),
             aten.addcmul.default: _memory_addcmul,
-            aten.add_.Tensor: _memory_element_wise_binary,
-            aten.add.Scalar: _memory_element_wise_binary,
-            aten.add_.Scalar: _memory_element_wise_binary,
-            aten.sub.Tensor: _memory_element_wise_binary,
-            aten.sub_.Tensor: _memory_element_wise_binary,
-            aten.sub.Scalar: _memory_element_wise_binary,
-            aten.sub_.Scalar: _memory_element_wise_binary,
-            aten.rsub.Tensor: _memory_element_wise_binary,
-            aten.rsub.Scalar: _memory_element_wise_binary,
             aten.neg.default: _memory_read_write,
             aten.neg_.default: _memory_read_write,
             aten.abs.default: _memory_read_write,
@@ -334,31 +345,13 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.reciprocal.default: _memory_read_write,
             aten.cosh_.default: _memory_read_write,
             aten.masked_fill_.Scalar: _memory_element_wise_binary,
+            aten.upsample_nearest2d.vec: _memory_read_write,
             aten.upsample_nearest2d.default: _memory_read_write,
             aten.upsample_nearest2d_backward.default: _memory_read_write,
+            aten.is_nonzero.default: _memory_null,
             aten._local_scalar_dense.default: _memory_null,  # Tensor.item()
             aten.threshold_backward.default: _memory_element_wise_binary,
             aten.sigmoid_backward.default: _memory_element_wise_binary,
-            aten.mul.Tensor: _memory_element_wise_binary,
-            aten.mul_.Tensor: _memory_element_wise_binary,
-            aten.mul.Scalar: _memory_element_wise_binary,
-            aten.mul_.Scalar: _memory_element_wise_binary,
-            aten.div.Tensor: _memory_element_wise_binary,
-            aten.div_.Tensor: _memory_element_wise_binary,
-            aten.div.Scalar: _memory_element_wise_binary,
-            aten.div_.Scalar: _memory_element_wise_binary,
-            aten.eq.Tensor: _memory_element_wise_binary,
-            aten.eq.Scalar: _memory_element_wise_binary,
-            aten.ne.Tensor: _memory_element_wise_binary,
-            aten.ne.Scalar: _memory_element_wise_binary,
-            aten.lt.Tensor: _memory_element_wise_binary,
-            aten.lt.Scalar: _memory_element_wise_binary,
-            aten.le.Tensor: _memory_element_wise_binary,
-            aten.le.Scalar: _memory_element_wise_binary,
-            aten.gt.Tensor: _memory_element_wise_binary,
-            aten.gt.Scalar: _memory_element_wise_binary,
-            aten.ge.Tensor: _memory_element_wise_binary,
-            aten.ge.Scalar: _memory_element_wise_binary,
             aten.logical_and.default: _memory_element_wise_binary,
             aten.logical_or.default: _memory_element_wise_binary,
             aten.logical_xor.default: _memory_element_wise_binary,
@@ -388,6 +381,7 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.as_strided.default: _memory_null,
             aten.transpose.int: _memory_null,
             aten.permute.default: _memory_null,
+            aten.chunk.default: _memory_null,
             aten.split.Tensor: _memory_null,
             aten.slice.Tensor: _memory_null,
             aten.unsqueeze.default: _memory_null,

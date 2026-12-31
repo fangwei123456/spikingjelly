@@ -9,7 +9,14 @@ import torch.nn as nn
 from torch.overrides import resolve_name
 
 from ..neuron.base_node import BaseNode
-from ._aten import _ADD_SUB_OPS, _REGISTERED_NEURON_STATES, _TO_OPS, _is_identity
+from ._aten import (
+    _ADD_SUB_OPS,
+    _COMPARISON_OPS,
+    _MUL_DIV_OPS,
+    _REGISTERED_NEURON_STATES,
+    _TO_OPS,
+    _is_identity,
+)
 from ._sparse_memory import active_element_count, dense_bytes, is_sparse_access_tensor
 from .base import BaseCounter, _collect_tensors
 
@@ -33,18 +40,6 @@ _IGNORED_OP_PREFIXES = (
     "aten.permute",
     "aten.lift_fresh",
 )
-
-_MUL_OPS = {
-    overload
-    for op in (aten.mul, aten.mul_, aten.div, aten.div_)
-    for overload in (op.Tensor, op.Scalar)
-}
-
-_COMP_OPS = {
-    overload
-    for op in (aten.eq, aten.ne, aten.lt, aten.le, aten.gt, aten.ge)
-    for overload in (op.Tensor, op.Scalar)
-}
 
 _INPLACE_NONLINEAR_OPS = {
     aten.sigmoid_.default,
@@ -385,10 +380,10 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         elif func in _ADD_SUB_OPS:
             metrics["state_adds"] = out_numel
             writes_state = True
-        elif func in _MUL_OPS:
+        elif func in _MUL_DIV_OPS:
             metrics["state_muls"] = out_numel
             writes_state = True
-        elif func in _COMP_OPS:
+        elif func in _COMPARISON_OPS:
             metrics["state_comps"] = out_numel
         elif func in _NONLINEAR_OPS:
             metrics["state_nonlinear_ops"] = out_numel
@@ -461,7 +456,8 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **中文**
 
-        :return: 按 scope 聚合的状态投影统计
+        :return: 各作用域的状态更新估算。``state_mac_like`` 和 ``state_acc_like``
+            只描述状态运算，不计入网络 MAC、AC 或 Simple Energy 的计算成本。
         :rtype: dict[str, dict[str, int | float]]
 
         ----
@@ -470,7 +466,9 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **English**
 
-        :return: projected state statistics aggregated by scope
+        :return: State estimates per scope. ``state_mac_like`` and ``state_acc_like``
+            describe state arithmetic only. They contribute no network MACs,
+            ACs or Simple Energy compute cost.
         :rtype: dict[str, dict[str, int | float]]
         """
         return {

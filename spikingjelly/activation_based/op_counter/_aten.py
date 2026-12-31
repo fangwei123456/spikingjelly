@@ -9,10 +9,21 @@ import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
 
 aten = torch.ops.aten
-_ADD_SUB_OPS = {
-    overload
-    for op in (aten.add, aten.add_, aten.sub, aten.sub_, aten.rsub)
-    for overload in (op.Tensor, op.Scalar)
+
+
+def _binary_ops(*packets):
+    return {overload for op in packets for overload in (op.Tensor, op.Scalar)}
+
+
+_ADD_SUB_OPS = _binary_ops(aten.add, aten.add_, aten.sub, aten.sub_, aten.rsub)
+_MUL_DIV_OPS = _binary_ops(aten.mul, aten.mul_, aten.div, aten.div_)
+_COMPARISON_OPS = _binary_ops(aten.eq, aten.ne, aten.lt, aten.le, aten.gt, aten.ge)
+_ADAPTIVE_AVG_POOL_OPS = {
+    aten.adaptive_avg_pool1d.default,
+    aten.adaptive_avg_pool2d.default,
+    aten._adaptive_avg_pool2d.default,
+    aten.adaptive_avg_pool3d.default,
+    aten._adaptive_avg_pool3d.default,
 }
 _BIAS_ADD_OPS = {aten.add.Tensor, aten.add_.Tensor}
 _ADDMM = {aten.addmm.default, aten.baddbmm.default, aten.addmv.default}
@@ -58,9 +69,11 @@ _SDPA_BACKWARD_BIAS = {
 }
 
 
+_IF_FORWARD = "sj_if.forward.default"
+_LIF_FORWARD = "sj_lif.forward.default"
 _REGISTERED_NEURON_STATES = {
-    "sj_if.forward.default": (1,),
-    "sj_lif.forward.default": (1,),
+    _IF_FORWARD: (1,),
+    _LIF_FORWARD: (1,),
     "sj_plif.forward.default": (1,),
     "sj_qif.forward.default": (1,),
     "sj_eif.forward.default": (1,),
@@ -178,7 +191,7 @@ _SIGNAL_OPS = (
 
 def _projection_rules(matrix, convolution):
     return {
-        **{op: partial(matrix, op) for op in _MATRIX_OPS},
+        **{op: partial(matrix, op) for op in _MATRIX_OPS | {aten.matmul.default}},
         **{op: partial(convolution, op) for op in _CONVOLUTION_OPS},
     }
 

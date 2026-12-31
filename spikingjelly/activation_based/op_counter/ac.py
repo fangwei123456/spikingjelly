@@ -5,10 +5,15 @@ from typing import Any, Callable
 import torch
 import torch.nn as nn
 
-from ._aten import _ADD_SUB_OPS, _FORWARD_PROJECTIONS, _adaptive_pool_window_elements
+from ._aten import (
+    _ADAPTIVE_AVG_POOL_OPS,
+    _ADD_SUB_OPS,
+    _FORWARD_PROJECTIONS,
+    _adaptive_pool_window_elements,
+)
 from ._projection import _Projection
 from ._sparse_memory import active_element_count
-from .base import BaseCounter, is_binary_tensor
+from .base import _NetworkCounter, is_binary_tensor
 
 aten = torch.ops.aten
 __all__ = ["ACCounter"]
@@ -26,13 +31,13 @@ def _spike_projection(op, args, kwargs, out):
     return _Projection(op, args, kwargs, out).synops()
 
 
-def _ac_avg_pool2d(args, kwargs, out):
+def _ac_avg_pool(args, kwargs, out):
     kernel_size = args[1]
     return out.numel() * (prod(kernel_size) - 1)
 
 
-def _ac_adaptive_avg_pool2d(args, kwargs, out):
-    return _adaptive_pool_window_elements(args[0], out, 2) - out.numel()
+def _ac_adaptive_avg_pool(args, kwargs, out):
+    return _adaptive_pool_window_elements(args[0], out, len(args[1])) - out.numel()
 
 
 def _ac_reduction(args, kwargs, out):
@@ -64,19 +69,20 @@ _SYNOP_RULES = {op: partial(_spike_projection, op) for op in _FORWARD_PROJECTION
 _AC_RULES = {
     aten.batch_norm.default: _ac_native_batch_norm,
     aten.native_batch_norm.default: _ac_native_batch_norm,
-    aten.adaptive_avg_pool2d.default: _ac_adaptive_avg_pool2d,
-    aten._adaptive_avg_pool2d.default: _ac_adaptive_avg_pool2d,
-    aten.avg_pool2d.default: _ac_avg_pool2d,
+    **dict.fromkeys(_ADAPTIVE_AVG_POOL_OPS, _ac_adaptive_avg_pool),
+    aten.avg_pool1d.default: _ac_avg_pool,
+    aten.avg_pool2d.default: _ac_avg_pool,
     aten.sum.default: _ac_reduction,
     aten.sum.dim_IntList: _ac_reduction,
     aten.mean.dim: _ac_reduction,
+    aten.mean.default: _ac_reduction,
     **dict.fromkeys(_ADD_SUB_OPS, _ac_element_wise),
     aten.sigmoid.default: _ac_sigmoid,
     aten.sigmoid_.default: _ac_sigmoid,
 }
 
 
-class ACCounter(BaseCounter[int | float]):
+class ACCounter(_NetworkCounter):
     def __init__(
         self,
         extra_rules: dict[Any, Callable] | None = None,
@@ -95,6 +101,8 @@ class ACCounter(BaseCounter[int | float]):
         统计累加（AC）次数。AC 包括
         :class:`SynOpCounter <spikingjelly.activation_based.op_counter.synop.SynOpCounter>`
         统计的突触操作，也包括残差相加、池化和 BatchNorm 等算子中的加减法。
+        神经元内部的充电、发放和复位属于状态更新，不计入 AC。
+        OTTT 和 DPET 组合层中的突触投影仍计入。
 
         若推理时无需单独统计 BatchNorm，可将它融入前一层，
         或通过 ``extra_ignore_modules`` 忽略该模块。
@@ -118,7 +126,8 @@ class ACCounter(BaseCounter[int | float]):
         to count accumulations (ACs). The total includes the synaptic operations
         reported by :class:`SynOpCounter <spikingjelly.activation_based.op_counter.synop.SynOpCounter>`
         as well as additions and subtractions in residual connections, pooling
-        and BatchNorm.
+        and BatchNorm. Neuron state updates (charge, fire and reset) contribute
+        no ACs. The synaptic projections in OTTT and DPET layers still count.
 
         To exclude BatchNorm at inference, fuse it into the preceding layer
         or pass its type in ``extra_ignore_modules``.
