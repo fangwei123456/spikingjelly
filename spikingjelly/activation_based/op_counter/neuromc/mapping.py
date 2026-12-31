@@ -206,8 +206,8 @@ def _map_base_memory(fragment: _Fragment, config: MemoryHierarchyConfig):
         fragment.output_precision_bits,
         reg_o,
     )
-    add("reg", "wh2l", mac, fragment.output_precision_bits, reg_o)
-    add("reg", "wl2h", partial_elements, fragment.output_precision_bits, reg_o)
+    add("reg", "wh2l", partial_elements, fragment.output_precision_bits, reg_o)
+    add("reg", "wl2h", mac, fragment.output_precision_bits, reg_o)
     add(
         "sram",
         "rh2l",

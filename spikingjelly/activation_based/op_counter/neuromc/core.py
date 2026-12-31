@@ -13,7 +13,9 @@ from torch.overrides import resolve_name
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils.hooks import RemovableHandle
 
-from ...neuron.base_node import BaseNode
+from ...layer.container import SeqToANNContainer, StepModeContainer
+from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
+from ...neuron.lif import LIFNode, SimpleLIFNode
 from .._aten import (
     _REGISTERED_NEURON_STATES,
     _is_identity,
@@ -21,10 +23,12 @@ from .._aten import (
     _SIGNAL_OPS,
     _convolution_args,
     _matrix_args,
+    _spatial,
 )
 from ..base import (
     BaseCounter,
     EnergyModelInfo,
+    _NEURON_BASES,
     _exclude_dispatch,
     call_model,
 )
@@ -62,101 +66,23 @@ _ZIGZAG_SOURCE = (
     "712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag"
 )
 _NEUROMC_MODEL_INFO = EnergyModelInfo(
-    model_id="neuromc_712c66_runtime_v2",
+    model_id="neuromc_712c66_runtime_v3",
     fidelity="source-aligned",
     source_urls=(
         "https://doi.org/10.1038/s41467-026-70586-x",
         f"{_ZIGZAG_SOURCE}/classes/cost_model/cost_model.py#L942-L956",
+        f"{_ZIGZAG_SOURCE}/classes/cost_model/cost_model.py#L999-L1002",
+        f"{_ZIGZAG_SOURCE}/inputs/examples/hardware/aicore/aicore_be.py#L990-L1112",
         f"{_ZIGZAG_SOURCE}/inputs/examples/hardware/aicore/aicore_fe.py#L10-L26",
     ),
     technology_nm=32,
     precision="1-bit spikes and 16-bit values",
     scope=(
         "SpikingJelly FE/BE/WE mapping with NeuroMC simulator costs "
-        "(32 nm memory configuration). BatchNorm and optimizer costs "
-        "lack independent validation."
+        "(32 nm memory configuration). IF/LIF use the simulator's soma "
+        "template. SGD and the AdamW mapping are SpikingJelly estimates."
     ),
 )
-
-_EXTRA_RH2L_MULTIPLIER = {
-    "fp_yi1": 1,
-    "fp_u_l": 1,
-    "fp_s_l": 1,
-    "bp_conv_res": 1,
-    "bp_u_l_pre": 1,
-    "bp_s_l_pre": 1,
-    "bp_smask_l_pre": 1,
-    "bp_du_l_pre": 1,
-    "fp_bn_mean_v": 2,
-    "fp_bn_variance": 1,
-    "fp_bn_n": 1,
-    "fp_bn_sqrt": 1,
-    "fp_bn_xi_": 1,
-    "fp_bn_y": 1,
-    "fp_bn_b": 1,
-    "bp_bn_du_l_pre1": 2,
-    "bp_bn_sqrt": 2,
-    "bp_bn_y": 2,
-    "bp_bn_m": 3,
-    "bp_bn_n": 3,
-    "bp_bn_sigma_m": 1,
-    "bp_bn_sigma_n": 1,
-    "bp_bn_sigma_mn": 2,
-    "opt_y": 1,
-    "opt_b": 1,
-    "opt_w": 1,
-    "opt_dy": 1,
-    "opt_db": 1,
-    "opt_dw": 1,
-    "opt_v_y": 1,
-    "opt_v_b": 1,
-    "opt_v_w": 1,
-    "opt_s_y": 1,
-    "opt_s_b": 1,
-    "opt_s_w": 1,
-    "opt_vbc_y": 1,
-    "opt_vbc_b": 1,
-    "opt_vbc_w": 1,
-    "opt_sbc_y": 1,
-    "opt_sbc_b": 1,
-    "opt_sbc_w": 1,
-}
-
-_EXTRA_WL2H = {
-    "fp_yi1",
-    "fp_u_l",
-    "fp_s_l",
-    "fp_smask_l",
-    "fp_bn_mean_v",
-    "fp_bn_variance",
-    "fp_bn_n",
-    "fp_bn_sqrt",
-    "fp_bn_xi_",
-    "bp_u_l_pre",
-    "bp_du_l_pre",
-    "bp_bn_m",
-    "bp_bn_sigma_m",
-    "bp_bn_sigma_n",
-    "bp_bn_sigma_mn",
-    "bp_bn_dy",
-    "bp_bn_db",
-    "bp_bn_du_l_pre2",
-    "opt_v_y",
-    "opt_v_b",
-    "opt_v_w",
-    "opt_s_y",
-    "opt_s_b",
-    "opt_s_w",
-    "opt_vbc_y",
-    "opt_vbc_b",
-    "opt_vbc_w",
-    "opt_sbc_y",
-    "opt_sbc_b",
-    "opt_sbc_w",
-    "opt_y_updated",
-    "opt_b_updated",
-    "opt_w_updated",
-}
 
 _IGNORED_OP_PREFIXES = (
     "aten.detach",
@@ -407,37 +333,6 @@ def _tensor_numel(x: Any) -> int:
     return int(x.numel())
 
 
-def _tensor_layout(
-    x: torch.Tensor, module: nn.Module | None = None
-) -> tuple[int, int, int, tuple[int, ...]]:
-    step_mode = getattr(module, "step_mode", "s") if module is not None else "s"
-    if step_mode == "m":
-        if x.ndim < 3:
-            raise ValueError(
-                f"Expected multi-step tensor with shape [T, N, C, ...], got {tuple(x.shape)}."
-            )
-        t = int(x.shape[0])
-        b = int(x.shape[1])
-        c = int(x.shape[2])
-        spatial = tuple(int(v) for v in x.shape[3:])
-    else:
-        t = 1
-        b = int(x.shape[0]) if x.ndim > 0 else 1
-        if x.ndim >= 2:
-            c = int(x.shape[1])
-            spatial = tuple(int(v) for v in x.shape[2:])
-        else:
-            c = _tensor_numel(x)
-            spatial = ()
-    return t, b, c, spatial
-
-
-def _optimizer_param_count(fragment: _Fragment) -> int:
-    return fragment.loop_dims["K"] + (
-        fragment.loop_dims["FX"] * fragment.loop_dims["FY"] * fragment.loop_dims["C"]
-    )
-
-
 def _clear_existing_grads(model: nn.Module, optimizer: torch.optim.Optimizer | None):
     if optimizer is not None:
         optimizer.zero_grad(set_to_none=True)
@@ -493,6 +388,8 @@ class NeuroMCEnergyProfiler:
         卷积、线性层和 BatchNorm 的前向与梯度计算仅按 ATen 调用计数。
         每次神经元前向调用由实际派发的算子触发一条 ``soma.forward`` 记录。
         钩子提供 BatchNorm 时间维、神经元输出形状和胞体反向边界。
+        IF、LIF 和对应的 Simple 实现共用模拟器的胞体公式。遇到其他
+        ``BaseNode`` 或 ``SimpleBaseNode`` 类型时，前向调用会抛出 ``ValueError``。
 
         :param memory_config: 内存层次配置；``None`` 使用 ``neuromc_like_v1``
         :type memory_config: MemoryHierarchyConfig | None
@@ -509,6 +406,8 @@ class NeuroMCEnergyProfiler:
         operation triggers one ``soma.forward`` record per neuron call. Hooks
         supply BatchNorm time dimensions, neuron output shapes and the
         complete soma backward boundary.
+        IF, LIF and their Simple variants share the simulator's soma formula.
+        Executing other ``BaseNode`` or ``SimpleBaseNode`` types raises ``ValueError``.
 
         :param memory_config: Memory hierarchy configuration. ``None`` selects
             ``neuromc_like_v1``
@@ -531,7 +430,7 @@ class NeuroMCEnergyProfiler:
             tuple[int, int], tuple[RemovableHandle, list[tuple[str, int, bool]]]
         ] = {}
         self._bn_batches: list[tuple[nn.Module, tuple[int, int] | None]] = []
-        self._somas: list[tuple[BaseNode, _Fragment | None]] = []
+        self._somas: list[tuple[nn.Module, _Fragment | None]] = []
         self._fragments: list[_Fragment] = []
         self._bound_model: nn.Module | None = None
         self._capture = "model"
@@ -578,7 +477,7 @@ class NeuroMCEnergyProfiler:
 
         with ExitStack() as stack:
             for module in self._bound_model.modules():
-                if isinstance(module, BaseNode):
+                if isinstance(module, _NEURON_BASES):
                     stack.enter_context(
                         module.register_full_backward_hook(soma_backward)
                     )
@@ -590,9 +489,15 @@ class NeuroMCEnergyProfiler:
                             self._exit_soma, with_kwargs=True, always_call=True
                         )
                     )
-                if isinstance(module, (nn.BatchNorm1d, nn.BatchNorm2d)) and hasattr(
-                    module, "step_mode"
-                ):
+                if isinstance(
+                    module,
+                    (
+                        nn.BatchNorm1d,
+                        nn.BatchNorm2d,
+                        SeqToANNContainer,
+                        StepModeContainer,
+                    ),
+                ) and hasattr(module, "step_mode"):
                     stack.enter_context(
                         module.register_forward_pre_hook(
                             self._enter_bn, with_kwargs=True
@@ -620,7 +525,7 @@ class NeuroMCEnergyProfiler:
     def _enter_bn(self, module, args, kwargs):
         # Multi-step BatchNorm folds time into batch before ATen sees its input.
         x = args[0] if args else kwargs.get("x")
-        batch = None
+        batch = self._bn_batches[-1][1] if self._bn_batches else None
         if module.step_mode == "m" and torch.is_tensor(x) and x.ndim >= 2:
             batch = (x.shape[0], x.shape[1])
         self._bn_batches.append((module, batch))
@@ -749,6 +654,10 @@ class NeuroMCEnergyProfiler:
 
     def _enter_soma(self, module, args):
         if self._capture == "model" and self._stage_phase() == "forward":
+            if not isinstance(module, (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)):
+                raise ValueError(
+                    f"NeuroMC has no soma model for {type(module).__name__}."
+                )
             self._somas.append((module, None))
 
     def _exit_soma(self, module, args, kwargs, out):
@@ -764,15 +673,20 @@ class NeuroMCEnergyProfiler:
             return
         x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
         output = out[0] if isinstance(out, (tuple, list)) else out
-        t, batch, c, spatial = _tensor_layout(output, module)
-        event.input_numel = _tensor_numel(x)
-        event.output_numel = _tensor_numel(output)
-        event.loop_dims = self._make_loop_dims(
-            batch_size=batch,
-            time_steps=t,
-            channels_in=c,
-            channels_out=c,
-            oy=max(prod(spatial), 1),
+        event.input_numel = x.numel()
+        event.output_numel = output.numel()
+        event.loop_dims = self._soma_loop_dims(output, module)
+
+    def _soma_loop_dims(self, tensor, module):
+        multi = module.step_mode == "m"
+        shape = tensor.shape[1:] if multi else tensor.shape
+        channels = shape[1] if len(shape) > 1 else 1
+        return self._make_loop_dims(
+            batch_size=shape[0] if shape else 1,
+            time_steps=tensor.shape[0] if multi else 1,
+            channels_in=channels,
+            channels_out=channels,
+            oy=prod(shape[2:]),
             ox=1,
             fy=1,
             fx=1,
@@ -803,7 +717,7 @@ class NeuroMCEnergyProfiler:
 
     def _make_bn_forward_fragment(self, stage, x) -> _Fragment:
         batch = self._bn_batches[-1][1] if self._bn_batches else None
-        t, b = batch or (1, x.shape[0])
+        t, b = batch if batch and prod(batch) == x.shape[0] else (1, x.shape[0])
         c = x.shape[1]
         spatial_prod = prod(x.shape[2:])
         loop_dims = self._make_loop_dims(
@@ -842,25 +756,13 @@ class NeuroMCEnergyProfiler:
             grad_output[0] if isinstance(grad_output, (tuple, list)) else grad_output
         )
         tensor = grad_in if torch.is_tensor(grad_in) else grad_out
-        t, batch, c, spatial = _tensor_layout(tensor, module)
-        spatial_prod = max(prod(spatial), 1) if spatial else 1
-        loop_dims = self._make_loop_dims(
-            batch_size=batch,
-            time_steps=t,
-            channels_in=c,
-            channels_out=c,
-            oy=spatial_prod,
-            ox=1,
-            fy=1,
-            fx=1,
-        )
         return _Fragment(
             stage=stage,
             phase="backward",
             op_name="soma.backward",
             core_type="bp_grad",
             process_key="with_sg",
-            loop_dims=loop_dims,
+            loop_dims=self._soma_loop_dims(tensor, module),
             input_precision_bits=16,
             weight_precision_bits=16,
             output_precision_bits=16,
@@ -908,6 +810,9 @@ class NeuroMCEnergyProfiler:
                 self._somas[-1] = (module, event)
             if op in _REGISTERED_NEURON_STATES:
                 return
+            # Subtraction implements leak/reset. The surrogate returns a cast spike.
+            if op in {"aten.sub.Tensor", "aten.rsub.Scalar", "aten._to_copy.default"}:
+                self._pending_forward = out, event
         if phase == "backward":
             task = torch._C._current_graph_task_id()
             if task >= 0 and task not in self._pending_backwards:
@@ -927,6 +832,15 @@ class NeuroMCEnergyProfiler:
 
         if op in _AUXILIARY_ATEN_OPS or op.startswith(_IGNORED_OP_PREFIXES):
             return
+        if phase == "backward" and op in {
+            "aten.neg.default",
+            "aten.abs_.default",
+            "aten.neg_.default",
+            "aten.reciprocal.default",
+        }:
+            soma = self._matching_forward(torch._C._current_autograd_node())
+            if soma is not None and soma.process_key == "with_sg":
+                return
         recomputing = phase == "backward" and torch.is_grad_enabled()
         if op in {
             "aten.mm.default",
@@ -994,12 +908,21 @@ class NeuroMCEnergyProfiler:
                 raise ValueError(
                     "NeuroMC only supports non-transposed Conv1d and Conv2d."
                 )
+            ndim = w.ndim - 2
+            spatial = y.shape[-ndim:]
+            if backward:
+                # NeuroMC restores strided axes for both BE and WE.
+                stride = _spatial(args[4], ndim)
+                spatial = [
+                    i if s > 1 else o
+                    for i, o, s in zip(x.shape[-ndim:], spatial, stride, strict=True)
+                ]
             dims = self._make_loop_dims(
                 batch_size=x.shape[0] if x.ndim == w.ndim else 1,
                 channels_in=w.shape[1],
                 channels_out=w.shape[0],
-                oy=y.shape[-2] if w.ndim == 4 else y.shape[-1],
-                ox=y.shape[-1] if w.ndim == 4 else 1,
+                oy=spatial[0],
+                ox=spatial[1] if w.ndim == 4 else 1,
                 fy=w.shape[2],
                 fx=w.shape[3] if w.ndim == 4 else 1,
             )
@@ -1147,44 +1070,33 @@ class NeuroMCEnergyProfiler:
     def _extra_counts(self, fragment: _Fragment) -> dict[str, int]:
         counts = dict.fromkeys(_EXTRA_OP_COST_PJ, 0)
         ld = fragment.loop_dims
-        oyoxkbt = ld["OY"] * ld["OX"] * ld["K"] * ld["B"] * ld["T"]
-        oyoxcbt = ld["OY"] * ld["OX"] * ld["C"] * ld["B"] * ld["T"]
-        ct = ld["C"] * ld["T"]
-        if fragment.process_key == "with_opt":
-            kt = ld["K"]
-            fyfxkc = ld["FX"] * ld["FY"] * ld["C"]
-        else:
-            kt = ld["K"] * ld["T"]
-            fyfxkc = ld["FY"] * ld["FX"] * ld["K"] * ld["C"]
-
         if fragment.process_key == "with_sg":
+            n = fragment.output_numel
+            counts["mux"] = n
             if fragment.phase == "forward":
-                counts["mux"] += oyoxkbt
-                counts["add"] += oyoxkbt
-                counts["mul"] += oyoxkbt
-                counts["comp"] += oyoxkbt * 3
+                counts["add"] = counts["mul"] = n
+                counts["comp"] = 3 * n
             else:
-                counts["mux"] += oyoxcbt
-                counts["add"] += oyoxcbt * 2
-                counts["mul"] += oyoxcbt * 4
+                counts["add"] = 2 * n
+                counts["mul"] = 4 * n
         elif fragment.process_key == "with_bn":
+            n = fragment.input_numel
+            channels = ld["K"] * ld["T"]
             if fragment.phase == "forward":
-                counts["add"] += oyoxkbt * 3 + kt * 2
-                counts["mul"] += oyoxkbt * 3 + kt * 4
-                counts["sqrt"] += kt
-            else:
-                counts["add"] += oyoxcbt * 7
-                counts["mul"] += oyoxcbt * 3 + ct * 22
-                if fragment.conv_type == "without_bp_bn":
-                    counts["add"] = 0
-                    counts["mul"] = 0
+                counts["add"] = 3 * n + 2 * channels
+                counts["mul"] = 3 * n + 4 * channels
+                counts["sqrt"] = channels
+            elif fragment.conv_type != "without_bp_bn":
+                counts["add"] = 7 * n
+                counts["mul"] = 3 * n + 22 * channels
         elif fragment.process_key == "with_opt":
+            total_params = fragment.output_numel
             if fragment.op_name in {"adam", "adamw"}:
-                counts["add"] += 8 * kt + 4 * fyfxkc
-                counts["mul"] += 22 * kt + 11 * fyfxkc
-                counts["sqrt"] += 2 * kt + fyfxkc
+                # Each KT channel in the simulator contains two parameters (γ and β).
+                counts["add"] = 4 * total_params
+                counts["mul"] = 11 * total_params
+                counts["sqrt"] = total_params
             elif fragment.op_name == "sgd":
-                total_params = _optimizer_param_count(fragment)
                 counts["add"] += total_params
                 counts["mul"] += total_params
                 if fragment.optimizer_has_weight_decay:
@@ -1204,174 +1116,67 @@ class NeuroMCEnergyProfiler:
         if fragment.process_key == "with_nothing":
             return totals, energy
 
-        cfg = self.memory_config.memory_instances
-        ld = fragment.loop_dims
-        if fragment.process_key == "with_opt" and fragment.op_name == "sgd":
-            total_params = _optimizer_param_count(fragment)
-            total_bits = total_params * 32
-            sram_spec = cfg["sram_6MB"]
-            _accumulate_memory(
-                totals,
-                energy,
-                level="sram",
-                direction="rh2l",
-                bits=total_bits,
-                spec=sram_spec,
-                config=self.memory_config,
-            )
-            _accumulate_memory(
-                totals,
-                energy,
-                level="sram",
-                direction="rh2l",
-                bits=total_bits,
-                spec=sram_spec,
-                config=self.memory_config,
-            )
-            _accumulate_memory(
-                totals,
-                energy,
-                level="sram",
-                direction="wl2h",
-                bits=total_bits,
-                spec=sram_spec,
-                config=self.memory_config,
-            )
-            if (
-                fragment.optimizer_has_momentum
-                and fragment.optimizer_has_momentum_buffer
-            ):
-                _accumulate_memory(
-                    totals,
-                    energy,
-                    level="sram",
-                    direction="rh2l",
-                    bits=total_bits,
-                    spec=sram_spec,
-                    config=self.memory_config,
-                )
-            if fragment.optimizer_has_momentum:
-                _accumulate_memory(
-                    totals,
-                    energy,
-                    level="sram",
-                    direction="wl2h",
-                    bits=total_bits,
-                    spec=sram_spec,
-                    config=self.memory_config,
-                )
-            return totals, energy
-
-        scalar_counts = {
-            "OYOXKBT": ld["OY"] * ld["OX"] * ld["K"] * ld["B"] * ld["T"],
-            "KT": ld["K"] if fragment.process_key == "with_opt" else ld["K"] * ld["T"],
-            "OYOXCBT": ld["OY"] * ld["OX"] * ld["C"] * ld["B"] * ld["T"],
-            "CT": ld["C"] * ld["T"],
-            "FYFXKC": (
-                ld["FY"] * ld["FX"] * ld["C"]
-                if fragment.process_key == "with_opt"
-                else ld["FY"] * ld["FX"] * ld["K"] * ld["C"]
-            ),
-        }
-        variables: dict[str, tuple[str, int, str, str]] = {}
-        if fragment.process_key == "with_sg" and fragment.phase == "forward":
-            variables = {
-                "fp_yi1": ("OYOXKBT", 16, "reg_16b", "sram_fp_conv_out_xi"),
-                "fp_u_l": ("OYOXKBT", 16, "reg_16b", "sram_fp_soma_u"),
-                "fp_s_l": ("OYOXKBT", 1, "reg_1b", "sram_fp_soma_s"),
-                "fp_smask_l": ("OYOXKBT", 1, "reg_1b", "sram_fp_soma_smask"),
-            }
-        elif fragment.process_key == "with_sg" and fragment.phase == "backward":
-            variables = {
-                "bp_conv_res": ("OYOXCBT", 16, "reg_16b", "sram_bp_conv_out_res"),
-                "bp_u_l_pre": ("OYOXCBT", 16, "reg_16b", "sram_bp_grad_in_u"),
-                "bp_s_l_pre": ("OYOXCBT", 1, "reg_1b", "sram_bp_grad_in_s"),
-                "bp_smask_l_pre": ("OYOXCBT", 1, "reg_1b", "sram_bp_grad_in_smask"),
-                "bp_du_l_pre": ("OYOXCBT", 16, "reg_16b", "sram_bp_grad_out_du"),
-            }
-        elif fragment.process_key == "with_bn" and fragment.phase == "forward":
-            variables = {
-                "fp_bn_mean_v": ("KT", 16, "reg_16b", "sram_2MB"),
-                "fp_bn_variance": ("KT", 16, "reg_16b", "sram_2MB"),
-                "fp_bn_n": ("OYOXKBT", 16, "reg_16b", "sram_2MB"),
-                "fp_bn_sqrt": ("KT", 16, "reg_16b", "sram_2MB"),
-                "fp_bn_xi_": ("OYOXKBT", 16, "reg_16b", "sram_2MB"),
-                "fp_bn_y": ("KT", 16, "reg_16b", "sram_2MB"),
-                "fp_bn_b": ("KT", 16, "reg_16b", "sram_2MB"),
-            }
-        elif fragment.process_key == "with_bn" and fragment.phase == "backward":
-            variables = {
-                "bp_bn_du_l_pre1": ("OYOXCBT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_sqrt": ("CT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_y": ("CT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_m": ("OYOXCBT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_n": ("OYOXCBT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_sigma_m": ("CT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_sigma_n": ("CT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_sigma_mn": ("CT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_dy": ("CT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_db": ("CT", 16, "reg_16b", "sram_2MB"),
-                "bp_bn_du_l_pre2": ("OYOXCBT", 16, "reg_16b", "sram_2MB"),
-            }
-        elif fragment.process_key == "with_opt":
-            if fragment.op_name in {"adam", "adamw"}:
-                variables = {
-                    "opt_y": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_b": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_w": ("FYFXKC", 32, "reg_32b", "sram_6MB"),
-                    "opt_dy": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_db": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_dw": ("FYFXKC", 32, "reg_32b", "sram_6MB"),
-                    "opt_v_y": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_v_b": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_v_w": ("FYFXKC", 32, "reg_32b", "sram_6MB"),
-                    "opt_s_y": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_s_b": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_s_w": ("FYFXKC", 32, "reg_32b", "sram_6MB"),
-                    "opt_vbc_y": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_vbc_b": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_vbc_w": ("FYFXKC", 32, "reg_32b", "sram_6MB"),
-                    "opt_sbc_y": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_sbc_b": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_sbc_w": ("FYFXKC", 32, "reg_32b", "sram_6MB"),
-                    "opt_y_updated": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_b_updated": ("KT", 32, "reg_32b", "sram_6MB"),
-                    "opt_w_updated": ("FYFXKC", 32, "reg_32b", "sram_6MB"),
-                }
-
-        for variable_name, (
-            count_key,
-            bits_per_elem,
-            reg_name,
-            sram_name,
-        ) in variables.items():
-            total_bits = scalar_counts[count_key] * bits_per_elem
-            read_multiplier = _EXTRA_RH2L_MULTIPLIER.get(variable_name, 0)
-            for level, spec_name in (("reg", reg_name), ("sram", sram_name)):
-                spec = cfg[spec_name]
+        def charge(level, bank, **traffic):
+            spec = self.memory_config.memory_instances[bank]
+            for direction, bits in traffic.items():
                 _accumulate_memory(
                     totals,
                     energy,
                     level=level,
-                    direction="rh2l",
-                    bits=total_bits * read_multiplier,
+                    direction=direction,
+                    bits=bits,
                     spec=spec,
                     config=self.memory_config,
                 )
-                write_enabled = variable_name in _EXTRA_WL2H
-                if fragment.process_key == "with_sg" and fragment.phase == "backward":
-                    write_enabled = (
-                        level == "reg" and variable_name == "bp_du_l_pre"
-                    ) or (level == "sram" and variable_name == "bp_u_l_pre")
-                _accumulate_memory(
-                    totals,
-                    energy,
-                    level=level,
-                    direction="wl2h",
-                    bits=total_bits if write_enabled else 0,
-                    spec=spec,
-                    config=self.memory_config,
+
+        # Sum the pinned simulator's transfers within each physical memory bank.
+        n = fragment.output_numel
+        if fragment.process_key == "with_opt":
+            bits = 32 * n
+            if fragment.op_name == "sgd":
+                read = (2 + fragment.optimizer_has_momentum_buffer) * bits
+                written = (1 + fragment.optimizer_has_momentum) * bits
+            else:
+                # Parameter, gradient, two moments and two corrected moments.
+                read, written = 6 * bits, 5 * bits
+                charge(
+                    "reg", "reg_32b", rh2l=read, wh2l=read, rl2h=written, wl2h=written
                 )
+            charge("sram", "sram_6MB", rh2l=read, wl2h=written)
+        elif fragment.process_key == "with_bn":
+            dims = fragment.loop_dims
+            values = 16 * fragment.input_numel
+            channels = 16 * dims["K"] * dims["T"]
+            if fragment.phase == "forward":
+                read = 2 * values + 6 * channels
+                written = 2 * values + 3 * channels
+                # ZigZag logs three passes over fp_bn_xi but assigns no extra cost.
+                totals["reg"]["rh2l"] += 3 * values
+                totals["reg"]["wh2l"] += 3 * values
+                totals["sram"]["rh2l"] += 3 * values
+                # Scale and bias have no register fill in the FE transfer table.
+                fill, drain = read - 2 * channels, written
+            else:
+                read = 8 * values + 8 * channels
+                written = 2 * values + 5 * channels
+                fill, drain = read, written - values
+            charge("reg", "reg_16b", rh2l=read, wh2l=fill, rl2h=drain, wl2h=written)
+            charge("sram", "sram_2MB", rh2l=read, wl2h=written)
+        elif fragment.phase == "forward":
+            for bank in ("sram_fp_conv_out_xi", "sram_fp_soma_u"):
+                charge("sram", bank, rh2l=16 * n, wl2h=16 * n)
+            charge("sram", "sram_fp_soma_s", rh2l=n, wl2h=n)
+            charge("sram", "sram_fp_soma_smask", wl2h=n)
+            charge("reg", "reg_16b", rh2l=32 * n, wh2l=32 * n, rl2h=32 * n, wl2h=32 * n)
+            charge("reg", "reg_1b", rh2l=n, wh2l=n, rl2h=2 * n, wl2h=2 * n)
+        else:
+            # The BE trace at 712c66f records no transfer for bp_smask_l_pre.
+            charge("sram", "sram_bp_conv_out_res", rh2l=16 * n)
+            charge("sram", "sram_bp_grad_in_u", rh2l=16 * n, wl2h=16 * n)
+            charge("sram", "sram_bp_grad_in_s", rh2l=n)
+            charge("sram", "sram_bp_grad_out_du", rh2l=16 * n)
+            charge("reg", "reg_16b", rh2l=48 * n, wh2l=48 * n, rl2h=16 * n, wl2h=16 * n)
+            charge("reg", "reg_1b", rh2l=n, wh2l=n)
         return totals, energy
 
     def _validate_sgd_group(self, group: dict[str, Any]) -> None:
@@ -1692,7 +1497,8 @@ def estimate_neuromc_runtime_energy(
     :param loss_fn: 接收模型输出和目标张量，返回可反传的标量损失。默认
         ``None`` 时只执行前向。
     :type loss_fn: Callable | None
-    :param optimizer: 用于估算更新能耗的优化器。默认 ``None`` 时跳过该阶段。
+    :param optimizer: 用于估算更新能耗的优化器。只统计有梯度的参数。
+        Adam 和 AdamW 共用作者模拟器的更新公式，SGD 使用 SJ 公式。默认 ``None`` 时跳过。
     :type optimizer: torch.optim.Optimizer | None
     :param memory_config: 内存层次配置。默认 ``None`` 时使用默认配置。
     :type memory_config: MemoryHierarchyConfig | None
@@ -1718,8 +1524,9 @@ def estimate_neuromc_runtime_energy(
         ``None`` and is required only when computing a loss.
     :param loss_fn: Callable taking the model output and target and returning
         a differentiable scalar loss. The default ``None`` runs forward only.
-    :param optimizer: Optimizer for estimating update energy. The default
-        ``None`` skips this stage.
+    :param optimizer: Only parameters with gradients contribute. Adam and AdamW
+        use the simulator's update formula. SGD uses the SJ formula.
+        The default ``None`` skips this stage.
     :param memory_config: Memory hierarchy configuration. If ``None``, uses the default config
     :type model: ``nn.Module``
     :type inputs: Any

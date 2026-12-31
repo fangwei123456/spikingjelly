@@ -436,6 +436,23 @@ A neuron call produces one ``soma.forward`` entry with ``source="trace"``.
 This includes recognized opaque neuron operators. The full backward hook
 provides the soma gradient boundary, with ``source="module"``.
 
+For reports with model ID ``neuromc_712c66_runtime_v3``, use these assumptions.
+
+* IF, LIF, SimpleIF and SimpleLIF use one hardware soma and gradient formula.
+  The PyTorch instructions for a surrogate gradient carry no separate charge.
+  Executing other subclasses of the neuron bases raises an error.
+* In the authors' stride-two cases, both backward stages restore the input
+  grid. A 28×28 forward output can therefore correspond to a 56×56 grid for
+  the input and weight gradients.
+* Multi-step BatchNorm and BatchNorm inside ``SeqToANNContainer`` keep the
+  step count. Unfused BatchNorm uses the simulator's full formula in
+  training and evaluation.
+* Adam and AdamW share the
+  `update formula <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L999-L1002>`_.
+  Each scalar with a gradient costs four additions, eleven multiplications
+  and one square root regardless of tensor shape. SGD uses SpikingJelly's
+  estimate. Recompute older reports before comparing versions.
+
 The authors' ZigZag simulator takes static workloads and mappings.
 SpikingJelly applies a fixed 16×16 weight-stationary mapping to runtime tensor
 shapes and calculates each fragment's cost directly. The report uses
@@ -565,9 +582,10 @@ of 1 means the estimates agree at that percentile.
 * Both Lemaire calculations use observed input spikes for fully connected
   layers. Only the runtime estimate charges for resets in those layers.
   This accounts for the 24 cases with output spikes.
-* For NeuroMC, SpikingJelly estimates slightly less energy for all 262 forward
-  cases and slightly more for all 262 input gradients. All 262 weight
-  gradients agree at the precision of the CSV.
+* The archived NeuroMC results are from ``96af9648``. That revision
+  underestimated forward energy and overestimated input-gradient energy.
+  After correcting register and soma traffic, v3 matched the authors'
+  simulator at ``712c66f`` within ``1e-12`` relative error in all 786 cases.
 
 Kendall's tau-b compares pairwise order and Spearman's rho compares ranks.
 Both, along with the 95% bootstrap bounds for tau-b and log-Pearson r,

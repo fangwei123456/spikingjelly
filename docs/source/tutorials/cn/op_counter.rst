@@ -396,6 +396,19 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 ``soma.forward`` 记录，包括已识别的不透明神经元算子。胞体梯度由完整反向钩子
 确定边界，来源为 ``source="module"``。
 
+报告中的 ``neuromc_712c66_runtime_v3`` 采用以下口径。
+
+* IF、LIF、SimpleIF 和 SimpleLIF 使用同一套硬件胞体和梯度公式。
+  代理梯度的具体 PyTorch 指令不另计价。执行其他基类神经元时会报错。
+* 在作者步长为 2 的卷积案例中，反向阶段恢复输入的空间尺寸。
+  例如，前向输出为 28×28 时，输入梯度和权重梯度按 56×56 的网格计算。
+* 多步 BatchNorm 和 ``SeqToANNContainer`` 内的 BatchNorm 都保留时间步数。
+  未折叠的 BatchNorm 在训练和推理时都按模拟器的完整公式计价。
+* Adam 和 AdamW 共用
+  `更新公式 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L999-L1002>`_。
+  每个有梯度的标量计 4 次加法、11 次乘法和 1 次开方，与参数形状无关。
+  SGD 沿用 SpikingJelly 的估算。与旧报告比较前，请用同一版本重算。
+
 作者的 ZigZag 模拟器读取静态工作负载和映射。SpikingJelly 根据运行时张量形状
 应用固定的 16×16 权重驻留映射，直接计算各片段的成本。报告里的
 ``technology_nm=32`` 来自模拟器的存储配置，论文中的 28 nm 用于 RTL 评估。
@@ -505,8 +518,9 @@ NeuroMC 参考值。三组对照检查公式和实现的一致性，不涉及硬
 
 * Lemaire 的参考值和运行时估计都按实际输入脉冲数计算全连接层的突触累加。
   只有运行时估计计入全连接层的复位成本，因此有输出脉冲的 24 个案例存在差异。
-* NeuroMC 的 262 个前向案例中，SpikingJelly 的估计都略低于参考值。
-  262 个输入梯度案例的估计都略高。262 个权重梯度案例在 CSV 精度下逐项一致。
+* 表中 NeuroMC 数据来自提交 ``96af9648``。旧版前向估计略低，输入梯度估计略高。
+  v3 修正寄存器和胞体访存后，用作者模拟器 ``712c66f`` 复测这 786 个案例，
+  每个案例的相对误差都小于 ``1e-12``。
 
 Kendall tau-b 比较成对案例的顺序，Spearman rho 比较名次。这两项、tau-b 的
 95% 自助法区间端点和 log-Pearson r 在三组结果中保留两位小数后均为 1.00。
