@@ -119,8 +119,10 @@ The first eligible dispatch inside a neuron call (`node(x)` or
 active on entry. Hooks and functional-forward observers supply the final output
 or state sizes. Match nested calls in stack order.
 
-`NeuronStateCounter` tracks forward tensor state in `BaseNode` and `SimpleBaseNode`,
-ignoring autograd backward operations.
+`NeuronStateCounter` tracks forward tensor state in `BaseNode` and `SimpleBaseNode`
+during module calls (`node(x)`), ignoring autograd backward operations. Explicit-state
+`node.functional_forward(...)` calls are tracked by `ActiveModuleTracker`, logical
+memory, Simple Energy, Lemaire, SpikeSim and NeuroMC, not by `NeuronStateCounter`.
 Several primitive operations can access the same voltage within a step.
 The counter recognizes `full_like` as voltage initialization. Custom neurons
 that also allocate scratch tensors this way can supply `extra_state_rules`.
@@ -306,7 +308,7 @@ Both estimate forward inference only.
 - ATen also owns BatchNorm costs. Multi-step module hooks supply the time and
   batch dimensions before flattening. A backward node reuses its own recorded
   forward, so different backward orders and retained graphs preserve precision.
-  `SeqToANNContainer`, `TLastSeqToANNContainer`, stateless `StepModeContainer`,
+  `SeqToANNContainer`, stateless `StepModeContainer`,
   `ThresholdDependentBatchNorm*` and `TemporalEffectiveBatchNorm*` supply the
   same dimensions. Unfused evaluation BN uses the training formula because the
   simulator has no separate inference formula. Both `native_batch_norm` and

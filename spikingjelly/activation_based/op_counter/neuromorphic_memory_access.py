@@ -37,6 +37,7 @@ class _StateCall:
     steps: int
     op: Any = None
     tensor_bytes: tuple[int, ...] | None = None
+    explicit_states: tuple[Any, ...] | None = None
 
 
 def _resolve_state_events(counter):
@@ -78,13 +79,23 @@ class _MemoryMode(DispatchCounterMode):
         def observe_state(module, inputs):
             if module not in neurons:
                 return None
-            if self._active_states and self._active_states[-1][0] is module:
-                return None
-            self._enter_state(module, inputs, {})
+            delegating = bool(
+                self._active_states and self._active_states[-1][0] is module
+            )
+            if not delegating:
+                self._enter_state(module, inputs, {})
+            call = self._active_states[-1][1]
 
             def finish(result):
                 outputs, states = result if result is not None else (None, None)
-                self._exit_state(module, inputs, outputs, states)
+                local_states = (
+                    states[: len(module._memories)] if states is not None else None
+                )
+                if delegating:
+                    if call is not None and local_states is not None:
+                        call.explicit_states = local_states
+                    return
+                self._exit_state(module, inputs, outputs, local_states)
 
             return finish
 
@@ -130,6 +141,8 @@ class _MemoryMode(DispatchCounterMode):
                 type(module).__name__, "interrupted state update", call.scopes
             )
             return
+        if states is None:
+            states = call.explicit_states
         state_values = module.memories() if states is None else states
         call.tensor_bytes = tuple(
             dense_bytes(t) for t in state_values if torch.is_tensor(t)

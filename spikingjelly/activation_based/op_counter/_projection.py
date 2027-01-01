@@ -45,11 +45,8 @@ class _Projection:
     @cached_property
     def weight_uses(self):
         if self.conv:
-            ref = self.x if self.conv.transposed else self.out
-            channel = ref.ndim - self.w.ndim + 1
-            sites = prod(ref.shape[:channel]) * prod(ref.shape[channel + 1 :])
-        else:
-            sites = self.x.shape[-2] if self.w.ndim == 3 else prod(self.x.shape[:-1])
+            return self.conv.weight_uses(self.out)
+        sites = self.x.shape[-2] if self.w.ndim == 3 else prod(self.x.shape[:-1])
         return active_element_count(self.w) * sites
 
     def macs(self):

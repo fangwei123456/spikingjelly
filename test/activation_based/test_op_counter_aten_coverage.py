@@ -739,6 +739,29 @@ def test_conv_transpose_dense_uses_exclude_clipped_padding(conv_cls, ndim):
         loss.backward()
     assert bw_flops.get_total() == 2 * flops.get_total()
 
+    # Binary weight + dense input must also exclude clipped padding taps.
+    torch.manual_seed(0)
+    with torch.no_grad():
+        conv.weight.copy_((torch.rand_like(conv.weight) > 0.4).float())
+    syn_w = op_counter.SynOpCounter()
+    with op_counter.DispatchCounterMode([syn_w]):
+        conv(x_dense)
+    expected_w = int(
+        getattr(F, f"conv_transpose{ndim}d")(
+            torch.ones_like(x_dense),
+            conv.weight,
+            None,
+            conv.stride,
+            conv.padding,
+            conv.output_padding,
+            conv.groups,
+            conv.dilation,
+        )
+        .sum()
+        .item()
+    )
+    assert syn_w.get_total() == expected_w
+
 
 def test_scaled_addmm_with_two_binary_operands_reports_zero_synops():
     synop = op_counter.SynOpCounter()

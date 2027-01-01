@@ -1399,6 +1399,75 @@ def test_simple_energy_functional_forward_matches_module_call(step_mode, shape):
     assert actual.counts["neuron_state_read_bytes"] > 0
 
 
+def test_simple_energy_composite_and_delegating_functional_forward_state_bytes():
+    class Composite(neuron.BaseNode):
+        def __init__(self):
+            super().__init__(v_threshold=1.0, v_reset=0.0, step_mode="s")
+            self.child = neuron.LIFNode(step_mode="s")
+
+        def neuronal_charge(self, x):
+            self.v = self.v + x
+
+        def single_step_forward(self, x):
+            s = self.child(x)
+            if isinstance(self.v, float):
+                self.v = torch.full_like(s, self.v)
+            self.v = self.v + s
+            return s
+
+        def materialize_states(self, inputs, states, step_mode):
+            own = super().materialize_states(inputs, states[:1], step_mode)
+            return (*own, *states[1:])
+
+        def single_step_functional_forward(self, inputs, states, **kwargs):
+            x = inputs[0]
+            v, cv = states
+            (s,), (cv2,) = self.child.functional_forward((x,), (cv,))
+            return (s,), (v + s, cv2)
+
+    class CompositeCaller(nn.Module):
+        def __init__(self, use_ff: bool):
+            super().__init__()
+            self.comp = Composite()
+            self.use_ff = use_ff
+
+        def forward(self, x):
+            if self.use_ff:
+                (s,), _ = self.comp.functional_forward((x,), (0.0, 0.0))
+                return s
+            return self.comp(x)
+
+    x = torch.ones(2, 3)
+    ref = op_counter.estimate_simple_energy(
+        CompositeCaller(False).eval(),
+        x,
+        config=op_counter.SimpleEnergyConfig(strict=True),
+    )
+    actual = op_counter.estimate_simple_energy(
+        CompositeCaller(True).eval(),
+        x,
+        config=op_counter.SimpleEnergyConfig(strict=True),
+    )
+    assert actual.counts == ref.counts
+    assert actual.counts["neuron_state_read_bytes"] == 2 * x.nbytes
+
+    class DelegatingNode(neuron.IFNode):
+        def forward(self, x):
+            (s,), _ = self.functional_forward((x,), (0.0,))
+            return s
+
+    delegating = DelegatingNode().eval()
+    plain = neuron.IFNode().eval()
+    r_del = op_counter.estimate_simple_energy(
+        delegating, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    r_plain = op_counter.estimate_simple_energy(
+        plain, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert r_del.counts == r_plain.counts
+    assert r_del.counts["neuron_state_read_bytes"] == x.nbytes
+
+
 def test_cudnn_batch_norm_matches_native_batch_norm_for_mac_and_ac():
     aten = torch.ops.aten
     x = torch.randn(2, 4, 3, 3)

@@ -18,11 +18,7 @@ from ...layer.bn import (
     _TemporalEffectiveBatchNormBase,
     _ThresholdDependentBatchNormBase,
 )
-from ...layer.container import (
-    SeqToANNContainer,
-    StepModeContainer,
-    TLastSeqToANNContainer,
-)
+from ...layer.container import SeqToANNContainer, StepModeContainer
 from .._aten import (
     _REGISTERED_NEURON_STATES,
     _is_identity,
@@ -523,7 +519,6 @@ class NeuroMCEnergyProfiler:
                 ) or isinstance(
                     module,
                     (
-                        TLastSeqToANNContainer,
                         _ThresholdDependentBatchNormBase,
                         _TemporalEffectiveBatchNormBase,
                     ),
@@ -560,9 +555,7 @@ class NeuroMCEnergyProfiler:
         x = args[0] if args else kwargs.get("x", kwargs.get("x_seq"))
         batch = self._bn_batches[-1][1] if self._bn_batches else None
         if torch.is_tensor(x) and x.ndim >= 2:
-            if isinstance(module, TLastSeqToANNContainer):
-                batch = (x.shape[-1], x.shape[0])
-            elif (
+            if (
                 isinstance(
                     module,
                     (_ThresholdDependentBatchNormBase, _TemporalEffectiveBatchNormBase),
@@ -992,6 +985,8 @@ class NeuroMCEnergyProfiler:
             "aten.native_batch_norm_backward.default",
             "aten.cudnn_batch_norm_backward.default",
         }:
+            # cudnn_batch_norm_backward has a different input arg layout from
+            # native_batch_norm_backward; rely only on the autograd node and out[0].
             forward = self._matching_forward(torch._C._current_autograd_node())
             if forward is None or forward.process_key != "with_bn":
                 self._incomplete = "BatchNorm backward without a matching forward"

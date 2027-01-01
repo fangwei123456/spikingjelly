@@ -206,7 +206,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `ActiveModuleTracker`, Simple Energy, logical memory and Lemaire now observe `node.functional_forward(...)`, preventing neuron arithmetic from inflating network ACs or dropping state traffic.
 - Lemaire and SpikeSim reject non-binary LIF subclasses (`LIAFNode`, `ILIFNode`) and `spiking=False` surrogates; Lemaire now supports `SimpleIFNode` and `SimpleLIFNode`.
 - `estimate_neuromc_runtime_energy` exempts loss-owned backward nodes for arbitrary losses (e.g. `CrossEntropyLoss`, `L1Loss`), preserves multi-step dimensions for `tdBN`/`TEBN`, and handles CUDA `cudnn_batch_norm` alongside `MAC`/`AC`/Simple counters.
-- `ConvTranspose` dense FLOP/MAC counts now exclude clipped padding taps, `NeuronStateCounter` ignores backward ops, and scaled binary `addmm` reports zero SynOps.
+- `ConvTranspose` dense and binary-weight counts now exclude clipped padding taps, `NeuronStateCounter` ignores backward ops, and scaled binary `addmm` reports zero SynOps.
 
 #### spikingjelly.activation_based.neuron
 
