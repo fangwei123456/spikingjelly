@@ -384,3 +384,18 @@ operations from the dispatcher. Raw dispatch checks each counter's rule table.
 With `strict=False`, inspect `mode.get_unsupported(counter)`. Each estimator
 checks its own scope. NeuroMC rejects unsupported runtime operations and
 returns no partial result.
+
+## Comparing estimates
+
+Keep the pinned simulator comparisons and the 28 random configurations
+as regression data. The [MNIST replay](../../benchmark/energy_model_mnist.py)
+uses fixed FP32 weights, one sample per sequence and the same Conv2d + IF
+inputs for all five estimators. Reset between images and preserve voltage
+within each sequence. Exclude the classifier from every estimate.
+
+Rank samples at fixed T. Report the absolute gap to Simple, the first
+stage's share of total energy and the ranking after dropping that stage.
+Use `NA` for undefined correlations when all images tie. Archive one row
+per estimator and step count in µJ per image. The runner writes per-image
+stage costs in pJ locally. Agreement between models does not establish
+accuracy on hardware.

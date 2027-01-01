@@ -126,6 +126,7 @@ spikingjelly.activation_based.op_counter
 
 - ``BaseCounter`` and ``ModuleCounter`` now preserve fractional increments. Return ``tensor.item()`` for a scalar tensor or use ``int()`` to keep truncating each increment.
 - Declare ``metric_names`` on a counter subclass to sum several metrics separately. ``get_total(scope)`` returns totals for one module and defaults to ``"Global"``.
+- The energy tutorial compares five estimators on three trained MNIST spiking stages and includes weights and a summary for 2, 4 and 8 steps.
 - **Breaking change** — ``NeuronStateCounter``, ``NeuromorphicMemoryAccessCounter`` and ``SpikeSimCounter`` now return named totals. Read ``get_total()[metric]`` or ``get_counts()[scope][op][metric]`` and return dictionaries from custom rules.
 - ``NeuroMCEnergyProfiler`` no longer inherits from ``ModuleCounter``. Use its profiling context to collect forward, backward and optimizer costs.
 - **Breaking change** — ``SimpleEnergyProfiler`` replaces ``mac_counter``, ``ac_counter``, ``synop_counter`` and ``memory_counter`` with ``counter``. Use ``profiler.counter.get_total()`` for raw totals and ``profiler.counter.get_counts()`` for per-operator counts.

@@ -25,7 +25,7 @@ from scipy.stats import kendalltau, pearsonr, spearmanr
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from spikingjelly.activation_based import neuron, op_counter
+from spikingjelly.activation_based import layer, neuron, op_counter
 
 
 OUTPUT_DIR = ROOT / "docs/source/_static/tutorials/op_counter"
@@ -660,13 +660,15 @@ def _cross_validation_networks():
 
 def _estimate_cross_stage(conv: nn.Conv2d, inputs: torch.Tensor) -> dict[str, float]:
     def stage():
-        model = nn.Sequential(copy.deepcopy(conv), neuron.IFNode()).eval()
-        for parameter in model.parameters():
-            parameter.requires_grad_(False)
-        return model
+        # A 5D Conv2d input is [T, B, C, H, W]. Keep voltage between its steps.
+        container = layer.MultiStepContainer if inputs.ndim == 5 else nn.Sequential
+        model = container(copy.deepcopy(conv), neuron.IFNode())
+        return model.eval().requires_grad_(False)
 
     return {
-        "Simple": op_counter.estimate_simple_energy(stage(), inputs).energy_total_pj,
+        "Simple": op_counter.estimate_simple_energy(
+            stage(), inputs, config=op_counter.SimpleEnergyConfig(strict=True)
+        ).energy_total_pj,
         "Lemaire": op_counter.estimate_lemaire_energy(stage(), inputs).total_pj,
         "NeuroMC": op_counter.estimate_neuromc_runtime_energy(
             stage(), inputs
@@ -684,12 +686,18 @@ def _estimate_cross_stage(conv: nn.Conv2d, inputs: torch.Tensor) -> dict[str, fl
 
 def _energy_model_cross_validation() -> list[dict[str, Any]]:
     rows = []
+    silent = later = 0
+    first_shares = []
     for case_id, family, image_size, model, inputs in _cross_validation_networks():
-        totals = {name: 0.0 for name in CROSS_ESTIMATORS}
         stages = _capture_conv2d_stages(model, inputs)
-        for conv, stage_inputs in stages:
+        totals = _estimate_cross_stage(*stages[0])
+        first = totals["Simple"]
+        later += len(stages) - 1
+        for conv, stage_inputs in stages[1:]:
+            silent += int(stage_inputs.count_nonzero()) == 0
             for name, value in _estimate_cross_stage(conv, stage_inputs).items():
                 totals[name] += value
+        first_shares.append(first / totals["Simple"])
         rows.append(
             {
                 "case_id": case_id,
@@ -699,6 +707,10 @@ def _energy_model_cross_validation() -> list[dict[str, Any]]:
                 **totals,
             }
         )
+    print(
+        f"Zero inputs after the first stage {silent}/{later}. "
+        f"Simple first-stage share {min(first_shares):.1%} to {max(first_shares):.1%}."
+    )
     return rows
 
 

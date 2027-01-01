@@ -1,0 +1,16 @@
+steps,estimator,mean_uJ,without_first_uJ,mean_abs_gap_vs_simple_uJ,first_stage_pct,tau_b_vs_simple,tau_b_without_first
+2,Simple,9.380,5.493,0.000,41.4,1.0000,1.0000
+2,Lemaire,1.562,1.301,7.818,16.7,0.9535,0.9535
+2,NeuroMC,1.270,0.683,8.111,46.2,NA,NA
+2,SpikeSim dense,0.487,0.162,8.893,66.7,NA,NA
+2,SpikeSim event,0.417,0.092,8.963,77.9,0.7660,0.7660
+4,Simple,21.419,13.645,0.000,36.3,1.0000,1.0000
+4,Lemaire,4.348,3.824,17.071,12.1,0.9496,0.9500
+4,NeuroMC,2.539,1.365,18.880,46.2,NA,NA
+4,SpikeSim dense,0.974,0.325,20.445,66.7,NA,NA
+4,SpikeSim event,0.885,0.235,20.534,73.4,0.7681,0.7681
+8,Simple,45.595,30.047,0.000,34.1,1.0000,1.0000
+8,Lemaire,9.753,8.703,35.842,10.8,0.9463,0.9463
+8,NeuroMC,5.079,2.730,40.516,46.2,NA,NA
+8,SpikeSim dense,1.949,0.650,43.646,66.7,NA,NA
+8,SpikeSim event,1.803,0.504,43.792,72.1,0.7552,0.7552

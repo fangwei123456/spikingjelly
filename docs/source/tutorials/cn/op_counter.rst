@@ -24,6 +24,11 @@ English version: :doc:`../en/op_counter`
 多个计数器可以观察同一次执行。每个算子同时记在 ``Global`` 和各级模块作用域中，
 取总量时直接读取 ``Global``。前向传播可能更新神经元状态和训练缓冲区。
 
+每条独立序列开始前用 ``functional.reset_net(model)`` 重置网络状态。
+分段处理同一条数据流时，保留段间状态。用 ``counter.reset()`` 单独清空累计计数。
+遇到零计数时，先在 ``counter.get_counts()`` 中查找对应的层和算子。
+``mode.get_unsupported(counter)`` 只列出该计数器在最近一次上下文中跳过的操作。
+
 基础计数工作流
 ++++++++++++++++++++++++
 
@@ -45,7 +50,7 @@ English version: :doc:`../en/op_counter`
 
     import torch
     import torch.nn as nn
-    from spikingjelly.activation_based import neuron, op_counter
+    from spikingjelly.activation_based import functional, neuron, op_counter
 
     model = nn.Sequential(
         nn.Linear(8, 16, bias=False),
@@ -58,15 +63,16 @@ English version: :doc:`../en/op_counter`
     mem_counter = op_counter.MemoryAccessCounter()
     state = op_counter.NeuronStateCounter()
 
+    functional.reset_net(model)
     with op_counter.DispatchCounterMode(
-        [flop_counter, mem_counter, state],
-        strict=False,
-    ):
+        [flop_counter, mem_counter, state], strict=False
+    ) as mode:
         _ = model(x)
 
     print("FLOPs:", flop_counter.get_total())
     print("Memory access (bytes):", mem_counter.get_total())
-    print("Global FLOP record:", flop_counter.get_counts()["Global"])
+    print("First layer FLOPs:", flop_counter.get_total("Sequential.0"))
+    print("Skipped by FlopCounter:", mode.get_unsupported(flop_counter))
     print(state.get_total("Sequential.1")["state_reads"])
     print(state.get_projection_counts()["Global"]["potential_buffer_bytes"])
 
@@ -105,8 +111,6 @@ English version: :doc:`../en/op_counter`
 .. code-block:: python
 
     memory_counter = op_counter.NeuromorphicMemoryAccessCounter()
-    from spikingjelly.activation_based import functional
-
     functional.reset_net(model)
     with op_counter.ModuleCounterMode(
         [memory_counter], model=model, strict=True
@@ -310,6 +314,9 @@ Lemaire 估计器还会计入寻址和神经元状态：
    * - SpikeSim event
      - 同上，传入 ``config=SpikeSimEnergyConfig(activity_mode="event")``
      - 按 SpikingJelly 的分块活动量估算 Conv2d 推理
+
+比较两个网络时固定时间步、批大小、精度和执行模式。按输入区分脉冲和稠密计算时，
+同一批中只要有一个非二元值，就可能让整次投影按稠密计算计价。
 
 报告中的 ``model_info`` 记录模型 ID、出处、工艺、精度和适用范围。
 ``fidelity`` 说明公式与来源的关系，详见下文的模型来源。比较能耗时，请使用
@@ -579,8 +586,11 @@ Kendall tau-b 比较成对案例的顺序，Spearman rho 比较名次。这两�
 
 这些案例未独立验证 NeuroMC 的 BatchNorm 和优化器成本、Simple Energy 或 SpikeSim event。
 
-真实网络交叉比较
-----------------
+随机初始化网络的单步回归
+---------------------------
+
+每组配置用一个随机样本运行一步。首层之后的 596 次卷积中，535 次输入全零。
+首层占 Simple 总能耗的 73.4% 至 96.7%。这组实验比较网络配置，下一节固定网络比较不同图片。
 
 脚本在 32、40、48、56 四种输入边长下运行 VGG-11/13/16/19 和 SEW-ResNet-18/34/50，
 共 28 组配置。VGG 不使用 BatchNorm，SEW-ResNet 使用恒等归一化。脚本提取各层
@@ -595,11 +605,11 @@ Spikformer 的注意力和多层感知机主要使用 Conv1d，超出了 SpikeSi
    SpikeSim dense 为 ``0.74``，与 SpikeSim event 为 ``0.63``。这些差异来自访存、
    硬件映射和稀疏活动假设，不表示某个模型更准确。
 
-图中还列出了 Spearman rho 和 log-Pearson ``r``。排序接近的模型可能给出
-相差很大的绝对能耗。各配置的结果见
+图中还列出了 Spearman rho 和 log-Pearson ``r``。各配置的历史估计值见
 :download:`交叉比较 CSV <../../_static/tutorials/op_counter/energy_model_cross_validation.csv>`。
+用 NeuroMC v3 复算时，28 组总能耗相对归档的变化都小于 0.021%，排序不变。
 
-在仓库根目录运行以下命令可复现基准。
+在仓库根目录运行以下命令会重写上述两份 CSV 和相关性图。
 
 .. code-block:: bash
 
@@ -608,3 +618,48 @@ Spikformer 的注意力和多层感知机主要使用 Conv1d，超出了 SpikeSi
         --neuromc-root /path/to/NeuroMC
 
 脚本需要上文指定的 SpikeSim 和 NeuroMC 提交，CI 不运行这项基准。
+
+训练后的多步 MNIST 网络
+--------------------------
+
+网络由三段 Conv2d + IF 和一个全连接分类器组成。用
+`MNIST 训练集 <https://raw.githubusercontent.com/pytorch/vision/v0.27.0/torchvision/datasets/mnist.py>`_
+的 60,000 张图训练 3 轮，每张图输入 4 步，随机种子为 2026。
+在全部 10,000 张测试图上，2、4、8 步的准确率分别为 97.29%、97.44%、97.36%。
+
+能耗实验固定 :download:`训练权重 <../../_static/tutorials/op_counter/mnist_if.npz>`，
+按测试集顺序每类取前 10 张图。每次将一张图的像素除以 255，重复输入同一帧，
+序列内保留膜电位，换图前重置。五种估计器分别回放相同的三段 Conv2d + IF，
+不计最后的分类器。4 步时三层平均发放率为 17.33%、19.17%、30.53%。
+
+.. csv-table:: 4 步时每条序列的平均能耗（µJ）
+   :header: 模型, 三层, 去首层, 绝对差, 首层占比, τ, 去首层 τ
+
+   Simple, 21.419, 13.645, 0, 36.3%, 1.0000, 1.0000
+   Lemaire, 4.348, 3.824, 17.071, 12.1%, 0.9496, 0.9500
+   NeuroMC, 2.539, 1.365, 18.880, 46.2%, —, —
+   SpikeSim dense, 0.974, 0.325, 20.445, 66.7%, —, —
+   SpikeSim event, 0.885, 0.235, 20.534, 73.4%, 0.7681, 0.7681
+
+“去首层”只扣除首层能耗，后两层仍接收原来的脉冲。首层占比为 100 张图的首层能耗
+之和除以三层能耗之和。计算绝对差时，先逐图比较三层总能耗与 Simple 的估计值，
+再对差值取绝对值并求平均。
+τ 是与 Simple 的 Kendall tau-b，比较固定步数下 100 张图的能耗排序。
+横线（CSV 中为 ``NA``）表示所有图片并列，无法计算 τ。
+
+例如，Simple 和 Lemaire 对图片的排序很接近，但 Simple 的平均估计值约为 Lemaire 的 4.9 倍。
+这里用 Simple 作比较基准，模型间的差额不能用作硬件测量误差。
+
+:download:`能耗汇总 CSV <../../_static/tutorials/op_counter/energy_mnist_summary.csv>`
+包含 2、4、8 步的结果，每种估计器在每个步数下占一行，共 15 行。
+后两层的 600 条输入序列均有脉冲。复测使用提交 ``cdc4f654``、NeuroMC v3、
+PyTorch 2.12.0、CPU FP32，批大小为 1。
+
+.. code-block:: bash
+
+    uv run python benchmark/energy_model_mnist.py --data-root ./data
+
+脚本会下载缺少的数据，在 ``benchmark/output/energy_mnist/`` 下生成
+``energy_mnist_summary.csv`` 和 ``energy_mnist.csv``。前者是汇总表，
+后者保留 900 行逐图、逐层明细，包括输入非零数、输出脉冲数和能耗（pJ）。
+加 ``--train`` 可重训权重。跨版本比较时请沿用归档权重。
