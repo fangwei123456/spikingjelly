@@ -465,7 +465,8 @@ For neurons registered in the model, ``node(x)`` and ``node.functional_forward(.
 each produce one ``soma.forward`` entry (``source="trace"``). A loss can use the spikes,
 the final voltage or the recorded voltage sequence. Each backward pass
 charges ``soma.backward`` (``source="module"``) once per call, even when
-the loss uses several of these tensors.
+the loss uses several of these tensors. If ``torch.autograd.grad(loss, spike)``
+stops at the output spike, the soma backward node never runs and adds no cost.
 
 For reports with model ID ``neuromc_712c66_runtime_v3``, use these assumptions.
 

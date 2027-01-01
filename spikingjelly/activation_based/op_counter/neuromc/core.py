@@ -693,34 +693,35 @@ class NeuroMCEnergyProfiler:
         event.output_numel = output.numel()
         event.loop_dims = self._soma_loop_dims(output, module)
 
-        def soma_backward(grad):
-            if self._capture == "model":
-                self._fragments.append(
-                    replace(
-                        event,
-                        stage=self._current_stage(),
-                        phase="backward",
-                        op_name="soma.backward",
-                        core_type="bp_grad",
-                        output_precision_bits=16,
-                        b_type=0,
-                        t_type=0,
-                        source="module",
-                    )
-                )
+        counted_tasks = set()
 
-        # A loss can use any combination of spikes, final voltage and voltage trace.
+        def soma_backward(_grad_inputs, _grad_outputs):
+            task = torch._C._current_graph_task_id()
+            if self._capture != "model" or task in counted_tasks:
+                return
+            counted_tasks.add(task)
+            self._fragments.append(
+                replace(
+                    event,
+                    stage=self._current_stage(),
+                    phase="backward",
+                    op_name="soma.backward",
+                    core_type="bp_grad",
+                    output_precision_bits=16,
+                    b_type=0,
+                    t_type=0,
+                    source="module",
+                )
+            )
+
+        # Tensor hooks also fire when autograd.grad stops at the output.
         voltages = (
             (module.v, getattr(module, "v_seq", None)) if states is None else states[:1]
         )
-        tensors = tuple(
-            t for t in (output, *voltages) if torch.is_tensor(t) and t.requires_grad
-        )
-        if tensors:
-            handle = torch.autograd.graph.register_multi_grad_hook(
-                tensors, soma_backward, mode="any"
-            )
-            self._contexts.callback(handle.remove)
+        for tensor in (output, *voltages):
+            if torch.is_tensor(tensor) and tensor.grad_fn is not None:
+                handle = tensor.grad_fn.register_hook(soma_backward)
+                self._contexts.callback(handle.remove)
 
     def _soma_loop_dims(self, tensor, module):
         multi = module.step_mode == "m"

@@ -311,11 +311,12 @@ Both estimate forward inference only.
   IF, LIF and their Simple variants share the simulator's [fixed LIF
   formula][neuromc-code]. Other neuron families derived from the two base
   classes raise when called. Network MACs exclude the soma update.
-- A backward pass through spikes, final voltage or a recorded voltage trace
-  charges `soma.backward` once per call, even when the loss uses several of
-  them. It keeps `source="module"`. Checkpoint replay can supply new gradient
-  hooks without charging another forward. Only the matching reset and
-  surrogate nodes exempt their helper ops. Hooks expire with the profiler.
+- Charge `soma.backward` (`source="module"`) once per call and autograd task
+  when a backward node for the spikes, final voltage or voltage trace runs.
+  Requesting a gradient only up to the output skips that node. Checkpoint
+  replay can supply new hooks without charging another forward. Only the
+  matching reset and surrogate nodes exempt their helper ops. Hooks expire
+  with the profiler.
 - In the [optimizer formula][mc-opt], each `KT` channel represents two
   parameters, scale and bias. For Adam and AdamW, each scalar with a
   gradient costs four adds, eleven multiplies and one square root.

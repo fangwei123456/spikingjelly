@@ -133,12 +133,15 @@ def test_neuromc_counts_one_soma_per_backward_through_spikes_or_voltage(state):
             else:
                 spike = node(x)
                 v = getattr(node, state)
+        with profiler.stage("stop_at_spike", phase="backward"):
+            torch.autograd.grad(spike.sum(), spike, retain_graph=True)
         with profiler.stage("state", phase="backward"):
             v.sum().backward(retain_graph=True)
         with profiler.stage("both", phase="backward"):
             (spike.sum() + v.sum()).backward()
     counts = profiler.get_report().primitive_counts["by_stage"]
     assert counts["forward"]["mux"] == x.numel()
+    assert "stop_at_spike" not in counts
     assert counts["state"]["mul"] == counts["both"]["mul"] == 4 * x.numel()
 
 

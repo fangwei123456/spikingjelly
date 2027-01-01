@@ -418,7 +418,8 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 模型中注册的神经元通过 ``node(x)`` 或 ``node.functional_forward(...)`` 执行时，
 每次调用产生一条 ``soma.forward`` 记录（``source="trace"``）。损失可以使用脉冲、
 末态电压或记录的电压序列。即使同时使用多项，一次反传也只为该调用计一条
-``soma.backward`` 记录（``source="module"``）。
+``soma.backward`` 记录（``source="module"``）。如果
+``torch.autograd.grad(loss, spike)`` 在输出脉冲处停止，胞体反向不计费。
 
 报告中的 ``neuromc_712c66_runtime_v3`` 采用以下口径。
 
