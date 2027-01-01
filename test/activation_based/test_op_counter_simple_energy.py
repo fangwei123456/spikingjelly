@@ -1,4 +1,6 @@
 import copy
+import math
+import warnings
 
 import pytest
 import torch
@@ -6,7 +8,17 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
-from spikingjelly.activation_based import encoding, layer, neuron, op_counter
+from spikingjelly.activation_based import (
+    encoding,
+    functional,
+    layer,
+    neuron,
+    op_counter,
+)
+from spikingjelly.activation_based.model.sew_resnet import BasicBlock as SEWBlock
+from spikingjelly.activation_based.model.sew_resnet import SEWResNet
+from spikingjelly.activation_based.model.spikformer import Spikformer
+from spikingjelly.activation_based.model.spiking_vggws_ottt import OTTTSpikingVGG
 
 
 def test_function_counter_mode_accepts_function_rules():
@@ -525,11 +537,14 @@ def test_cuda_simple_and_lemaire_match_cpu_counts():
     simple_cuda = op_counter.estimate_simple_energy(cuda_model, x.cuda())
     lemaire_cpu = op_counter.estimate_lemaire_energy(cpu_model, x)
     lemaire_cuda = op_counter.estimate_lemaire_energy(cuda_model, x.cuda())
+    neuromc_cpu = op_counter.estimate_neuromc_runtime_energy(cpu_model, x)
+    neuromc_cuda = op_counter.estimate_neuromc_runtime_energy(cuda_model, x.cuda())
 
     assert simple_cuda.counts == simple_cpu.counts
     assert simple_cuda.energy_total_pj == pytest.approx(simple_cpu.energy_total_pj)
     assert lemaire_cuda.counts == lemaire_cpu.counts
     assert lemaire_cuda.total_pj == pytest.approx(lemaire_cpu.total_pj)
+    assert neuromc_cuda.energy_total_pj == pytest.approx(neuromc_cpu.energy_total_pj)
 
 
 @pytest.mark.parametrize(
@@ -1415,3 +1430,128 @@ def test_simple_energy_delegating_functional_forward_counts_state():
     r_plain = op_counter.estimate_simple_energy(neuron.IFNode().eval(), x, config=cfg)
     assert r_del.counts == r_plain.counts
     assert r_del.counts["neuron_state_read_bytes"] == x.nbytes
+
+
+def _has_cupy() -> bool:
+    if not torch.cuda.is_available():
+        return False
+    try:
+        import cupy  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _make_sew_resnet() -> nn.Module:
+    net = SEWResNet(
+        SEWBlock, [1, 1, 1, 1], num_classes=5, cnf="ADD", spiking_neuron=neuron.IFNode
+    )
+    functional.set_step_mode(net, "m")
+    return net
+
+
+@pytest.mark.parametrize(
+    "make_net, shape, spikesim_strict",
+    [
+        (_make_sew_resnet, (2, 1, 3, 16, 16), True),
+        (lambda: OTTTSpikingVGG(cfg=[8, "M", 512], num_classes=5), (1, 3, 8, 8), True),
+        (
+            lambda: Spikformer(
+                T=2,
+                num_classes=5,
+                img_size_h=32,
+                img_size_w=32,
+                patch_size=4,
+                embed_dims=32,
+                num_heads=4,
+                depths=1,
+            ),
+            (1, 3, 32, 32),
+            False,
+        ),
+    ],
+    ids=["sew_resnet", "ottt_vgg", "spikformer"],
+)
+def test_real_model_families_match_inference_mode(make_net, shape, spikesim_strict):
+    torch.manual_seed(0)
+    model = make_net().eval()
+    x = torch.rand(shape)
+
+    simple_cfg = op_counter.SimpleEnergyConfig(strict=False)
+    lemaire_cfg = op_counter.LemaireEnergyConfig(strict=False)
+    spikesim_cfg = op_counter.SpikeSimEnergyConfig(activity_mode="event")
+
+    def run_pair(fn):
+        functional.reset_net(model)
+        with torch.no_grad():
+            ref = fn()
+        functional.reset_net(model)
+        with torch.inference_mode():
+            act = fn()
+        return ref, act
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        s_ref, s_act = run_pair(
+            lambda: op_counter.estimate_simple_energy(model, x, config=simple_cfg)
+        )
+        l_ref, l_act = run_pair(
+            lambda: op_counter.estimate_lemaire_energy(model, x, config=lemaire_cfg)
+        )
+
+    assert math.isfinite(s_ref.energy_total_pj) and s_ref.energy_total_pj > 0
+    assert s_act.counts == s_ref.counts
+    assert s_act.energy_total_pj == pytest.approx(s_ref.energy_total_pj)
+
+    assert math.isfinite(l_ref.total_pj) and l_ref.total_pj > 0
+    assert l_act.counts == l_ref.counts
+    assert l_act.total_pj == pytest.approx(l_ref.total_pj)
+
+    k_ref, k_act = run_pair(
+        lambda: op_counter.estimate_spikesim_energy(
+            model, x, config=spikesim_cfg, strict=spikesim_strict
+        )
+    )
+    assert math.isfinite(k_ref.energy_total_pj) and k_ref.energy_total_pj > 0
+    assert k_act.counts == k_ref.counts
+    assert k_act.energy_total_pj == pytest.approx(k_ref.energy_total_pj)
+
+
+@pytest.mark.skipif(not _has_cupy(), reason="CUDA or CuPy is unavailable")
+@pytest.mark.parametrize("node_cls", [neuron.IFNode, neuron.LIFNode])
+def test_cupy_backend_matches_torch_across_estimators(node_cls):
+    torch.manual_seed(0)
+    torch_net = (
+        nn.Sequential(
+            layer.Conv2d(2, 4, 3, padding=1, step_mode="m"),
+            node_cls(step_mode="m", backend="torch"),
+        )
+        .cuda()
+        .eval()
+    )
+    cupy_net = (
+        nn.Sequential(
+            layer.Conv2d(2, 4, 3, padding=1, step_mode="m"),
+            node_cls(step_mode="m", backend="cupy"),
+        )
+        .cuda()
+        .eval()
+    )
+    cupy_net.load_state_dict(torch_net.state_dict())
+    x = (torch.rand(4, 2, 2, 6, 6, device="cuda") > 0.4).float()
+
+    s_cfg = op_counter.SimpleEnergyConfig(strict=True)
+    for fn, attr in [
+        (
+            lambda m: op_counter.estimate_simple_energy(m, x, config=s_cfg),
+            "energy_total_pj",
+        ),
+        (lambda m: op_counter.estimate_lemaire_energy(m, x), "total_pj"),
+        (lambda m: op_counter.estimate_neuromc_runtime_energy(m, x), "energy_total_pj"),
+    ]:
+        functional.reset_net(torch_net)
+        functional.reset_net(cupy_net)
+        ref, act = fn(torch_net), fn(cupy_net)
+        assert getattr(act, attr) == pytest.approx(getattr(ref, attr))
+        if hasattr(ref, "counts"):
+            assert act.counts == ref.counts
