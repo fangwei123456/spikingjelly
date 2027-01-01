@@ -74,7 +74,7 @@ def _measure(model, test, indices, steps, writer):
             fired = int(spikes.count_nonzero())
             firing_rates[stage - 1] += fired / spikes.numel()
             costs = _estimate_cross_stage(block[0], x)
-            values = [costs[name] for name in CROSS_ESTIMATORS]
+            values = [round(costs[name], 6) for name in CROSS_ESTIMATORS]
             writer.writerow(
                 [
                     steps,
@@ -95,22 +95,29 @@ def _measure(model, test, indices, steps, writer):
     return np.array(energy)
 
 
-def _summarize(energy):
-    # Sum the CSV's six decimal places as integers to preserve ties.
+def _summarize(steps, energy):
+    # Sum six-decimal pJ values as integers to preserve ties (10^12 units per µJ).
     energy = np.rint(energy * 1e6).astype(np.int64)
     totals = energy.sum(axis=1)
-    shares = energy[:, 0].sum(axis=0) / totals.sum(axis=0)
-    print("First-stage shares", dict(zip(CROSS_ESTIMATORS, shares.round(4).tolist())))
-    for label, costs in (("all", totals), ("without first", energy[:, 1:].sum(axis=1))):
-        simple = costs[:, 0]
-        for name, values in zip(CROSS_ESTIMATORS, costs.T):
-            tau = kendalltau(simple, values).statistic
-            rank = "tied" if np.isnan(tau) else f"{tau:.4f}"
-            gap = np.abs(simple - values).mean() / 1e6
-            print(
-                f"{label} | {name} | mean {values.mean() / 1e6:.2f} pJ "
-                f"| gap {gap:.2f} pJ | tau {rank}"
-            )
+    later = totals - energy[:, 0]
+    simple = CROSS_ESTIMATORS.index("Simple")
+
+    def tau_b(costs, i):
+        tau = kendalltau(costs[:, simple], costs[:, i]).statistic
+        return "NA" if np.isnan(tau) else f"{tau:.4f}"
+
+    for i, name in enumerate(CROSS_ESTIMATORS):
+        gap = np.abs(totals[:, simple] - totals[:, i]).mean()
+        yield (
+            steps,
+            name,
+            f"{totals[:, i].mean() / 1e12:.3f}",
+            f"{later[:, i].mean() / 1e12:.3f}",
+            f"{gap / 1e12:.3f}",
+            f"{100 * energy[:, 0, i].sum() / totals[:, i].sum():.1f}",
+            tau_b(totals, i),
+            tau_b(later, i),
+        )
 
 
 def main() -> None:
@@ -147,6 +154,18 @@ def main() -> None:
         for digit in range(10)
         for i in (test.targets == digit).nonzero().flatten()[:10].tolist()
     ]
+    summary = [
+        (
+            "steps",
+            "estimator",
+            "mean_uJ",
+            "without_first_uJ",
+            "mean_abs_gap_vs_simple_uJ",
+            "first_stage_pct",
+            "tau_b_vs_simple",
+            "tau_b_without_first",
+        )
+    ]
     with (args.output_dir / "energy_mnist.csv").open(
         "w", newline="", encoding="utf-8"
     ) as f:
@@ -166,7 +185,13 @@ def main() -> None:
         )
         for steps in (2, 4, 8):
             energy = _measure(model.eval(), test, indices, steps, writer)
-            _summarize(energy)
+            summary.extend(_summarize(steps, energy))
+
+    with (args.output_dir / "energy_mnist_summary.csv").open(
+        "w", newline="", encoding="utf-8"
+    ) as f:
+        csv.writer(f, lineterminator="\n").writerows(summary)
+    csv.writer(sys.stdout, lineterminator="\n").writerows(summary)
 
 
 if __name__ == "__main__":
