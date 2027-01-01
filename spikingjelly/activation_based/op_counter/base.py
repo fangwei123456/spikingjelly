@@ -3,6 +3,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
 from dataclasses import dataclass
+from threading import get_ident
 from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, cast
 
 import torch
@@ -203,11 +204,8 @@ class ActiveModuleTracker(ModuleTracker):
 
         * **中文**
 
-        模块追踪器，用于在 PyTorch 的前向和反向传播过程中追踪模块的调用层次结构。
-        它通过在模块的前向和反向钩子上进行回调来记录当前活跃的模块 :attr:`active_modules` 。
-
-        :attr:`active_modules` 和 :attr:`parents` 的区别在于：前者是 ``nn.Module`` 的集合，
-        后者是 ``str`` （模块名）的集合。
+        追踪进入上下文的线程调用的模块。前向和反向传播期间，
+        :attr:`active_modules` 返回活跃模块，:attr:`parents` 返回它们的名称和 ``"Global"``。
 
         ----
 
@@ -215,12 +213,9 @@ class ActiveModuleTracker(ModuleTracker):
 
         * **English**
 
-        Module tracker that tracks the module call hierarchy during PyTorch forward and backward passes.
-        It records the currently executing module instances to :attr:`active_modules`
-        through callbacks on module forward and backward hooks.
-
-        Attributes :attr:`active_modules` and :attr:`parents` are different: the former
-        is a set of ``nn.Module`` instances, while the latter is a set of ``str`` (module names).
+        Track modules called on the thread that entered the context. During
+        forward and backward passes, :attr:`active_modules` returns the active
+        modules and :attr:`parents` returns their names and ``"Global"``.
         """
         super().__init__()
         self._depths: dict[int, Counter[nn.Module]] = {-1: Counter()}
@@ -233,8 +228,13 @@ class ActiveModuleTracker(ModuleTracker):
         return set(depth)
 
     def __enter__(self):
+        self._thread_id = get_ident()
         self._fw_pre_handle = register_module_forward_pre_hook(self._fw_pre_hook)
         return self
+
+    def _on_profile_thread(self):
+        # PyTorch module hooks are process-wide, but dispatch modes are thread-local.
+        return get_ident() == self._thread_id
 
     def __exit__(self, *args):
         self._fw_pre_handle.remove()
@@ -283,6 +283,8 @@ class ActiveModuleTracker(ModuleTracker):
             parents.discard(name)
 
     def _fw_pre_hook(self, mod, input) -> None:
+        if not self._on_profile_thread():
+            return
         # A global post-hook runs before user forward hooks. Close the scope last.
         if mod not in self._post_hooks:
             self._post_hooks[mod] = mod.register_forward_hook(
@@ -292,6 +294,8 @@ class ActiveModuleTracker(ModuleTracker):
         self._enter_scope(mod, name)
 
     def _fw_post_hook(self, mod, args, kwargs, output) -> None:
+        if not self._on_profile_thread():
+            return
         name = self._get_mod_name(mod)
         self._leave_scope(mod, name)
         if not torch.is_grad_enabled() or output is None:

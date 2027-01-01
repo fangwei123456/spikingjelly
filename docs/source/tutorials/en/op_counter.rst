@@ -504,8 +504,9 @@ With ``SpikeSimEnergyProfiler``, read
   and output tile sites. Other inputs use dense counts.
 * The model excludes grouped and transposed convolutions. With the default
   ``strict=True``, an unsupported stage or an empty report raises an error.
-  With ``require_if_lif_neurons=True`` (the default), both entry points check
-  only the neurons that run.
+* With ``require_if_lif_neurons=True`` (the default), SpikeSim checks every
+  neuron called on the profiling thread inside the context. To profile
+  a single model call, use ``estimate_spikesim_energy``.
 
 Select event mode through the configuration object. This example prices
 only the convolution stage. A partial input tile shares the array cost

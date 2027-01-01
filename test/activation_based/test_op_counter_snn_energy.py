@@ -638,6 +638,21 @@ def test_lemaire_packed_sequence_matches_per_step_charges(value, batch):
         assert report.total_pj == pytest.approx(3 * expected.total_pj)
 
 
+def test_lemaire_batch_slice_keeps_all_time_steps():
+    class FirstSample(nn.Linear):
+        step_mode = "m"
+
+        def forward(self, x):
+            return F.linear(x[:, :1], self.weight)
+
+    x = torch.ones(3, 2, 4)
+    fc = FirstSample(4, 5, bias=False)
+    report = op_counter.estimate_lemaire_energy(fc, x)
+    step = op_counter.estimate_lemaire_energy(fc, x[:1])
+    assert report.buffer_sizes_bytes["potential_buffer_bytes"] == 5 * 4
+    assert report.total_pj == pytest.approx(3 * step.total_pj)
+
+
 def test_lemaire_dense_conv_prices_one_frame_per_step():
     conv = nn.Conv2d(2, 4, 3, padding=1, bias=False)
     x = torch.full((3, 2, 2, 5, 5), 0.5)

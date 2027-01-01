@@ -492,6 +492,8 @@ class _LemaireMode(DispatchCounterMode):
             return seq[0]
         if convolution or x.shape[:-1] == seq[1:-1]:
             return 1
+        if x.ndim == len(seq) and x.shape[0] == seq[0]:
+            return seq[0]
         return seq[0] if x.shape[:2] == seq[:2] else 1
 
     def _record_counts(self, func, args, kwargs, out):

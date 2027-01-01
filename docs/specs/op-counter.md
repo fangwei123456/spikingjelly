@@ -29,8 +29,9 @@ incurs a second set of reads.
    Linear and Conv1d/2d/3d, decomposed products and grouped convolutions.
    It also lists the state operands of registered neuron operators.
 2. `base.py` invokes the rules and keeps their probes out of enclosing counts.
-   Raw dispatch counters record the original overload in `Global` and
-   each enclosing module scope. Read `Global` for the total.
+   Module hooks track calls on the thread that entered the dispatch context.
+   Raw counters record the original overload in `Global` and each enclosing
+   module scope. Read `Global` for the total.
 3. Each counter applies its own formula. Reports aggregate those records.
    A rule can match and return zero. Standalone counters accumulate until
    reset. Entering an energy profiler starts a fresh report.
@@ -210,7 +211,8 @@ Both estimate forward inference only.
 - A multi-step container either calls its children once per step or processes
   all `T` steps together. Only the latter divides buffer sizes by `T`.
   Inside a custom `step_mode="m"` module, compare the projection input with
-  the declared `[T, B, ...]` layout before Linear flattens its rows. A frame
+  the declared `[T, B, ...]` layout before Linear flattens its rows. Slicing
+  the batch as `x[:, :1]` keeps all `T` steps. A frame
   `[B, positions, C]` can have as many rows as `[T, B, C]`. A plain tensor
   declares no time axis. Use a container for ambiguous layouts.
 - With stride `S`, Eq. (1) uses `ceil(K/S)` per kernel axis for spike additions.
@@ -224,7 +226,8 @@ Both estimate forward inference only.
   uses active patches, rows and output tile sites for binary inputs.
   The last input tile spreads a full array's row cost over its populated
   channels. A fully active unpadded tile therefore matches dense pricing.
-  Both entry points apply `require_if_lif_neurons` to executed neurons only.
+  With `require_if_lif_neurons`, SpikeSim checks every neuron called on
+  the profiling thread during the context. The estimator wraps one model call.
   Other inputs use dense counts. Grouped, transposed and non-2D stages
   fall outside the model. Strict mode rejects training.
   Functional stages in one scope use kernel shape, stride, padding, dilation

@@ -157,7 +157,7 @@ class SpikeSimEnergyProfiler:
         ``get_report()``。模块和函数式二维卷积均要求 ``groups=1``。
         每次进入上下文都会清空上次的结果。通过 ``counter.get_total()`` 查看
         PE 周期和分块活动量，通过 ``counter.get_stage_stats()`` 查看各阶段明细。
-        默认只检查实际调用的神经元是否属于 IF/LIF 系列。
+        默认检查当前线程在上下文中调用的所有神经元是否属于 IF/LIF 系列。
 
         :param config: 能耗配置，默认为 ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
@@ -175,7 +175,8 @@ class SpikeSimEnergyProfiler:
         ``groups=1``. Entering the context clears previous results.
         Use ``counter.get_total()`` for PE cycles and tile activity or
         ``counter.get_stage_stats()`` for the breakdown by stage.
-        By default the IF/LIF check applies only to neurons that run.
+        By default the IF/LIF check covers every neuron called on this
+        thread inside the context.
 
         :param config: Energy configuration, defaults to ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
@@ -194,7 +195,10 @@ class SpikeSimEnergyProfiler:
             module, _SUPPORTED_SPIKESIM_NEURONS
         ):
             return
-        name = self._dispatch_mode.module_tracker._get_mod_name(module)
+        tracker = self._dispatch_mode.module_tracker
+        if not tracker._on_profile_thread():
+            return
+        name = tracker._get_mod_name(module)
         message = (
             f"SpikeSim assumes IF/LIF. Unsupported neuron modules: "
             f"{name} ({type(module).__name__})."

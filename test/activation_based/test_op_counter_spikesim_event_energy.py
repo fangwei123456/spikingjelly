@@ -1,4 +1,5 @@
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -460,6 +461,16 @@ def test_spikesim_unsupported_neuron_warns_or_raises():
         conv(x)
     assert profiler.get_report().warnings == []
     assert op_counter.estimate_spikesim_energy(conv, x, config=config).warnings == []
+
+
+def test_spikesim_ignores_neurons_on_other_threads():
+    x = torch.ones(1, 1, 2, 2)
+    conv = nn.Conv2d(1, 1, 1).eval()
+    profiler = op_counter.SpikeSimEnergyProfiler()
+    with ThreadPoolExecutor(max_workers=1) as pool, torch.no_grad(), profiler:
+        pool.submit(neuron.ParametricLIFNode(), x).result()
+        conv(x)
+    assert profiler.get_report().warnings == []
 
 
 def test_spikesim_unsupported_neuron_check_can_be_disabled():
