@@ -199,7 +199,7 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `NeuronStateCounter` counts initial state in each layer, excludes temporary zero tensors and honors `extra_state_rules` for registered CPU and CUDA neuron operators.
 - NeuroMC counts module and functional linear and convolution operations and their gradients once. Reports use ATen names, effective batch sizes and `source="trace"` for soma forward events.
 - NeuroMC limits MAC reductions, input-gradient partial sums and weight-gradient input reuse to each convolution group.
-- NeuroMC v3 counts IF, LIF and their Simple variants through module calls and `functional_forward`, including gradients through voltage alone. Unsupported neuron types raise when called.
+- NeuroMC v3 counts binary IF/LIF and their Simple variants through module calls and `functional_forward`, including voltage gradients, and rejects unsupported neurons.
 - NeuroMC v3 corrects register transfers, strided convolution gradients, packed BatchNorm and Adam/AdamW costs. Recompute affected estimates before comparing them with older reports.
 - NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
 

@@ -308,9 +308,11 @@ Both estimate forward inference only.
   simulator has no separate inference formula.
 - The first eligible dispatch inside `node(x)` or `node.functional_forward(...)`
   opens one `soma.forward` event. Both paths use the returned spike layout.
-  IF, LIF and their Simple variants share the simulator's [fixed LIF
-  formula][neuromc-code]. Other neuron families derived from the two base
-  classes raise when called. Network MACs exclude the soma update.
+  Binary IF, LIF and their Simple variants share the simulator's [fixed LIF
+  formula][neuromc-code]. Reject non-spiking surrogates and unsupported
+  neuron families on execution. This includes LIAF (analog output) and ILIF
+  (integer counts) even though both inherit from LIF. Network MACs exclude
+  the soma update.
 - Charge `soma.backward` (`source="module"`) once per call and autograd task
   when a backward node for the spikes, final voltage or voltage trace runs.
   Requesting a gradient only up to the output skips that node. Checkpoint

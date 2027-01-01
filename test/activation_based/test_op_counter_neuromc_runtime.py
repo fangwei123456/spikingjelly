@@ -179,14 +179,22 @@ def test_neuromc_soma_does_not_exempt_unrelated_negation():
         )
 
 
-def test_neuromc_rejects_unsupported_neuron_in_both_call_paths():
+@pytest.mark.parametrize(
+    "node",
+    [
+        neuron.ParametricLIFNode(),
+        neuron.LIAFNode(torch.sigmoid, False),
+        neuron.ILIFNode(step_mode="m"),
+        neuron.LIFNode(surrogate_function=surrogate.Sigmoid(spiking=False)),
+    ],
+)
+def test_neuromc_rejects_unsupported_neuron_in_both_call_paths(node):
     x = torch.ones(2, 3)
-    node = neuron.ParametricLIFNode()
-    with pytest.raises(ValueError, match="ParametricLIFNode"):
+    with pytest.raises(ValueError, match=type(node).__name__):
         op_counter.estimate_neuromc_runtime_energy(node, x)
     profiler = op_counter.NeuroMCEnergyProfiler()
     profiler.bind_model(node)
-    with profiler, pytest.raises(ValueError, match="ParametricLIFNode"):
+    with profiler, pytest.raises(ValueError, match=type(node).__name__):
         node.functional_forward((x,), (0.0,))
 
 
@@ -1754,15 +1762,17 @@ def test_neuromc_soma_trace_records_one_update_per_forward():
     assert all(e["source"] == "trace" for e in soma)
 
 
-def test_neuromc_registered_soma_matches_primitive_execution():
+@pytest.mark.parametrize(
+    "node", [neuron.IFNode(), neuron.SimpleIFNode(), neuron.SimpleLIFNode(2.0, True)]
+)
+def test_neuromc_soma_inference_matches_no_grad(node):
+    node.step_mode = "m"
+    node.eval()
     x = torch.rand(3, 2, 4)
     with torch.no_grad():
-        reference = op_counter.estimate_neuromc_runtime_energy(
-            neuron.IFNode(step_mode="m").eval(), x
-        )
+        reference = op_counter.estimate_neuromc_runtime_energy(node, x)
+    node.reset()
     with torch.inference_mode():
-        actual = op_counter.estimate_neuromc_runtime_energy(
-            neuron.IFNode(step_mode="m").eval(), x
-        )
+        actual = op_counter.estimate_neuromc_runtime_energy(node, x)
     assert actual.counts_by_core_type == reference.counts_by_core_type
     assert actual.memory_bits_by_level == reference.memory_bits_by_level

@@ -470,9 +470,10 @@ stops at the output spike, the soma backward node never runs and adds no cost.
 
 For reports with model ID ``neuromc_712c66_runtime_v3``, use these assumptions.
 
-* IF, LIF and their Simple variants all use the simulator's LIF soma and
-  gradient formulas. Surrogate gradient instructions carry no extra charge.
-  Unsupported neurons such as ``ParametricLIFNode`` raise an error.
+* IF, LIF and their Simple variants use the simulator's LIF soma and gradient
+  formulas for binary spikes. Surrogate gradient instructions carry no extra
+  charge. Calling ``LIAFNode``, ``ILIFNode``, ``ParametricLIFNode`` or a neuron
+  configured with ``spiking=False`` raises an error.
 * For stride two, the authors'
   `FPGA driver <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/software_toolchain/src/fpga_driver/many_core/snn_eng_compute.c#L101-L111>`_
   interleaves gradient rows and columns. When a convolution maps 56×56 inputs

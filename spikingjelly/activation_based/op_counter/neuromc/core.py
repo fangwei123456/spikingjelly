@@ -15,13 +15,16 @@ from torch.utils.hooks import RemovableHandle
 
 from ...base import _observe_functional_forward
 from ...layer.container import SeqToANNContainer, StepModeContainer
+from ...neuron.ilif import ILIFNode
 from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
 from ...neuron.lif import LIFNode, SimpleLIFNode
+from ...neuron.lif_variants import LIAFNode
 from .._aten import (
     _REGISTERED_NEURON_STATES,
     _is_identity,
     _CONVOLUTION_OPS,
     _SIGNAL_OPS,
+    _TO_OPS,
     _convolution_args,
     _matrix_args,
     _spatial,
@@ -390,11 +393,11 @@ class NeuroMCEnergyProfiler:
 
         按 NeuroMC 的 16×16 阵列映射和存储单价估算能耗。
         卷积、线性层和 BatchNorm 的前向与梯度计算仅按 ATen 调用计数。
-        IF、LIF 和对应的 Simple 实现共用模拟器的 LIF 胞体公式。调用
+        输出二元脉冲的 IF、LIF 及其 Simple 版本共用模拟器的 LIF 胞体公式。调用
         ``node(x)`` 或 ``node.functional_forward(...)`` 时，由实际派发的算子
         触发一条 ``soma.forward`` 记录。每次经由脉冲或电压反传时只计一次
-        ``soma.backward``。调用不支持的 ``BaseNode`` 或 ``SimpleBaseNode``
-        子类会抛出 ``ValueError``。
+        ``soma.backward``。调用不支持的神经元（如 LIAF、ILIF）或使用
+        ``spiking=False`` 的代理函数会抛出 ``ValueError``。
 
         :param memory_config: 内存层次配置；``None`` 使用 ``neuromc_like_v1``
         :type memory_config: MemoryHierarchyConfig | None
@@ -407,12 +410,12 @@ class NeuroMCEnergyProfiler:
 
         Estimate energy with NeuroMC's 16×16 array mapping and memory prices.
         ATen calls determine forward and gradient costs for convolutions,
-        Linear and BatchNorm. IF, LIF and their Simple variants share the
-        simulator's LIF soma formula. A dispatched operation triggers one
+        Linear and BatchNorm. IF, LIF and their Simple variants use the
+        simulator's LIF formula for binary spikes. A dispatched operation triggers one
         ``soma.forward`` per ``node(x)`` or ``node.functional_forward(...)`` call.
         Each backward pass through spikes or voltage counts ``soma.backward``
-        once per call. Unsupported ``BaseNode`` or ``SimpleBaseNode`` subclasses
-        raise ``ValueError`` when called.
+        once per call. The profiler raises ``ValueError`` for unsupported neurons
+        (including LIAF and ILIF) or surrogates with ``spiking=False``.
 
         :param memory_config: Memory hierarchy configuration. ``None`` selects
             ``neuromc_like_v1``
@@ -668,9 +671,17 @@ class NeuroMCEnergyProfiler:
         if self._capture == "model" and (
             phase == "forward" or (phase == "backward" and torch.is_grad_enabled())
         ):
-            if not isinstance(module, (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)):
+            # ILIF and LIAF inherit from LIF but emit counts and analog values.
+            if not isinstance(
+                module, (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)
+            ) or isinstance(module, (ILIFNode, LIAFNode)):
                 raise ValueError(
                     f"NeuroMC has no soma model for {type(module).__name__}."
+                )
+            if not getattr(module.surrogate_function, "spiking", True):
+                raise ValueError(
+                    f"NeuroMC requires binary spikes from {type(module).__name__}, "
+                    "but its surrogate has spiking=False."
                 )
             self._somas.append((module, None))
 
@@ -824,6 +835,13 @@ class NeuroMCEnergyProfiler:
                     self._fragments.append(event)
                 self._somas[-1] = (module, event)
             if op in _REGISTERED_NEURON_STATES:
+                return
+            # Inference can dispatch the spike cast in (x >= 0).to(x) directly.
+            if (
+                func in _TO_OPS
+                and args[0].dtype == torch.bool
+                and args[0].device == out.device
+            ):
                 return
             # Subtraction implements leak/reset. The surrogate returns a cast spike.
             if op in {"aten.sub.Tensor", "aten.rsub.Scalar", "aten._to_copy.default"}:
@@ -1143,7 +1161,6 @@ class NeuroMCEnergyProfiler:
                     config=self.memory_config,
                 )
 
-        # Sum the pinned simulator's transfers within each physical memory bank.
         n = fragment.output_numel
         if fragment.process_key == "with_opt":
             bits = 32 * n
@@ -1159,21 +1176,21 @@ class NeuroMCEnergyProfiler:
             charge("sram", "sram_6MB", rh2l=read, wl2h=written)
         elif fragment.process_key == "with_bn":
             dims = fragment.loop_dims
-            values = 16 * fragment.input_numel
-            channels = 16 * dims["K"] * dims["T"]
+            activation_bits = 16 * fragment.input_numel
+            channel_bits = 16 * dims["K"] * dims["T"]
             if fragment.phase == "forward":
-                read = 2 * values + 6 * channels
-                written = 2 * values + 3 * channels
+                read = 2 * activation_bits + 6 * channel_bits
+                written = 2 * activation_bits + 3 * channel_bits
                 # ZigZag logs three passes over fp_bn_xi but assigns no extra cost.
-                totals["reg"]["rh2l"] += 3 * values
-                totals["reg"]["wh2l"] += 3 * values
-                totals["sram"]["rh2l"] += 3 * values
+                totals["reg"]["rh2l"] += 3 * activation_bits
+                totals["reg"]["wh2l"] += 3 * activation_bits
+                totals["sram"]["rh2l"] += 3 * activation_bits
                 # Scale and bias have no register fill in the FE transfer table.
-                fill, drain = read - 2 * channels, written
+                fill, drain = read - 2 * channel_bits, written
             else:
-                read = 8 * values + 8 * channels
-                written = 2 * values + 5 * channels
-                fill, drain = read, written - values
+                read = 8 * activation_bits + 8 * channel_bits
+                written = 2 * activation_bits + 5 * channel_bits
+                fill, drain = read, written - activation_bits
             charge("reg", "reg_16b", rh2l=read, wh2l=fill, rl2h=drain, wl2h=written)
             charge("sram", "sram_2MB", rh2l=read, wl2h=written)
         elif fragment.phase == "forward":

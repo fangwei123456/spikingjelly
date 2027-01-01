@@ -423,8 +423,9 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 
 报告中的 ``neuromc_712c66_runtime_v3`` 采用以下口径。
 
-* IF、LIF 及其 Simple 版本都按模拟器的 LIF 胞体和梯度公式计价。
-  代理梯度的具体 PyTorch 指令不另计价。不支持的神经元（如 ``ParametricLIFNode``）会报错。
+* IF、LIF 及其 Simple 版本共用模拟器的 LIF 胞体和梯度公式，代理梯度的具体指令
+  不另计价。该公式只适用于二元脉冲。调用 ``LIAFNode``、``ILIFNode``、
+  ``ParametricLIFNode`` 或使用 ``spiking=False`` 的神经元会报错。
 * 步长为 2 时，作者的
   `FPGA 驱动 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/software_toolchain/src/fpga_driver/many_core/snn_eng_compute.c#L101-L111>`_
   启用梯度行列间插。例如，56×56 的输入经卷积得到 28×28 的输出，
