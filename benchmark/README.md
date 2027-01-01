@@ -135,12 +135,12 @@ Choose these when affected by changes or needed to substantiate a release claim.
 | SpikeZIP ViT conversion | [benchmark_ann2snn_spikezip_vit_qann.py](benchmark_ann2snn_spikezip_vit_qann.py) | Optional real-data evaluation with fixed pretrained weights; no ImageNet retraining |
 | Tempotron | [benchmark_tempotron.py](benchmark_tempotron.py) | Event-model timing and memory; optional, no independent release performance/retraining gate |
 | Energy estimates | [energy_model_validation.py](energy_model_validation.py) | Agreement with reference energy models; not measured GPU energy |
-| Trained spiking stages | [energy_model_mnist.py](energy_model_mnist.py) | Five estimators on the same MNIST sequences, with and without the first convolution |
+| Trained spiking stages | [energy_model_mnist.py](energy_model_mnist.py) | Five estimators on the same MNIST sequences, with and without the first stage's cost |
 
-Run `uv run python benchmark/energy_model_mnist.py --data-root ./data` to
-reproduce the [15-row summary](../docs/source/_static/tutorials/op_counter/energy_mnist_summary.csv).
-The runner downloads missing MNIST files and writes two files under
-`benchmark/output/energy_mnist/` or your `--output-dir`.
+To reproduce the [15-row summary](../docs/source/_static/tutorials/op_counter/energy_mnist_summary.csv),
+run `uv run python benchmark/energy_model_mnist.py --data-root ./data` from
+the root of a Git checkout. The runner downloads missing MNIST files and
+writes to `benchmark/output/energy_mnist/` or your `--output-dir`.
 
 * `energy_mnist_summary.csv` compares five estimators at 2, 4 and 8 steps in µJ per image.
 * `energy_mnist.csv` keeps the 900 per-image, per-stage measurements in pJ for local analysis.

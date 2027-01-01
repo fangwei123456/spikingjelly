@@ -29,11 +29,11 @@ Several counters can share a run. An operation contributes to ``Global``
 and each enclosing module. Read ``Global`` for the total. The forward pass
 can update neuron state and training buffers.
 
-Call ``functional.reset_net(model)`` before measuring each independent sequence.
-Keep the state between chunks of one continuous stream. Standalone counters
-accumulate until you call ``counter.reset()``. A zero count can be valid.
-Look for the layer and operator in ``counter.get_counts()`` and check
-``mode.get_unsupported(counter)`` for operations this counter skipped.
+Call ``functional.reset_net(model)`` before each independent sequence.
+Keep the state between chunks of one continuous stream. Clear accumulated
+counts separately with ``counter.reset()``. If a count is zero, look up the
+layer and operator in ``counter.get_counts()``. Use ``mode.get_unsupported(counter)``
+to see what this counter skipped in the most recent context.
 
 Basic Counting Workflow
 ++++++++++++++++++++++++
@@ -123,8 +123,6 @@ the root class name and qualified child paths.
 .. code-block:: python
 
     memory_counter = op_counter.NeuromorphicMemoryAccessCounter()
-    from spikingjelly.activation_based import functional
-
     functional.reset_net(model)
     with op_counter.ModuleCounterMode(
         [memory_counter], model=model, strict=True
@@ -340,11 +338,9 @@ Model Overview
      - Same function with ``config=SpikeSimEnergyConfig(activity_mode="event")``
      - Conv2d inference using SpikingJelly's tile activity model
 
-Use Simple for network arithmetic and logical traffic, Lemaire for local SRAM
-and addressing, NeuroMC for training stages and SpikeSim for crossbar
-convolutions. Hold the step count, batch size, precision and execution mode
-fixed. A single non-binary value can change the classification of an entire
-projection operand.
+When comparing two networks, hold the step count, batch size, precision and
+execution mode fixed. For estimators that distinguish spikes from dense inputs,
+a single non-binary value in a batch can make the whole projection count as dense.
 
 Each report's ``model_info`` gives the model ID, sources, process node,
 precision and scope. The primary sources section explains ``fidelity``.
@@ -672,11 +668,10 @@ costs, Simple Energy or SpikeSim event.
 Single-step regression with random weights
 ------------------------------------------
 
-The archived benchmark uses one random input and one step per configuration.
-On replay, 535 of the 596 convolution calls after the first stage received
-only zeros. The first stage contributed 73.4% to 96.7% of Simple energy.
-The figure compares these configurations. The next section compares samples
-after training.
+Each configuration runs for one step on a random input. After the first
+stage, 535 of 596 convolutions received only zeros. The first stage accounted
+for 73.4% to 96.7% of Simple energy. This experiment compares network
+configurations. The next one compares images on a single trained network.
 
 The benchmark runs VGG-11/13/16/19 and SEW-ResNet-18/34/50 at image sizes
 32, 40, 48 and 56. VGG omits BatchNorm and SEW-ResNet uses identity
@@ -694,12 +689,13 @@ which SpikeSim does not support.
    event. These rankings depend on how each model treats memory, hardware
    mapping and activity. They give no measure of accuracy on hardware.
 
-The figure also shows Spearman rho and log-Pearson ``r``. Similar rankings
-can coexist with large differences in absolute energy. See the
+The figure also shows Spearman rho and log-Pearson ``r``. See the archived
 :download:`cross-validation CSV <../../_static/tutorials/op_counter/energy_model_cross_validation.csv>`
-for the estimates per configuration.
+for the estimates per configuration. Replaying with NeuroMC v3 changed the
+28 totals by less than 0.021% each and preserved their order.
 
-Run the benchmark from the repository root.
+Running this command from the repository root overwrites both CSV files
+above and the correlation figure.
 
 .. code-block:: bash
 
@@ -713,10 +709,11 @@ It runs outside CI.
 Multi-step inference after training on MNIST
 ---------------------------------------------
 
-We trained three convolutional IF stages on all 60,000
-`MNIST training images <https://raw.githubusercontent.com/pytorch/vision/v0.27.0/torchvision/datasets/mnist.py>`_ for three epochs at four steps with
-seed 2026. Accuracy on the full 10,000-image test set was 97.29%, 97.44%
-and 97.36% at two, four and eight steps.
+The network has three Conv2d + IF stages and a linear classifier. We trained
+it on all 60,000
+`MNIST training images <https://raw.githubusercontent.com/pytorch/vision/v0.27.0/torchvision/datasets/mnist.py>`_
+for three epochs with four steps per image and seed 2026. Accuracy on all
+10,000 test images was 97.29%, 97.44% and 97.36% at two, four and eight steps.
 
 For energy estimates we used the same
 :download:`trained weights <../../_static/tutorials/op_counter/mnist_if.npz>`
@@ -736,11 +733,15 @@ The classifier is excluded. At four steps the mean firing rates were
    SpikeSim event, 0.885, 0.235, 20.534, 73.4%, 0.7681, 0.7681
 
 “Without first” subtracts the first stage's cost and keeps its output spikes.
-The first-stage share is its total energy across all images divided by the
-three-stage total. The gap is the mean absolute difference from Simple for
-all three stages. Kendall's tau-b (τ) compares each model's ranking of the 100 images
-with Simple at fixed sequence length. A dash (``NA`` in the CSV) means all images tied.
-Differences between estimators do not measure hardware error.
+The first-stage share is the ratio of stage 1 energy to three-stage energy,
+both summed over all 100 images. The gap is the mean absolute difference
+from Simple in three-stage energy per image.
+Kendall's tau-b (τ) compares image rankings against Simple at a fixed step
+count. A dash (``NA`` in the CSV) means all images tied.
+
+Simple and Lemaire rank images similarly, yet Simple's mean estimate is
+4.9 times Lemaire's. The gap between the estimates does not measure error
+against hardware.
 
 The :download:`summary CSV <../../_static/tutorials/op_counter/energy_mnist_summary.csv>`
 has 15 rows, one per estimator at 2, 4 and 8 steps. All 600 input sequences
