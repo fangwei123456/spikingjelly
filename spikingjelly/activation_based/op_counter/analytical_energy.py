@@ -13,6 +13,7 @@ import torch.nn as nn
 
 from ..layer.container import (
     MultiStepContainer,
+    SeqToANNContainer,
     StepModeContainer,
     TLastMultiStepContainer,
     TLastSeqToANNContainer,
@@ -316,8 +317,7 @@ class LemaireEnergyReport:
 @dataclass
 class _LayerCall:
     module: nn.Module
-    steps: int
-    batch: int
+    sequence_shape: torch.Size | None = None
     op: Any = None
     elements: int = 0
     spikes: int = 0
@@ -410,7 +410,8 @@ class _LemaireMode(DispatchCounterMode):
         word = _LEMAIRE_ACCESS_WIDTH_BYTES
         for call in self._neurons:
             traffic = call.elements * word
-            capacity = traffic // max(call.steps, 1)
+            steps = call.sequence_shape[0] if call.sequence_shape else 1
+            capacity = traffic // max(steps, 1)
             output = call.spikes * word
             counter._add_metrics(
                 "Global",
@@ -432,25 +433,12 @@ class _LemaireMode(DispatchCounterMode):
     def _enter_layer(self, module, args, kwargs):
         if self.module_tracker.is_bw:
             return
-        steps = batch = 1
-        mode = getattr(module, "step_mode", "s")
-        loops = isinstance(module, (MultiStepContainer, TLastMultiStepContainer)) or (
-            isinstance(module, StepModeContainer) and module.stateful
-        )
-        if mode == "m" and not loops:
-            x = (
-                args[0]
-                if args
-                else next(v for v in kwargs.values() if torch.is_tensor(v))
-            )
-            if isinstance(module, TLastSeqToANNContainer):
-                steps, batch = x.shape[-1], x.shape[0]
-            else:
-                steps, batch = x.shape[0], x.shape[1] if x.ndim > 1 else 1
-        elif mode == "s" and self._layers and not isinstance(module, BaseNode):
-            parent = self._layers[-1]
-            steps, batch = parent.steps, parent.batch
-        self._layers.append(_LayerCall(module, steps, batch))
+        call = _LayerCall(module)
+        if getattr(module, "step_mode", "s") == "m":
+            x = next((v for v in (*args, *kwargs.values()) if torch.is_tensor(v)), None)
+            if x is not None and x.ndim:
+                call.sequence_shape = x.shape
+        self._layers.append(call)
         if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
             self._warn_or_raise_unsupported(
                 module,
@@ -480,6 +468,32 @@ class _LemaireMode(DispatchCounterMode):
             with _exclude_dispatch():
                 call.spikes = active_element_count(output)
 
+    def _projection_steps(self, x, convolution):
+        for call in reversed(self._layers):
+            if call.sequence_shape is not None:
+                break
+        else:
+            return 1
+
+        module, seq = call.module, call.sequence_shape
+        if isinstance(module, (MultiStepContainer, TLastMultiStepContainer)):
+            return 1
+        if isinstance(module, StepModeContainer):
+            return 1 if module.stateful else seq[0]
+        if isinstance(module, TLastSeqToANNContainer):
+            return seq[-1]
+        if isinstance(module, SeqToANNContainer):
+            return seq[0]
+
+        # Linear can flatten a single frame and a full sequence to the same row count.
+        if not convolution and self.linear.input is not None:
+            x = self.linear.input
+        if x.ndim == len(seq) - 1 and x.shape[0] == prod(seq[:2]):
+            return seq[0]
+        if convolution or x.shape[:-1] == seq[1:-1]:
+            return 1
+        return seq[0] if x.shape[:2] == seq[:2] else 1
+
     def _record_counts(self, func, args, kwargs, out):
         if (
             func in _SIGNAL_OPS
@@ -488,6 +502,8 @@ class _LemaireMode(DispatchCounterMode):
         ):
             return
         if self._modules.isdisjoint(self.module_tracker.active_modules):
+            return
+        if self.linear.track_bias_copy(func, args, out):
             return
         neuron = False
         if self._layers:
@@ -530,7 +546,6 @@ class _LemaireMode(DispatchCounterMode):
             x, weight, bias = operands
             synapses = memory_fanout = out.shape[-1] if weight.ndim > 1 else 1
             dense_uses = out.numel() * x.shape[-1]
-            samples = prod(x.shape[:-1])
             weight_size = x.shape[-1] * synapses
             kernel_addresses = 0
             convolution = False
@@ -549,16 +564,7 @@ class _LemaireMode(DispatchCounterMode):
                 self._unsupported_op(func)
             return
 
-        # A manual loop can send only one batch through a multi-step scope.
-        steps = 1
-        if self._layers:
-            frame = self._layers[-1]
-            if (
-                frame.steps > 1
-                and frame.batch
-                and samples % (frame.steps * frame.batch) == 0
-            ):
-                steps = frame.steps
+        steps = max(self._projection_steps(x, convolution), 1)
         out_bytes = out.numel() * word
         bias_uses = out.numel() if bias is not None else 0
         counts = {"ac": bias_uses}

@@ -181,7 +181,8 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip bias reads when `beta=0`.
 - Simple Energy includes training-time OTTT and DPET projections. Ignoring the projection preserves neuron state traffic.
 - Lemaire warns about scaled linear projections and scaled bias additions, or rejects them in strict mode.
-- Lemaire prices packed sequences using one batch of SRAM capacity per step and counts dense kernel addresses per sample. Recompute affected estimates.
+- Lemaire sizes activation and potential buffers for one batch and counts dense convolution kernel addresses per sample. Recompute affected estimates.
+- Lemaire, Simple Energy and logical memory now count `Linear` bias reads in `TLastSeqToANNContainer`.
 - Lemaire accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode.
 - Lemaire requires OTTT and DPET pairs in eval mode and warns about omitted projection energy in training mode with `strict=False`.
 - SpikeSim counts functional `conv2d` calls in eval mode with gradients disabled and `groups=1`, using separate stages for different convolution geometries.

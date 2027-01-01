@@ -84,6 +84,8 @@ convolutions by geometry, so one module can contribute to several stages.
 A matrix product alone does not identify a weight. Use the declared linear
 operands when PyTorch lowers a projection to a product. The split bias add
 must consume the declared bias and the product or a view of it in the same call.
+When `vmap` copies that bias with `aten.mul.Scalar(bias, 1)`, follow the copy
+to the add. Charge the bias read once, at the add.
 
 For a fused `addmm` or `linear`, AC sees no separate addition. For `bmm`
 followed by `add`, AC counts the addition and GPU memory includes the
@@ -202,12 +204,15 @@ Both estimate forward inference only.
   dropout are exempt. Strict mode rejects training online pairs before they
   run. Non-strict mode omits their projection. Unused branches cost nothing.
   Checkpoint replay does not add a second forward cost.
-- The [Lemaire equations][lemaire-eqs] describe one sample or step. SJ keeps
-  one batch of dense activations and potentials resident at a time. A declared
-  multi-step scope supplies `T` even when a stateless container folds it into
-  the batch. A loop already charges each step separately. Accumulate reads,
-  writes and dense kernel addressing over all samples and steps. A bare
-  tensor's rank does not declare a time axis.
+- The [Lemaire equations][lemaire-eqs] describe one sample or step. SJ sizes
+  dense activation and potential buffers for one batch. Reads, writes and
+  dense kernel addresses accumulate over all samples and steps.
+- A multi-step container either calls its children once per step or processes
+  all `T` steps together. Only the latter divides buffer sizes by `T`.
+  Inside a custom `step_mode="m"` module, compare the projection input with
+  the declared `[T, B, ...]` layout before Linear flattens its rows. A frame
+  `[B, positions, C]` can have as many rows as `[T, B, C]`. A plain tensor
+  declares no time axis. Use a container for ambiguous layouts.
 - With stride `S`, Eq. (1) uses `ceil(K/S)` per kernel axis for spike additions.
   Eqs. (7), (9), (14) and (16) use the full kernel for parameter and potential
   accesses and addressing. Dense projections use the FNN terms.

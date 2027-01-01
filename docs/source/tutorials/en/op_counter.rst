@@ -351,6 +351,10 @@ per step for the three voltages. Charge, leak, firing and reset contribute
 no network MACs, ACs or SynOps. The total is 3 ACs, 0 MACs and 48 bytes.
 At the default prices this costs ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``.
 
+If PyTorch adds the bias in a separate operation, Simple counts one extra
+AC per output element. Both fused and separate additions read the bias
+once per output element.
+
 A neuron's forward hooks run in its scope, so ``out + 0.25`` in a hook
 adds no network ACs. To count a residual addition, perform it after the
 neuron returns. Linear and convolution calls in the neuron or its hooks
@@ -397,10 +401,13 @@ simulating hardware cycles.
 * Operations and accesses use the paper's 32-bit precision regardless of the
   tensor dtype. Each SNN FIFO holds 1000 messages by default. Set
   ``snn_fifo_capacity_elements`` to change it.
-* For declared multi-step inputs, SpikingJelly assumes one batch stays
-  resident. With eight steps, two samples and 128 potentials per sample,
-  the buffer holds ``2 × 128 × 4 = 1024`` bytes. Traffic adds up over all
-  eight steps. Tensor rank alone does not identify a time axis.
+* SpikingJelly assumes each step reuses the same buffer. With two samples
+  and 128 potentials per sample, the buffer holds ``2 × 128 × 4 = 1024`` bytes.
+  Eight steps still need 1024 bytes. Reads and writes add up over all eight.
+* Set ``step_mode="m"`` for ``[T, B, ...]`` inputs. Plain tensors have no
+  declared time axis. If a custom reshape mixes time, batch and position
+  axes, use ``MultiStepContainer`` to run each step separately or
+  ``SeqToANNContainer`` to fold time into the batch for stateless layers.
 * Equation (1) charges one reset AC per output spike and one leakage MAC
   per LIF neuron per step. SpikingJelly applies this rule to convolutional
   and fully connected layers in the Lemaire model.
