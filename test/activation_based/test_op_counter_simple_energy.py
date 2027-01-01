@@ -1368,3 +1368,45 @@ def test_lemaire_rejects_scaled_fused_linear(scale):
             model, x, config=op_counter.LemaireEnergyConfig(strict=False)
         )
     assert partial.warnings and partial.total_pj == 0
+
+
+@pytest.mark.parametrize("step_mode, shape", [("s", (2, 3)), ("m", (4, 2, 3))])
+def test_simple_energy_functional_forward_matches_module_call(step_mode, shape):
+    class Net(nn.Module):
+        def __init__(self, functional_neuron: bool):
+            super().__init__()
+            self.fc = layer.Linear(3, 3, step_mode=step_mode)
+            self.sn = neuron.LIFNode(step_mode=step_mode)
+            self.functional_neuron = functional_neuron
+
+        def forward(self, x):
+            h = self.fc(x)
+            if self.functional_neuron:
+                (s,), _ = self.sn.functional_forward((h,), (0.0,))
+                return s
+            return self.sn(h)
+
+    mod_net = Net(False).eval()
+    ff_net = Net(True).eval()
+    ff_net.load_state_dict(mod_net.state_dict())
+    x = (torch.rand(shape) > 0.4).float()
+    cfg = op_counter.SimpleEnergyConfig(strict=True)
+    ref = op_counter.estimate_simple_energy(mod_net, x, config=cfg)
+    actual = op_counter.estimate_simple_energy(ff_net, x, config=cfg)
+    assert actual.counts == ref.counts
+    assert actual.energy_total_pj == pytest.approx(ref.energy_total_pj)
+    assert actual.counts["ac"] == actual.counts["synop"]
+    assert actual.counts["neuron_state_read_bytes"] > 0
+
+
+def test_cudnn_batch_norm_matches_native_batch_norm_for_mac_and_ac():
+    aten = torch.ops.aten
+    x = torch.randn(2, 4, 3, 3)
+    w, b = torch.ones(4), torch.zeros(4)
+    rm, rv = torch.zeros(4), torch.ones(4)
+    args = (x, w, b, rm, rv, True, 0.1, 1e-5)
+    for counter_cls in (op_counter.MACCounter, op_counter.ACCounter):
+        counter = counter_cls()
+        assert counter.count(
+            aten.cudnn_batch_norm.default, args, {}, (x, rm, rv, x)
+        ) == counter.count(aten.native_batch_norm.default, args, {}, (x, rm, rv))

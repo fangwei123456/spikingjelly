@@ -14,11 +14,15 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils.hooks import RemovableHandle
 
 from ...base import _observe_functional_forward
-from ...layer.container import SeqToANNContainer, StepModeContainer
-from ...neuron.ilif import ILIFNode
-from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
-from ...neuron.lif import LIFNode, SimpleLIFNode
-from ...neuron.lif_variants import LIAFNode
+from ...layer.bn import (
+    _TemporalEffectiveBatchNormBase,
+    _ThresholdDependentBatchNormBase,
+)
+from ...layer.container import (
+    SeqToANNContainer,
+    StepModeContainer,
+    TLastSeqToANNContainer,
+)
 from .._aten import (
     _REGISTERED_NEURON_STATES,
     _is_identity,
@@ -33,6 +37,8 @@ from ..base import (
     BaseCounter,
     EnergyModelInfo,
     _NEURON_BASES,
+    _binary_if_lif_issue,
+    _collect_tensors,
     _exclude_dispatch,
     call_model,
 )
@@ -434,6 +440,7 @@ class NeuroMCEnergyProfiler:
         self._contexts: ExitStack | None = None
         self._pending_forward: tuple[torch.Tensor, _Fragment] | None = None
         self._forwards: dict[int, tuple[dict, _Fragment]] = {}
+        self._loss_nodes: dict[int, dict] = {}
         self._matrix_hooks: dict[
             tuple[int, int], tuple[RemovableHandle, list[tuple[str, int, bool]]]
         ] = {}
@@ -467,6 +474,7 @@ class NeuroMCEnergyProfiler:
         self._unsupported.clear()
         self._incomplete = None
         self._pending_backwards.clear()
+        self._loss_nodes.clear()
         self._bn_batches.clear()
         self._fragments.clear()
         if self._bound_model is None:
@@ -501,15 +509,25 @@ class NeuroMCEnergyProfiler:
                             self._exit_soma, with_kwargs=True, always_call=True
                         )
                     )
-                if isinstance(
+                if (
+                    isinstance(
+                        module,
+                        (
+                            nn.BatchNorm1d,
+                            nn.BatchNorm2d,
+                            SeqToANNContainer,
+                            StepModeContainer,
+                        ),
+                    )
+                    and hasattr(module, "step_mode")
+                ) or isinstance(
                     module,
                     (
-                        nn.BatchNorm1d,
-                        nn.BatchNorm2d,
-                        SeqToANNContainer,
-                        StepModeContainer,
+                        TLastSeqToANNContainer,
+                        _ThresholdDependentBatchNormBase,
+                        _TemporalEffectiveBatchNormBase,
                     ),
-                ) and hasattr(module, "step_mode"):
+                ):
                     stack.enter_context(
                         module.register_forward_pre_hook(
                             self._enter_bn, with_kwargs=True
@@ -534,14 +552,24 @@ class NeuroMCEnergyProfiler:
             self._somas.clear()
             self._pending_forward = None
             self._forwards.clear()
+            self._loss_nodes.clear()
             self._bound_model = None
 
     def _enter_bn(self, module, args, kwargs):
         # Multi-step BatchNorm folds time into batch before ATen sees its input.
         x = args[0] if args else kwargs.get("x", kwargs.get("x_seq"))
         batch = self._bn_batches[-1][1] if self._bn_batches else None
-        if module.step_mode == "m" and torch.is_tensor(x) and x.ndim >= 2:
-            batch = (x.shape[0], x.shape[1])
+        if torch.is_tensor(x) and x.ndim >= 2:
+            if isinstance(module, TLastSeqToANNContainer):
+                batch = (x.shape[-1], x.shape[0])
+            elif (
+                isinstance(
+                    module,
+                    (_ThresholdDependentBatchNormBase, _TemporalEffectiveBatchNormBase),
+                )
+                or getattr(module, "step_mode", "s") == "m"
+            ):
+                batch = (x.shape[0], x.shape[1])
         self._bn_batches.append((module, batch))
 
     def _exit_bn(self, module, args, out):
@@ -671,14 +699,12 @@ class NeuroMCEnergyProfiler:
         if self._capture == "model" and (
             phase == "forward" or (phase == "backward" and torch.is_grad_enabled())
         ):
-            # ILIF and LIAF inherit from LIF but emit counts and analog values.
-            if not isinstance(
-                module, (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)
-            ) or isinstance(module, (ILIFNode, LIAFNode)):
+            issue = _binary_if_lif_issue(module)
+            if issue == "unsupported_neuron":
                 raise ValueError(
                     f"NeuroMC has no soma model for {type(module).__name__}."
                 )
-            if not getattr(module.surrogate_function, "spiking", True):
+            if issue == "non_spiking_surrogate":
                 raise ValueError(
                     f"NeuroMC requires binary spikes from {type(module).__name__}, "
                     "but its surrogate has spiking=False."
@@ -901,7 +927,11 @@ class NeuroMCEnergyProfiler:
             )
             forward = self._mac_fragment(op, x, w, out, dims)
             self._record_forward(forward, out, recomputing)
-        elif op in {"aten.native_batch_norm.default", "aten.batch_norm.default"}:
+        elif op in {
+            "aten.native_batch_norm.default",
+            "aten.batch_norm.default",
+            "aten.cudnn_batch_norm.default",
+        }:
             if self._capture == "loss" and (
                 not torch.is_grad_enabled()
                 or not any(t is not None and t.requires_grad for t in args[:3])
@@ -958,7 +988,10 @@ class NeuroMCEnergyProfiler:
                 self._record_gradients(op, forward, mask[0], mask[1])
             else:
                 self._fragments.append(forward)
-        elif op == "aten.native_batch_norm_backward.default":
+        elif op in {
+            "aten.native_batch_norm_backward.default",
+            "aten.cudnn_batch_norm_backward.default",
+        }:
             forward = self._matching_forward(torch._C._current_autograd_node())
             if forward is None or forward.process_key != "with_bn":
                 self._incomplete = "BatchNorm backward without a matching forward"
@@ -976,11 +1009,29 @@ class NeuroMCEnergyProfiler:
             )
         else:
             # The fixed soma price covers the reset and surrogate backward kernels.
+            # Loss-only backward nodes are exempt for any loss function.
             if phase == "backward":
-                forward = self._matching_forward(torch._C._current_autograd_node())
+                node = torch._C._current_autograd_node()
+                if node is not None and id(node.metadata) in self._loss_nodes:
+                    return
+                forward = self._matching_forward(node)
                 if forward is not None and forward.process_key == "with_sg":
                     return
             self._unsupported[op] += 1
+
+    def _mark_loss_nodes(self, loss: Any, start_seq: int) -> None:
+        roots = [t.grad_fn for t in _collect_tensors(loss) if t.grad_fn is not None]
+        while roots:
+            node = roots.pop()
+            if node._sequence_nr() < start_seq:
+                continue
+            metadata = node.metadata
+            if id(metadata) in self._loss_nodes:
+                continue
+            self._loss_nodes[id(metadata)] = metadata
+            for parent, _ in node.next_functions:
+                if parent is not None and parent.next_functions:
+                    roots.append(parent)
 
     def _record_forward(
         self, forward: _Fragment, output: torch.Tensor, recomputing: bool
@@ -1586,7 +1637,9 @@ def estimate_neuromc_runtime_energy(
             with profiler._capture_scope("loss"):
                 if target is None:
                     raise ValueError("target is required when loss_fn is provided")
+                loss_start = torch.autograd._get_sequence_nr()
                 loss = loss_fn(output, target)
+                profiler._mark_loss_nodes(loss, loss_start)
         if loss is not None:
             with profiler.stage("backward", phase="backward"):
                 loss.backward()

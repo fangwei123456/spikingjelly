@@ -1776,3 +1776,54 @@ def test_neuromc_soma_inference_matches_no_grad(node):
         actual = op_counter.estimate_neuromc_runtime_energy(node, x)
     assert actual.counts_by_core_type == reference.counts_by_core_type
     assert actual.memory_bits_by_level == reference.memory_bits_by_level
+
+
+@pytest.mark.parametrize(
+    "loss_fn, target",
+    [
+        (nn.CrossEntropyLoss(), torch.tensor([0, 1])),
+        (nn.L1Loss(), torch.zeros(2, 3)),
+        (nn.SmoothL1Loss(), torch.zeros(2, 3)),
+        (
+            lambda y, t: torch.nn.functional.nll_loss(
+                torch.nn.functional.log_softmax(y, dim=-1), t
+            ),
+            torch.tensor([0, 1]),
+        ),
+    ],
+)
+def test_neuromc_loss_backward_nodes_are_exempt_without_hiding_model_ops(
+    loss_fn, target
+):
+    model = nn.Sequential(nn.Linear(4, 3), neuron.LIFNode())
+    x = torch.ones(2, 4, requires_grad=True)
+    report = op_counter.estimate_neuromc_runtime_energy(
+        model, x, target=target, loss_fn=loss_fn
+    )
+    assert report.energy_by_stage["backward"] > 0
+
+    class Difference(nn.Module):
+        def forward(self, t):
+            return 1 - t
+
+    bad = nn.Sequential(nn.Linear(4, 3), neuron.IFNode(), Difference())
+    with pytest.raises(ValueError, match="aten.neg"):
+        op_counter.estimate_neuromc_runtime_energy(
+            bad, x, target=target, loss_fn=loss_fn
+        )
+
+
+@pytest.mark.parametrize(
+    "bn_layer",
+    [
+        layer.ThresholdDependentBatchNorm2d(1.0, 1.0, 8),
+        layer.TemporalEffectiveBatchNorm2d(4, 8),
+    ],
+)
+def test_neuromc_preserves_multistep_dims_for_tdbn_and_tebn(bn_layer):
+    x = torch.randn(4, 2, 8, 6, 6)
+    report = op_counter.estimate_neuromc_runtime_energy(bn_layer.eval(), x)
+    bn_entries = [e for e in report.mapping_summary if e["op_name"] == "bn.forward"]
+    assert len(bn_entries) == 1
+    assert bn_entries[0]["loop_dims"]["T"] == 4
+    assert bn_entries[0]["loop_dims"]["B"] == 2

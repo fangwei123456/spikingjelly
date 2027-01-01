@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import layer, neuron, op_counter
+from spikingjelly.activation_based import functional, layer, neuron, op_counter
 
 
 class ToyCLIFNode(neuron.BaseNode):
@@ -450,3 +450,19 @@ def test_custom_state_rule_overrides_registered_neuron_estimate():
     assert metrics["state_reads"] == 37
     assert metrics["state_writes"] == 0
     assert counter.get_projection_counts()["Global"]["state_acc_like"] == 0.5
+
+
+def test_neuron_state_counter_excludes_backward_pass():
+    model = nn.Sequential(nn.Linear(4, 3), neuron.LIFNode(detach_reset=False))
+    x = torch.randn(2, 4, requires_grad=True)
+    fw_only = op_counter.NeuronStateCounter()
+    functional.reset_net(model)
+    with op_counter.DispatchCounterMode([fw_only]):
+        model(x)
+
+    fw_and_bw = op_counter.NeuronStateCounter()
+    functional.reset_net(model)
+    with op_counter.DispatchCounterMode([fw_and_bw]):
+        model(x).sum().backward()
+
+    assert fw_and_bw.get_total() == fw_only.get_total()

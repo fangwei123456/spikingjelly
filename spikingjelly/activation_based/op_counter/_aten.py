@@ -311,6 +311,31 @@ def _matrix_args(op, args):
     return x, w, bias
 
 
+def _transposed_conv_uses(x, out, weight, stride, padding, dilation):
+    dims = weight.ndim - 2
+    stride = _spatial(stride, dims)
+    padding = _spatial(padding, dims)
+    dilation = _spatial(dilation, dims)
+    spatial = 1
+    for n_in, n_out, k, s, p, d in zip(
+        x.shape[-dims:],
+        out.shape[-dims:],
+        weight.shape[2:],
+        stride,
+        padding,
+        dilation,
+        strict=True,
+    ):
+        hits = 0
+        for ki in range(k):
+            lo = max(0, -((ki * d - p) // s))
+            hi = min(n_in, (n_out + p - ki * d - 1) // s + 1)
+            if hi > lo:
+                hits += hi - lo
+        spatial *= hits
+    return prod(x.shape[:-dims]) * weight.shape[1] * spatial
+
+
 class _ConvArgs(NamedTuple):
     x: torch.Tensor
     weight: torch.Tensor
@@ -323,8 +348,11 @@ class _ConvArgs(NamedTuple):
     groups: int
 
     def dense_uses(self, out):
-        sites = self.x if self.transposed else out
-        return sites.numel() * prod(self.weight.shape[1:])
+        if self.transposed:
+            return _transposed_conv_uses(
+                self.x, out, self.weight, self.stride, self.padding, self.dilation
+            )
+        return out.numel() * prod(self.weight.shape[1:])
 
     def spike_uses(self):
         # A single occupancy map per group counts hits at borders and padded sites.

@@ -39,6 +39,7 @@ def _mac_native_batch_norm(args, kwargs, out):
 _MAC_RULES = {
     aten.batch_norm.default: _mac_native_batch_norm,
     aten.native_batch_norm.default: _mac_native_batch_norm,
+    aten.cudnn_batch_norm.default: _mac_native_batch_norm,
 }
 
 

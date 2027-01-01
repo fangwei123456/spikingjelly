@@ -7,6 +7,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ..base import _observe_functional_forward
 from ._aten import (
     _BIAS_ADD_OPS,
     _CONVOLUTION_OPS,
@@ -72,17 +73,33 @@ class _MemoryMode(DispatchCounterMode):
     def profile(self, model, *, bound_only=True):
         self._modules = set(model.modules()) if bound_only else None
         self.module_tracker._get_mod_name(model)
+        neurons = {m for m in model.modules() if isinstance(m, _NEURON_BASES)}
+
+        def observe_state(module, inputs):
+            if module not in neurons:
+                return None
+            if self._active_states and self._active_states[-1][0] is module:
+                return None
+            self._enter_state(module, inputs, {})
+
+            def finish(result):
+                outputs, states = result if result is not None else (None, None)
+                self._exit_state(module, inputs, outputs, states)
+
+            return finish
+
         with self, self.counter._linear, ExitStack() as stack:
-            for module in model.modules():
-                if isinstance(module, _NEURON_BASES):
-                    stack.enter_context(
-                        module.register_forward_pre_hook(
-                            self._enter_state, with_kwargs=True
-                        )
+            for module in neurons:
+                stack.enter_context(
+                    module.register_forward_pre_hook(
+                        self._enter_state, with_kwargs=True
                     )
-                    stack.enter_context(
-                        module.register_forward_hook(self._exit_state, always_call=True)
-                    )
+                )
+                stack.enter_context(
+                    module.register_forward_hook(self._exit_state, always_call=True)
+                )
+            if neurons:
+                stack.enter_context(_observe_functional_forward(observe_state))
             try:
                 yield self
             finally:
@@ -101,7 +118,7 @@ class _MemoryMode(DispatchCounterMode):
         )
         self._active_states.append((module, call))
 
-    def _exit_state(self, module, args, out):
+    def _exit_state(self, module, args, out, states=None):
         if not self._active_states or self._active_states[-1][0] is not module:
             return
         _, call = self._active_states.pop()
@@ -113,8 +130,9 @@ class _MemoryMode(DispatchCounterMode):
                 type(module).__name__, "interrupted state update", call.scopes
             )
             return
+        state_values = module.memories() if states is None else states
         call.tensor_bytes = tuple(
-            dense_bytes(t) for t in module.memories() if torch.is_tensor(t)
+            dense_bytes(t) for t in state_values if torch.is_tensor(t)
         )
         if call.tensor_bytes and call.op is None:
             self._missing(

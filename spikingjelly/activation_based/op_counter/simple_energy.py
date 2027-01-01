@@ -245,7 +245,11 @@ class _SimpleDispatchMode(_MemoryMode):
             func in _BIAS_ADD_OPS and self.counter._linear.bias is not None
         ):
             return counts
-        if func in (aten.native_batch_norm.default, aten.batch_norm.default):
+        if func in (
+            aten.native_batch_norm.default,
+            aten.batch_norm.default,
+            aten.cudnn_batch_norm.default,
+        ):
             if any(t is not None for t in args[1:3]):
                 self._missing(func, "parameter memory")
             if any(t is not None for t in args[3:5]):

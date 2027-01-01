@@ -708,3 +708,40 @@ def test_inference_reshape_and_cast_charge_only_materialized_tensors():
             flops, traffic, out = _count_flops_and_memory(transform, source)
             assert flops == 0
             assert traffic == (_bytes(source, out) if copies else 0)
+
+
+@pytest.mark.parametrize(
+    "conv_cls, ndim",
+    [(nn.ConvTranspose1d, 1), (nn.ConvTranspose2d, 2), (nn.ConvTranspose3d, 3)],
+)
+def test_conv_transpose_dense_uses_exclude_clipped_padding(conv_cls, ndim):
+    conv = conv_cls(
+        4, 8, kernel_size=3, stride=2, padding=1, output_padding=1, bias=False
+    )
+    shape = (1, 4, *(5,) * ndim)
+    x_dense = torch.full(shape, 2.0, requires_grad=True)
+    x_bin = torch.ones(shape)
+    mac, flops, synop = (
+        op_counter.MACCounter(),
+        op_counter.FlopCounter(),
+        op_counter.SynOpCounter(),
+    )
+    with op_counter.DispatchCounterMode([mac, flops]):
+        y = conv(x_dense)
+    with op_counter.DispatchCounterMode([synop]):
+        conv(x_bin)
+    assert mac.get_total() == synop.get_total()
+    assert flops.get_total() == 2 * synop.get_total()
+
+    loss = y.sum()
+    bw_flops = op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([bw_flops]):
+        loss.backward()
+    assert bw_flops.get_total() == 2 * flops.get_total()
+
+
+def test_scaled_addmm_with_two_binary_operands_reports_zero_synops():
+    synop = op_counter.SynOpCounter()
+    with op_counter.DispatchCounterMode([synop]):
+        torch.addmm(torch.zeros(2, 4), torch.ones(2, 3), torch.ones(3, 4), alpha=2.0)
+    assert synop.get_total() == 0
