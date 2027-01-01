@@ -80,6 +80,37 @@ def test_binary_weights_separate_synops_from_weight_reads(values, synops, reads)
     assert report.counts["weight_read_bytes"] == reads * model.weight.element_size()
 
 
+@pytest.mark.parametrize(
+    "dtype, width", [(torch.int8, 128), (torch.bfloat16, 257), (torch.float16, 2049)]
+)
+def test_binary_linear_counts_hits_before_rounding_or_overflow(dtype, width):
+    model = nn.Linear(width, 1, bias=False)
+    x = torch.ones(1, width, dtype=dtype)
+    model.weight = nn.Parameter(torch.ones_like(x), requires_grad=False)
+    report = op_counter.estimate_simple_energy(
+        model, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert report.counts["synop"] == report.counts["ac"] == width
+    assert report.counts["weight_read_bytes"] == x.nbytes
+
+
+@pytest.mark.parametrize("op", [torch.add, torch.Tensor.add_, torch.Tensor.sub_])
+def test_binary_residual_counts_input_events_before_broadcast_and_mutation(op):
+    class Residual(nn.Module):
+        def forward(self, x, skip):
+            return op(x, skip)
+
+    x = torch.zeros(8, 3)
+    skip = torch.tensor([1.0, 0.0, 1.0])
+    counter = op_counter.ACCounter()
+    with op_counter.DispatchCounterMode([counter]):
+        op(x.clone(), skip)
+    report = op_counter.estimate_simple_energy(
+        Residual(), (x, skip), config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert counter.get_total() == report.counts["ac"] == 8 * 2
+
+
 def test_simple_energy_dense_linear_counts_mac():
     model = nn.Linear(4, 3, bias=False)
     x = torch.full((2, 4), 0.5)
@@ -1115,6 +1146,19 @@ def test_linear_override_cannot_hide_scaled_or_unidentified_bias():
     report = op_counter.estimate_simple_energy(model, x)
     assert report.counts["bias_read_bytes"] == 0
     assert any("unresolved linear bias" in msg for msg in report.warnings)
+
+
+@pytest.mark.parametrize("node", [neuron.IFNode, neuron.LIFNode])
+def test_state_gradients_stay_inside_neuron(node):
+    x = torch.full((3, 2, 4), 0.6, requires_grad=True)
+    grad = torch.ones_like(x)
+    for step in ("s", "m"):
+        cell = node(step_mode=step)
+        ac = op_counter.ACCounter()
+        with op_counter.DispatchCounterMode([ac]):
+            y = cell(x) if step == "m" else torch.stack([cell(t) for t in x])
+            torch.autograd.grad(y, x, grad)
+        assert ac.get_total() == 0
 
 
 @pytest.mark.parametrize("node", [neuron.IFNode, neuron.LIFNode])

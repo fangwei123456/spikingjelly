@@ -122,14 +122,18 @@ def test_named_counts_by_scope_and_operation():
     assert counter.get_counts() == {}
 
 
-def test_scaled_dot_product_attention_uses_ideal_tensor_formulas():
+@pytest.mark.parametrize("inference", [False, True])
+def test_scaled_dot_product_attention_uses_ideal_tensor_formulas(inference):
     q = torch.randn(2, 4, 8, 16)
     k = torch.randn(2, 4, 8, 16)
     v = torch.randn(2, 4, 8, 16)
     flop_counter = op_counter.FlopCounter()
     memory_counter = op_counter.MemoryAccessCounter()
 
-    with op_counter.DispatchCounterMode([flop_counter, memory_counter]):
+    with (
+        torch.inference_mode(inference),
+        op_counter.DispatchCounterMode([flop_counter, memory_counter], strict=True),
+    ):
         out = F.scaled_dot_product_attention(q, k, v)
 
     assert flop_counter.get_total() == 2 * 2 * 4 * 8 * 8 * 16 * 2
@@ -148,6 +152,17 @@ def test_scaled_dot_product_attention_counts_mask_and_backward_bias_traffic():
         tensor.numel() * tensor.element_size() for tensor in (q, q, q, mask, out)
     )
     assert counter.get_total() == expected_forward_bytes
+
+    # The math backend exposes mask conversion, softmax and intermediate tensors.
+    flops, traffic = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+    valid = mask > 0
+    with (
+        sdpa_kernel(SDPBackend.MATH),
+        op_counter.DispatchCounterMode([flops, traffic], strict=True),
+    ):
+        F.scaled_dot_product_attention(q, q, q, attn_mask=valid)
+    assert flops.get_total() > 2 * 2 * 4 * 4 * (8 + 8)
+    assert traffic.get_total() > expected_forward_bytes
 
     grad_out = torch.randn_like(out)
     logsumexp = torch.randn(1, 2, 4)
@@ -394,6 +409,124 @@ def test_max_pool2d_backward_memory_reads_indices():
         + indices.numel() * indices.element_size()
         + x.numel() * x.element_size()
     )
+
+
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_sibling_linear_gradients_belong_to_their_branch(requires_grad):
+    class Fork(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.left = nn.Linear(4, 4, bias=False)
+            self.right = nn.Linear(4, 4, bias=False)
+
+        def forward(self, x):
+            return self.left(x), self.right(x)
+
+    x = torch.randn(2, 4, requires_grad=requires_grad)
+    model = Fork()
+    model.right.weight = model.left.weight
+    inputs = (model.left.weight, x) if requires_grad else (model.left.weight,)
+    grad = torch.ones_like(x)
+    counter = op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([counter]):
+        outer, inner = model(x), model(x)
+
+        def nested(g):
+            torch.autograd.grad(inner, inputs, (g, g))
+
+        outer[0].register_hook(nested)
+        torch.autograd.grad(outer, inputs, (grad, grad))
+    # Each pass uses one product for forward, one for dW and optionally one for dX.
+    branch = 2 * (2 + requires_grad) * 2 * x.numel() * 4
+    assert counter.get_total("Fork.left") == counter.get_total("Fork.right") == branch
+    merges = 2 * (model.left.weight.numel() + x.numel() * requires_grad)
+    assert counter.get_total("Fork") == counter.get_total() == 2 * branch + merges
+
+
+def test_sparse_and_dense_weight_gradients_merge_in_parent():
+    class Tied(nn.Linear):
+        def forward(self, x, ids):
+            dense = super().forward(x)
+            return dense.sum() + F.embedding(ids, self.weight, sparse=True).sum()
+
+    model = Tied(3, 4, bias=False)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Tied])
+    with op_counter.DispatchCounterMode([counter]):
+        model(torch.rand(2, 3), torch.tensor([0, 1])).backward()
+    assert counter.get_total() == 0
+
+
+@pytest.mark.parametrize("linear_first", [True, False])
+def test_ignored_neuron_does_not_hide_sibling_matrix_gradients(linear_first):
+    x = torch.full((2, 4), 0.5, requires_grad=True)
+    fc = nn.Linear(4, 4, bias=False)
+    nn.init.constant_(fc.weight, 0.3)
+    cell = neuron.IFNode()
+    macs = op_counter.MACCounter()
+    flops = op_counter.FlopCounter(extra_ignore_modules=[neuron.IFNode])
+    with op_counter.DispatchCounterMode([macs, flops]):
+        y = fc(x) + cell(x) if linear_first else cell(x) + fc(x)
+        y.backward(torch.full_like(y, 0.25))
+    assert macs.get_total() == 3 * 2 * 4 * 4
+    assert (
+        flops.get_counts()["Global"][torch.ops.aten.mm.default] == 2 * macs.get_total()
+    )
+
+
+def test_parent_and_child_share_an_intermediate_gradient():
+    class Root(nn.Module):
+        def forward(self, x):
+            h = x.square()
+            return self.gate(h) * h
+
+    model = Root()
+    model.gate = nn.Sigmoid()
+    x = torch.rand(4, requires_grad=True)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Root])
+    with op_counter.DispatchCounterMode([counter]):
+        model(x).backward(torch.ones_like(x))
+    assert counter.get_total() == 0
+
+
+def test_late_node_hook_keeps_its_module_scope():
+    class Scale(nn.Module):
+        def forward(self, x):
+            return x * 3
+
+    x = torch.rand(4, requires_grad=True)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Scale])
+    with op_counter.DispatchCounterMode([counter]):
+        y = Scale()(x)
+        y.grad_fn.register_hook(lambda inputs, outputs: (inputs[0] + 1, None))
+        y.backward(torch.ones_like(y))
+    assert counter.get_total() == 0
+    torch.testing.assert_close(x.grad, torch.full_like(x, 4))
+
+
+@pytest.mark.parametrize("op", [torch.mul, torch.add])
+def test_gradient_merge_scope_per_edge(op):
+    class Combine(nn.Module):
+        def forward(self, x, w):
+            return op(x, w)
+
+    class Inner(nn.Module):
+        def forward(self, x, w):
+            return self.combine(x, w) + x
+
+    class Root(nn.Module):
+        def forward(self, x, w):
+            return self.inner(x, w) + w
+
+    model = Root()
+    model.inner = Inner()
+    model.inner.combine = Combine()
+    x, w = (torch.rand(4, requires_grad=True) for _ in range(2))
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Combine])
+    with op_counter.DispatchCounterMode([counter]):
+        model(x, w).backward(torch.ones_like(x))
+    # Each scope has a forward addition. Only the x gradient merges inside Inner.
+    assert counter.get_total("Root.inner") == 2 * x.numel()
+    assert counter.get_total("Root") == 4 * x.numel()
 
 
 def test_reentrant_scope_and_caught_failure_preserve_outer_counts():

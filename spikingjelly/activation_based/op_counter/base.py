@@ -1,14 +1,14 @@
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
 from dataclasses import dataclass
 from threading import get_ident
 from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, cast
+from weakref import ref
 
 import torch
 import torch.nn as nn
-from torch.autograd.graph import register_multi_grad_hook
 from torch.nn.modules.module import register_module_forward_pre_hook
 from torch.overrides import TorchFunctionMode, resolve_name
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -17,11 +17,12 @@ from torch.utils.module_tracker import ModuleTracker
 
 from spikingjelly.logger import logger
 
+from ..base import MemoryModule
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..neuron.base_node import BaseNode, SimpleBaseNode
 from ._aten import (
     _BIAS_ADD_OPS,
-    _CONVOLUTION_OPS,
+    _INPLACE_ADD_SUB,
     _MATRIX_OPS,
     _PROJECTION_OPS,
     _LinearContext,
@@ -204,8 +205,10 @@ class ActiveModuleTracker(ModuleTracker):
 
         * **中文**
 
-        追踪进入上下文的线程调用的模块。前向和反向传播期间，
-        :attr:`active_modules` 返回活跃模块，:attr:`parents` 返回它们的名称和 ``"Global"``。
+        只追踪当前线程在上下文中调用的模块。:attr:`active_modules` 返回活跃模块，
+        :attr:`parents` 返回它们的名称和 ``"Global"``。在同一上下文中执行前向和
+        反向传播时，每个反向节点沿用创建它的模块作用域。退出上下文会移除钩子
+        并清空记录。
 
         ----
 
@@ -213,19 +216,53 @@ class ActiveModuleTracker(ModuleTracker):
 
         * **English**
 
-        Track modules called on the thread that entered the context. During
-        forward and backward passes, :attr:`active_modules` returns the active
-        modules and :attr:`parents` returns their names and ``"Global"``.
+        Track module calls on the thread that entered the context.
+        :attr:`active_modules` returns the active modules. :attr:`parents` returns
+        their names and ``"Global"``. When both passes run in this context,
+        each backward node inherits the scope that created it. Exiting the
+        context removes the hooks and clears the scope records.
         """
         super().__init__()
-        self._depths: dict[int, Counter[nn.Module]] = {-1: Counter()}
-        self._task = -1
+        self._calls = []
+        self._owners = {}
+        self._grad_scopes = {}
         self._post_hooks = {}
+
+    def _scope(self, func=None, args=(), *, peek=False):
+        current = self._calls[-1][0] if self._calls else {}
+        if not self._owners:
+            return current
+        node = torch._C._current_autograd_node()
+        owner = self._owners.get(id(node.metadata)) if node is not None else None
+        if owner is None:
+            return current
+        _, scope, task, merges = owner
+        if task is None or task != torch._C._current_graph_task_id():
+            return scope | current if current else scope
+        if merges and func in _BIAS_ADD_OPS:
+            # PyTorch puts the dense gradient first when the buffer is sparse.
+            left, right = args[:2]
+            for i, (grad_ref, common) in enumerate(merges):
+                grad = grad_ref()
+                if grad is right or (
+                    grad is left and (right.is_sparse or right.is_sparse_csr)
+                ):
+                    if not peek:
+                        merges.pop(i)
+                    return common | current if current else common
+        return current
 
     @property
     def active_modules(self) -> set[nn.Module]:
-        depth, _ = self._current_scopes()
-        return set(depth)
+        return set(self._scope())
+
+    @property
+    def parents(self) -> set[str]:
+        return self._root_names.union(self._scope().values())
+
+    @parents.setter
+    def parents(self, names):
+        self._root_names = names
 
     def __enter__(self):
         self._thread_id = get_ident()
@@ -244,96 +281,88 @@ class ActiveModuleTracker(ModuleTracker):
         for handle in self._hooks:
             handle.remove()
         self._hooks.clear()
-        self._depths = {-1: Counter()}
-        self._select_task(-1)
+        self._calls.clear()
+        self._owners.clear()
+        self._grad_scopes.clear()
 
-    def _select_task(self, task):
-        self._task = task
-        self.parents = {"Global", *(self._get_mod_name(m) for m in self._depths[task])}
-
-    def _current_scopes(self):
-        task = torch._C._current_graph_task_id()
-        if task == -1 and len(self._depths) > 1:
-            # An aborted backward skips its completion callback.
-            self._depths = {-1: self._depths[-1]}
-        elif task not in self._depths:
-            # Each nested backward starts in the enclosing forward scope.
-            self._depths[task] = self._depths[-1].copy()
-
-            def finish():
-                self._depths.pop(task, None)
-                self._select_task(-1)
-
-            torch.autograd.Variable._execution_engine.queue_callback(finish)
-        if task != self._task:
-            self._select_task(task)
-        return self._depths[task], self.parents
-
-    def _enter_scope(self, mod, name):
-        depth, parents = self._current_scopes()
-        depth[mod] += 1
-        parents.add(name)
-
-    def _leave_scope(self, mod, name):
-        depth, parents = self._current_scopes()
-        if depth[mod] > 1:
-            depth[mod] -= 1
-        else:
-            depth.pop(mod, None)
-            parents.discard(name)
-
-    def _fw_pre_hook(self, mod, input) -> None:
+    def _fw_pre_hook(self, mod, args) -> None:
         if not self._on_profile_thread():
             return
         # A global post-hook runs before user forward hooks. Close the scope last.
         if mod not in self._post_hooks:
             self._post_hooks[mod] = mod.register_forward_hook(
-                self._fw_post_hook, with_kwargs=True, always_call=True
+                self._fw_post_hook, always_call=True
             )
-        name = self._get_mod_name(mod)
-        self._enter_scope(mod, name)
+        scope = self._scope() | {mod: self._get_mod_name(mod)}
+        self._calls.append((scope, torch.autograd._get_sequence_nr(), []))
 
-    def _fw_post_hook(self, mod, args, kwargs, output) -> None:
+    def _fw_post_hook(self, mod, args, output) -> None:
         if not self._on_profile_thread():
             return
-        name = self._get_mod_name(mod)
-        self._leave_scope(mod, name)
+        # An earlier global pre-hook can fail before we enter this module.
+        if not self._calls or mod not in self._calls[-1][0]:
+            return
+        scope, start, roots = self._calls.pop()
         if not torch.is_grad_enabled() or output is None:
             return
-        outputs = [t for t in _collect_tensors(output) if t.requires_grad]
-        if not outputs:
-            return
-        inputs = [t for t in _collect_tensors((args, kwargs)) if t.requires_grad]
-        nonleaves = [t for t in inputs if not t.is_leaf]
-        input_count = len(inputs)
-        remaining = 0
+        # A later step can backpropagate through state absent from the output.
+        if isinstance(mod, MemoryModule):
+            output = output, tuple(mod.memories())
+        # A parent can use the same intermediate as a child on a skip path.
+        child_inputs = set(roots)
+        roots.extend(t.grad_fn for t in _collect_tensors(output) if t.grad_fn)
+        while roots:
+            node = roots.pop()
+            # Earlier nodes can be inputs or state from a preceding step.
+            if node._sequence_nr() < start:
+                if self._calls:
+                    self._calls[-1][2].append(node)
+                continue
+            # Sequence numbers are thread-local. Metadata identifies the node
+            # without retaining the computation graph or modifying user metadata.
+            metadata = node.metadata
+            if id(metadata) in self._owners:
+                continue
+            self._owners[id(metadata)] = (metadata, scope, None, None)
+            boundary = False
+            for parent, _ in node.next_functions:
+                if parent is None:
+                    continue
+                if not parent.next_functions:
+                    boundary = True
+                else:
+                    roots.append(parent)
+                    boundary |= parent._sequence_nr() < start or parent in child_inputs
+            if boundary:
+                self._hooks.append(node.register_prehook(self._start_node))
 
-        def enter(grad):
-            nonlocal remaining
-            remaining = input_count
-            self._enter_scope(mod, name)
+    def _start_node(self, grad_outputs):
+        # Register after user hooks, including ones added between backward passes.
+        node = torch._C._current_autograd_node()
+        key = id(node.metadata)
+        if key in self._post_hooks:
+            self._post_hooks[key].remove()
+        self._post_hooks[key] = node.register_hook(self._finish_node)
 
-        def leave(grad):
-            nonlocal remaining
-            remaining -= 1
-            if remaining == 0:
-                self._leave_scope(mod, name)
-
-        if len(outputs) == 1:
-            self._hooks.append(outputs[0].register_hook(enter))
-        else:
-            self._hooks.append(register_multi_grad_hook(outputs, enter, mode="any"))
-        # Only non-leaves have upstream work. The "all" hook can identify which
-        # of those gradients were requested, but rejects leaves in autograd.grad.
-        if nonleaves and input_count > 1:
-            self._hooks.append(
-                register_multi_grad_hook(
-                    nonleaves, lambda grads: self._leave_scope(mod, name)
-                )
-            )
-        else:
-            for tensor in inputs:
-                self._hooks.append(tensor.register_hook(leave))
+    def _finish_node(self, grad_inputs, grad_outputs):
+        # The engine merges gradients while the last contributing node is current.
+        node = torch._C._current_autograd_node()
+        task = torch._C._current_graph_task_id()
+        metadata = node.metadata
+        _, scope, _, _ = self._owners[id(metadata)]
+        merges = []
+        for grad, (parent, index) in zip(grad_inputs, node.next_functions):
+            if grad is None or parent is None:
+                continue
+            key = task, id(parent.metadata), index
+            prev = self._grad_scopes.get(key)
+            common = scope
+            if prev is not None:
+                common = dict(scope.items() & prev.items())
+                # Several edges can carry the same tensor. Keep them in edge order.
+                merges.append((ref(grad), common))
+            self._grad_scopes[key] = common
+        self._owners[id(metadata)] = metadata, scope, task, merges
 
 
 _Count = TypeVar("_Count", bound=int | float | Mapping[str, int | float])
@@ -363,11 +392,13 @@ def _is_neuron_update(active_modules, func, args, linear):
             return node is None or id(node.metadata) not in linear.grad_nodes
         if func in _BIAS_ADD_OPS and linear.bias is not None:
             return all(t is not linear.bias for t in args[:2])
-        return func not in _CONVOLUTION_OPS
+        return func not in _PROJECTION_OPS
     return False
 
 
 class BaseCounter(Generic[_Count]):
+    _inplace_rule = None
+    _input_count = None
     metric_names: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self) -> None:
@@ -549,6 +580,10 @@ class BaseCounter(Generic[_Count]):
         rule = self._lookup_rule(func)
         if rule is None:
             raise KeyError(func)
+        if self._input_count is not None and rule is self._inplace_rule:
+            original, count = self._input_count
+            if args is original:
+                return count
         return rule(args, kwargs, out)
 
     def record(self, scope: str, func: Any, value: _Count) -> None:
@@ -974,11 +1009,10 @@ class _CounterMode:
         parent_names: Optional[set[str]] = None,
         counters: Optional[list[BaseCounter]] = None,
     ) -> None:
-        active_modules = (
-            self.module_tracker.active_modules
-            if active_modules is None
-            else active_modules
-        )
+        if active_modules is None:
+            scope = self.module_tracker._scope(func, args)
+            active_modules = set(scope)
+            parent_names = {"Global", *scope.values()}
         linear = self._linear
         if linear is not None and linear.weight is not None:
             # Bind before an in-place squeeze changes the product's grad_fn.
@@ -989,9 +1023,6 @@ class _CounterMode:
                 and any(isinstance(m, _NEURON_BASES) for m in active_modules)
             ):
                 linear.product = out
-        parent_names = (
-            set(self.module_tracker.parents) if parent_names is None else parent_names
-        )
         for counter in self.counters if counters is None else counters:
             if self._should_skip(counter, func, args, active_modules):
                 continue
@@ -1206,12 +1237,34 @@ class DispatchCounterMode(_CounterMode, TorchDispatchMode):
         super().__init__(counters, strict)
         self.module_tracker = ActiveModuleTracker()
 
+    def _count_inputs(self, func, args, kwargs):
+        active = set(self.module_tracker._scope(func, args, peek=True))
+        return [
+            (c, c._inplace_rule(args, kwargs, args[0]))
+            for c in self.counters
+            if c._inplace_rule is not None
+            and c._inplace_rule is c.rules.get(func)
+            and not c._is_ignored(active, func, args, self._linear)
+        ]
+
     def __torch_dispatch__(self, func, types, args, kwargs):
         kwargs = {} if kwargs is None else kwargs
+        input_counts = ()
+        if func in _INPLACE_ADD_SUB:
+            # Both operands can alias the destination. Read them before mutation.
+            with _exclude_dispatch():
+                input_counts = self._count_inputs(func, args, kwargs)
         out = func(*args, **kwargs)
         # Probes belong to the observer and must not reach an enclosing dispatch mode.
         with _exclude_dispatch():
-            self._record_counts(func, args, kwargs, out)
+            # Let count() overrides see the real output and reuse the original ACs.
+            for counter, count in input_counts:
+                counter._input_count = args, count
+            try:
+                self._record_counts(func, args, kwargs, out)
+            finally:
+                for counter, _ in input_counts:
+                    counter._input_count = None
         return out
 
 

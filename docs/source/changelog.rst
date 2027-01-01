@@ -206,8 +206,11 @@ spikingjelly.activation_based.op_counter
 - Simple Energy accepts unpriced operations such as standalone multiplication, division, comparisons and casts. Missing parameter reads still trigger warnings, including reads through views.
 - Network MACs, ACs and SynOps exclude neuron state updates, including standalone arithmetic in neuron hooks. Recompute affected counts and Simple Energy estimates.
 - Network counters track linear projections and their backward matrix products inside neurons and forward hooks.
+- Backward counts stay with the branch that produced each gradient, even when branches share inputs or weights.
+- Binary matrix products count pairs of ones without rounding or overflow, and binary residuals count active inputs after broadcasting. Recompute affected SynOps, ACs and Simple Energy estimates.
 - ``NeuronStateCounter`` tracks state operations in ``SimpleIFNode`` and ``SimpleLIFNode``. Logical memory and Simple Energy count one voltage read and write per step.
-- FLOP and ideal memory counters cover registered IF and LIF forward operators, inference-mode matrix products, pooling and views.
+- FLOP and ideal memory counters cover registered IF and LIF forward operators, inference-mode matrix products, scaled dot-product attention, LayerNorm, softmax, 3D average pooling and views.
+- The raw counters now handle native linear backward and count only the requested gradients.
 - Simple Energy skips backward work and returns partial estimates by default. Strict mode raises ``RuntimeError`` for incomplete, empty or interrupted reports.
 - Energy reports identify which papers or simulator revisions supply each model's equations or unit costs in ``model_info``.
 - Simple Energy, Lemaire and logical memory skip checkpoint replay during backward.

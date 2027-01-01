@@ -16,8 +16,15 @@ def _binary_ops(*packets):
 
 
 _ADD_SUB_OPS = _binary_ops(aten.add, aten.add_, aten.sub, aten.sub_, aten.rsub)
+_INPLACE_ADD_SUB = (aten.add_.Tensor, aten.sub_.Tensor)
 _MUL_DIV_OPS = _binary_ops(aten.mul, aten.mul_, aten.div, aten.div_)
 _COMPARISON_OPS = _binary_ops(aten.eq, aten.ne, aten.lt, aten.le, aten.gt, aten.ge)
+_SOFTMAX_OPS = (aten.softmax.int, aten._softmax.default, aten._safe_softmax.default)
+_AVG_POOL_DIMS = {
+    aten.avg_pool1d.default: 1,
+    aten.avg_pool2d.default: 2,
+    aten.avg_pool3d.default: 3,
+}
 _ADAPTIVE_AVG_POOL_OPS = {
     aten.adaptive_avg_pool1d.default,
     aten.adaptive_avg_pool2d.default,
@@ -49,7 +56,10 @@ _CONVOLUTION_OPS = _TRANSPOSED | {
     aten.conv3d.padding,
 }
 _FORWARD_PROJECTIONS = _MATRIX_OPS | _CONVOLUTION_OPS
-_PROJECTION_OPS = _FORWARD_PROJECTIONS | {aten.convolution_backward.default}
+_PROJECTION_OPS = _FORWARD_PROJECTIONS | {
+    aten.linear_backward.default,
+    aten.convolution_backward.default,
+}
 
 
 # Position of the optional bias in each kernel's backward operands.
@@ -59,9 +69,9 @@ _SDPA_KERNELS = {
     "_scaled_dot_product_efficient_attention": 4,
     "_scaled_dot_product_cudnn_attention": 8,
 }
-_SDPA_OPS = tuple(
+_SDPA_OPS = [aten.scaled_dot_product_attention.default] + [
     getattr(aten, name).default for name in _SDPA_KERNELS if hasattr(aten, name)
-)
+]
 _SDPA_BACKWARD_BIAS = {
     getattr(aten, name + "_backward").default: index
     for name, index in _SDPA_KERNELS.items()
@@ -194,6 +204,18 @@ def _projection_rules(matrix, convolution):
         **{op: partial(matrix, op) for op in _MATRIX_OPS | {aten.matmul.default}},
         **{op: partial(convolution, op) for op in _CONVOLUTION_OPS},
     }
+
+
+def _linear_backward_products(args, out):
+    x, grad, w, (dx, dw, _) = args
+    if not (dx or dw):
+        return
+    rows, features = prod(x.shape[:-1]), prod(w.shape[:-1])
+    grad = grad.reshape(rows, features)
+    if dx:
+        yield (grad, w.reshape(features, x.shape[-1])), out[0]
+    if dw:
+        yield (grad.t(), x.reshape(rows, x.shape[-1])), out[1]
 
 
 class _LinearContext(TorchFunctionMode):
