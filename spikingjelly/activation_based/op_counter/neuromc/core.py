@@ -13,6 +13,7 @@ from torch.overrides import resolve_name
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils.hooks import RemovableHandle
 
+from ...base import _observe_functional_forward
 from ...layer.container import SeqToANNContainer, StepModeContainer
 from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
 from ...neuron.lif import LIFNode, SimpleLIFNode
@@ -61,19 +62,22 @@ _MAC_COST_PJ = {
     "ann_we": 0.548 + 0.812,
 }
 
-_ZIGZAG_SOURCE = (
+_NEUROMC_SOURCE = (
     "https://github.com/dayanhn/NeuroMC/blob/"
-    "712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag"
+    "712c66f47cf76ae530a55f8bcad3858bd68788de/code"
 )
+_ZIGZAG_SOURCE = f"{_NEUROMC_SOURCE}/hardware_dse_simulator/codes/zigzag"
 _NEUROMC_MODEL_INFO = EnergyModelInfo(
     model_id="neuromc_712c66_runtime_v3",
     fidelity="source-aligned",
     source_urls=(
         "https://doi.org/10.1038/s41467-026-70586-x",
+        f"{_NEUROMC_SOURCE}/software_toolchain/src/fpga_driver/many_core/snn_eng_compute.c#L101-L111",
+        f"{_ZIGZAG_SOURCE}/classes/cost_model/cost_model.py#L796-L813",
         f"{_ZIGZAG_SOURCE}/classes/cost_model/cost_model.py#L942-L956",
         f"{_ZIGZAG_SOURCE}/classes/cost_model/cost_model.py#L999-L1002",
         f"{_ZIGZAG_SOURCE}/inputs/examples/hardware/aicore/aicore_be.py#L990-L1112",
-        f"{_ZIGZAG_SOURCE}/inputs/examples/hardware/aicore/aicore_fe.py#L10-L26",
+        f"{_ZIGZAG_SOURCE}/inputs/examples/hardware/aicore/aicore_fe.py#L305-L382",
     ),
     technology_nm=32,
     precision="1-bit spikes and 16-bit values",
@@ -384,12 +388,13 @@ class NeuroMCEnergyProfiler:
 
         * **中文**
 
-        对实际执行的操作应用固定的 NeuroMC 权重驻留映射和 v1 成本表。
+        按 NeuroMC 的 16×16 阵列映射和存储单价估算能耗。
         卷积、线性层和 BatchNorm 的前向与梯度计算仅按 ATen 调用计数。
-        每次神经元前向调用由实际派发的算子触发一条 ``soma.forward`` 记录。
-        钩子提供 BatchNorm 时间维、神经元输出形状和胞体反向边界。
-        IF、LIF 和对应的 Simple 实现共用模拟器的胞体公式。遇到其他
-        ``BaseNode`` 或 ``SimpleBaseNode`` 类型时，前向调用会抛出 ``ValueError``。
+        IF、LIF 和对应的 Simple 实现共用模拟器的 LIF 胞体公式。调用
+        ``node(x)`` 或 ``node.functional_forward(...)`` 时，由实际派发的算子
+        触发一条 ``soma.forward`` 记录。每次经由脉冲或电压反传时只计一次
+        ``soma.backward``。调用不支持的 ``BaseNode`` 或 ``SimpleBaseNode``
+        子类会抛出 ``ValueError``。
 
         :param memory_config: 内存层次配置；``None`` 使用 ``neuromc_like_v1``
         :type memory_config: MemoryHierarchyConfig | None
@@ -400,14 +405,14 @@ class NeuroMCEnergyProfiler:
 
         * **English**
 
-        Applies the fixed NeuroMC weight-stationary mapping and v1 cost tables
-        to executed operations. ATen calls alone determine the forward and
-        gradient costs for convolutions, Linear and BatchNorm. A dispatched
-        operation triggers one ``soma.forward`` record per neuron call. Hooks
-        supply BatchNorm time dimensions, neuron output shapes and the
-        complete soma backward boundary.
-        IF, LIF and their Simple variants share the simulator's soma formula.
-        Executing other ``BaseNode`` or ``SimpleBaseNode`` types raises ``ValueError``.
+        Estimate energy with NeuroMC's 16×16 array mapping and memory prices.
+        ATen calls determine forward and gradient costs for convolutions,
+        Linear and BatchNorm. IF, LIF and their Simple variants share the
+        simulator's LIF soma formula. A dispatched operation triggers one
+        ``soma.forward`` per ``node(x)`` or ``node.functional_forward(...)`` call.
+        Each backward pass through spikes or voltage counts ``soma.backward``
+        once per call. Unsupported ``BaseNode`` or ``SimpleBaseNode`` subclasses
+        raise ``ValueError`` when called.
 
         :param memory_config: Memory hierarchy configuration. ``None`` selects
             ``neuromc_like_v1``
@@ -466,21 +471,25 @@ class NeuroMCEnergyProfiler:
                 "NeuroMCEnergyProfiler.bind_model() must be called before entering."
             )
 
-        def soma_backward(module, grad_input, grad_output):
-            # Retained graphs can outlive the context that installed this hook.
-            if self._contexts is context and self._capture == "model":
-                self._fragments.append(
-                    self._make_soma_backward_fragment(
-                        self._current_stage(), module, grad_input, grad_output
-                    )
-                )
+        neurons = set()
+
+        def observe_soma(module, inputs):
+            if module not in neurons:
+                return
+            # A forward override can delegate its update to functional_forward.
+            if not self._somas or self._somas[-1][0] is not module:
+                self._enter_soma(module, inputs)
+
+            def finish(result):
+                outputs, states = result if result is not None else (None, None)
+                self._exit_soma(module, inputs, {}, outputs, states)
+
+            return finish
 
         with ExitStack() as stack:
             for module in self._bound_model.modules():
                 if isinstance(module, _NEURON_BASES):
-                    stack.enter_context(
-                        module.register_full_backward_hook(soma_backward)
-                    )
+                    neurons.add(module)
                     stack.enter_context(
                         module.register_forward_pre_hook(self._enter_soma)
                     )
@@ -508,8 +517,10 @@ class NeuroMCEnergyProfiler:
                             self._exit_bn, prepend=True, always_call=True
                         )
                     )
+            if neurons:
+                stack.enter_context(_observe_functional_forward(observe_soma))
             stack.enter_context(_TraceMode(self))
-            context = self._contexts = stack.pop_all()
+            self._contexts = stack.pop_all()
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -524,7 +535,7 @@ class NeuroMCEnergyProfiler:
 
     def _enter_bn(self, module, args, kwargs):
         # Multi-step BatchNorm folds time into batch before ATen sees its input.
-        x = args[0] if args else kwargs.get("x")
+        x = args[0] if args else kwargs.get("x", kwargs.get("x_seq"))
         batch = self._bn_batches[-1][1] if self._bn_batches else None
         if module.step_mode == "m" and torch.is_tensor(x) and x.ndim >= 2:
             batch = (x.shape[0], x.shape[1])
@@ -567,7 +578,7 @@ class NeuroMCEnergyProfiler:
                 "stage() can only be used inside active profiler context."
             )
         if self._stage_stack:
-            raise RuntimeError("Nested stage() is not supported in NeuroMC v2.")
+            raise RuntimeError("NeuroMC does not support nested stages.")
         if phase not in {"forward", "backward", "optimizer"}:
             raise ValueError(f"Unsupported NeuroMC phase={phase!r}.")
         options = phase, reuse_weights, batch_norm_backward
@@ -653,14 +664,17 @@ class NeuroMCEnergyProfiler:
         return "--" if include_bn else "without_bp_bn"
 
     def _enter_soma(self, module, args):
-        if self._capture == "model" and self._stage_phase() == "forward":
+        phase = self._stage_phase()
+        if self._capture == "model" and (
+            phase == "forward" or (phase == "backward" and torch.is_grad_enabled())
+        ):
             if not isinstance(module, (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)):
                 raise ValueError(
                     f"NeuroMC has no soma model for {type(module).__name__}."
                 )
             self._somas.append((module, None))
 
-    def _exit_soma(self, module, args, kwargs, out):
+    def _exit_soma(self, module, args, kwargs, out, states=None):
         if (
             not self._somas
             or self._somas[-1][0] is not module
@@ -669,13 +683,44 @@ class NeuroMCEnergyProfiler:
             return
         _, event = self._somas.pop()
         if event is None or out is None:
-            self._incomplete = "soma forward without a completed dispatch event"
+            # Non-reentrant checkpoint replay can stop before the neuron returns.
+            if self._stage_phase() == "forward":
+                self._incomplete = "soma forward without a completed dispatch event"
             return
         x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
         output = out[0] if isinstance(out, (tuple, list)) else out
         event.input_numel = x.numel()
         event.output_numel = output.numel()
         event.loop_dims = self._soma_loop_dims(output, module)
+
+        def soma_backward(grad):
+            if self._capture == "model":
+                self._fragments.append(
+                    replace(
+                        event,
+                        stage=self._current_stage(),
+                        phase="backward",
+                        op_name="soma.backward",
+                        core_type="bp_grad",
+                        output_precision_bits=16,
+                        b_type=0,
+                        t_type=0,
+                        source="module",
+                    )
+                )
+
+        # A loss can use any combination of spikes, final voltage and voltage trace.
+        voltages = (
+            (module.v, getattr(module, "v_seq", None)) if states is None else states[:1]
+        )
+        tensors = tuple(
+            t for t in (output, *voltages) if torch.is_tensor(t) and t.requires_grad
+        )
+        if tensors:
+            handle = torch.autograd.graph.register_multi_grad_hook(
+                tensors, soma_backward, mode="any"
+            )
+            self._contexts.callback(handle.remove)
 
     def _soma_loop_dims(self, tensor, module):
         multi = module.step_mode == "m"
@@ -746,45 +791,13 @@ class NeuroMCEnergyProfiler:
             mac_count=0,
         )
 
-    def _make_soma_backward_fragment(self, stage, module, grad_input, grad_output):
-        grad_in = (
-            grad_input[0]
-            if isinstance(grad_input, (tuple, list)) and grad_input
-            else None
-        )
-        grad_out = (
-            grad_output[0] if isinstance(grad_output, (tuple, list)) else grad_output
-        )
-        tensor = grad_in if torch.is_tensor(grad_in) else grad_out
-        return _Fragment(
-            stage=stage,
-            phase="backward",
-            op_name="soma.backward",
-            core_type="bp_grad",
-            process_key="with_sg",
-            loop_dims=self._soma_loop_dims(tensor, module),
-            input_precision_bits=16,
-            weight_precision_bits=16,
-            output_precision_bits=16,
-            input_numel=_tensor_numel(grad_out),
-            weight_numel=0,
-            output_numel=_tensor_numel(tensor),
-            mac_count=0,
-            source="module",
-        )
-
     def _record_aten(self, func, args: tuple, out: Any) -> None:
         if _is_identity(func, args, out):
             return
         op = resolve_name(func)
         stage = self._current_stage()
         phase = self._stage_phase(stage)
-        if (
-            self._somas
-            and self._capture == "model"
-            and phase == "forward"
-            and func not in _SIGNAL_OPS
-        ):
+        if self._somas and self._capture == "model" and func not in _SIGNAL_OPS:
             module, event = self._somas[-1]
             if event is None:
                 # Only the enclosing neuron knows the final layout of a lazy state.
@@ -806,7 +819,8 @@ class NeuroMCEnergyProfiler:
                     b_type=b_type,
                     t_type=t_type,
                 )
-                self._fragments.append(event)
+                if phase == "forward":
+                    self._fragments.append(event)
                 self._somas[-1] = (module, event)
             if op in _REGISTERED_NEURON_STATES:
                 return
@@ -815,6 +829,9 @@ class NeuroMCEnergyProfiler:
                 self._pending_forward = out, event
         if phase == "backward":
             task = torch._C._current_graph_task_id()
+            # Autograd materializes zero gradients for unused checkpoint outputs.
+            if task >= 0 and op == "aten.zeros.default":
+                return
             if task >= 0 and task not in self._pending_backwards:
                 self._pending_backwards[task] = None
 
@@ -832,15 +849,6 @@ class NeuroMCEnergyProfiler:
 
         if op in _AUXILIARY_ATEN_OPS or op.startswith(_IGNORED_OP_PREFIXES):
             return
-        if phase == "backward" and op in {
-            "aten.neg.default",
-            "aten.abs_.default",
-            "aten.neg_.default",
-            "aten.reciprocal.default",
-        }:
-            soma = self._matching_forward(torch._C._current_autograd_node())
-            if soma is not None and soma.process_key == "with_sg":
-                return
         recomputing = phase == "backward" and torch.is_grad_enabled()
         if op in {
             "aten.mm.default",
@@ -948,6 +956,11 @@ class NeuroMCEnergyProfiler:
                 )
             )
         else:
+            # The fixed soma price covers the reset and surrogate backward kernels.
+            if phase == "backward":
+                forward = self._matching_forward(torch._C._current_autograd_node())
+                if forward is not None and forward.process_key == "with_sg":
+                    return
             self._unsupported[op] += 1
 
     def _record_forward(

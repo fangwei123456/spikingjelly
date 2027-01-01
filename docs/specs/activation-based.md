@@ -69,7 +69,9 @@ optimization through model builders.
   inputs and passes child states through unchanged. The transition takes and returns the
   states of the full subtree without reading or writing live memories, recording trajectories
   or mutating input states. The entry point skips PyTorch module hooks.
-  A profiler can observe the call on its own thread before the transition.
+  A profiler on the calling thread can observe entry and register a callback
+  for the returned outputs and states. A failed transition passes `None` to
+  that callback so the profiler can close its scope.
   Composites call children and pack states explicitly.
   They cannot substitute live states or call the network
   replay adapter. Determine dynamic slice boundaries at assembly, outside the

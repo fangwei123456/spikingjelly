@@ -88,8 +88,15 @@ def test_neuromc_exact_ifnode_supports_sg_breakdown():
 
 
 @pytest.mark.parametrize("lif", [False, True])
-@pytest.mark.parametrize("mode, shape", [("s", (3,)), ("m", (3, 2)), ("m", (3, 2, 4))])
-def test_soma_training_counts_agree_across_neuron_implementations(lif, mode, shape):
+@pytest.mark.parametrize(
+    "mode, shape, gradient",
+    [
+        ("s", (3,), surrogate.PiecewiseQuadratic),
+        ("m", (3, 2), surrogate.ATan),
+        ("m", (3, 2, 4), surrogate.Sigmoid),
+    ],
+)
+def test_soma_training_counts_agree_across_implementations(lif, mode, shape, gradient):
     nodes = (
         (neuron.LIFNode(), neuron.SimpleLIFNode(2.0, True))
         if lif
@@ -99,8 +106,7 @@ def test_soma_training_counts_agree_across_neuron_implementations(lif, mode, sha
     reports = []
     for node in nodes:
         node.step_mode = mode
-        if len(shape) == 2:
-            node.surrogate_function = surrogate.ATan()
+        node.surrogate_function = gradient()
         reports.append(
             op_counter.estimate_neuromc_runtime_energy(
                 node, x, target=torch.zeros_like(x), loss_fn=nn.MSELoss()
@@ -111,6 +117,48 @@ def test_soma_training_counts_agree_across_neuron_implementations(lif, mode, sha
         assert counts["soma.forward"]["mux"] == x.numel()
         assert counts["soma.backward"]["mul"] == 4 * x.numel()
     assert reports[0].energy_by_stage == reports[1].energy_by_stage
+
+
+@pytest.mark.parametrize("state", ["v", "v_seq", "explicit"])
+def test_neuromc_counts_one_soma_per_backward_through_spikes_or_voltage(state):
+    node = neuron.LIFNode(step_mode="m", store_v_seq=state == "v_seq")
+    x = torch.full((3, 2, 4), 0.75, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(node)
+    with profiler:
+        with profiler.stage("forward"):
+            if state == "explicit":
+                (spike,), (v,) = node.functional_forward((x,), (0.0,))
+                assert node.v == 0.0
+            else:
+                spike = node(x)
+                v = getattr(node, state)
+        with profiler.stage("state", phase="backward"):
+            v.sum().backward(retain_graph=True)
+        with profiler.stage("both", phase="backward"):
+            (spike.sum() + v.sum()).backward()
+    counts = profiler.get_report().primitive_counts["by_stage"]
+    assert counts["forward"]["mux"] == x.numel()
+    assert counts["state"]["mul"] == counts["both"]["mul"] == 4 * x.numel()
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_neuromc_checkpointed_functional_soma(reentrant):
+    class Step(neuron.IFNode):
+        def forward(self, x):
+            (spike,), (v,) = self.functional_forward((x,), (0.0,))
+            return spike, v
+
+    node = Step()
+    x = torch.rand(2, 4, requires_grad=True)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(node)
+    with profiler:
+        spike, _ = checkpoint(node, x, use_reentrant=reentrant)
+        with profiler.stage("backward", phase="backward"):
+            spike.sum().backward()
+    counts = profiler.get_report().primitive_counts["by_op"]
+    assert counts["soma.forward"]["mux"] == counts["soma.backward"]["mux"] == x.numel()
 
 
 def test_neuromc_soma_does_not_exempt_unrelated_negation():
@@ -126,8 +174,17 @@ def test_neuromc_soma_does_not_exempt_unrelated_negation():
             target=torch.zeros_like(x),
             loss_fn=nn.MSELoss(),
         )
+
+
+def test_neuromc_rejects_unsupported_neuron_in_both_call_paths():
+    x = torch.ones(2, 3)
+    node = neuron.ParametricLIFNode()
     with pytest.raises(ValueError, match="ParametricLIFNode"):
-        op_counter.estimate_neuromc_runtime_energy(neuron.ParametricLIFNode(), x)
+        op_counter.estimate_neuromc_runtime_energy(node, x)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(node)
+    with profiler, pytest.raises(ValueError, match="ParametricLIFNode"):
+        node.functional_forward((x,), (0.0,))
 
 
 def test_neuromc_exact_batchnorm_supports_bn_breakdown():
@@ -1512,7 +1569,8 @@ def test_neuromc_inference_mode_matches_decomposed_aten(model, shape):
 def test_neuromc_exact_multi_step_batchnorm2d_uses_true_channel_dim(model):
     x = torch.randn(3, 2, 4, 5, 5)
 
-    report = op_counter.estimate_neuromc_runtime_energy(model, x)
+    inputs = {"x_seq": x} if isinstance(model, layer.SeqToANNContainer) else x
+    report = op_counter.estimate_neuromc_runtime_energy(model, inputs)
 
     assert report.counts_by_process_key["with_bn"]["sqrt"] == 4 * 3
     assert any(

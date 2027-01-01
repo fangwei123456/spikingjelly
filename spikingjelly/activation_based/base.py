@@ -1,6 +1,6 @@
 import copy
 from collections.abc import MutableSequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from threading import local
 from typing import Callable, Generator, Iterable, Iterator, Optional, Sequence, Tuple
 
@@ -799,8 +799,20 @@ class MemoryModule(nn.Module, StepModule):
         :raises TypeError: If a state is incompatible with its queue or non-queue slot.
         """
         # Explicit transitions bypass nn.Module.__call__ and its forward hooks.
-        for observe in getattr(_functional_calls, "observers", ()):
-            observe(self, inputs)
+        observers = getattr(_functional_calls, "observers", ())
+        if not observers:
+            return self._functional_forward(inputs, states, kwargs)
+
+        result = None
+        with ExitStack() as stack:
+            for observe in observers:
+                finish = observe(self, inputs)
+                if finish is not None:
+                    stack.callback(lambda finish=finish: finish(result))
+            result = self._functional_forward(inputs, states, kwargs)
+            return result
+
+    def _functional_forward(self, inputs, states, kwargs):
         count = len(states)
         if count < len(self._memories):
             raise ValueError(
