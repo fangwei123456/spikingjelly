@@ -395,5 +395,7 @@ within each sequence. Exclude the classifier from every estimate.
 
 Rank samples at fixed T. Report the absolute gap to Simple, the first
 stage's share of total energy and the ranking after dropping that stage.
-Constant scores have no rank correlation. Agreement between models does
-not establish accuracy on hardware.
+Use `NA` for undefined correlations when all images tie. Archive one row
+per estimator and step count in µJ per image. The runner writes per-image
+stage costs in pJ locally. Agreement between models does not establish
+accuracy on hardware.

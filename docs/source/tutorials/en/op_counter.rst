@@ -731,28 +731,28 @@ The classifier is excluded. At four steps the mean firing rates were
 
    Simple, 21.419, 13.645, 0, 36.3%, 1.0000, 1.0000
    Lemaire, 4.348, 3.824, 17.071, 12.1%, 0.9496, 0.9500
-   NeuroMC, 2.537, 1.364, 18.882, 46.2%, —, —
+   NeuroMC, 2.539, 1.365, 18.880, 46.2%, —, —
    SpikeSim dense, 0.974, 0.325, 20.445, 66.7%, —, —
    SpikeSim event, 0.885, 0.235, 20.534, 73.4%, 0.7681, 0.7681
 
-First share divides the first stage's energy across all images by the
-three-stage total across the same images. The gap is the mean absolute
-difference from Simple for the full three-stage
-sequence. Kendall's tau-b (τ) compares each model's ranking of the 100 images
-with Simple at fixed sequence length. A dash means all images tied.
+“Without first” subtracts the first stage's cost and keeps its output spikes.
+The first-stage share is its total energy across all images divided by the
+three-stage total. The gap is the mean absolute difference from Simple for
+all three stages. Kendall's tau-b (τ) compares each model's ranking of the 100 images
+with Simple at fixed sequence length. A dash (``NA`` in the CSV) means all images tied.
 Differences between estimators do not measure hardware error.
 
-The :download:`stage CSV <../../_static/tutorials/op_counter/energy_mnist.csv>`
-contains 900 rows with image indices, input nonzeros, output spike counts
-and energy in pJ. None of the 600 later-stage inputs was silent for the
-entire sequence. We used commit ``02032cc9``, NeuroMC runtime v2,
-PyTorch 2.12.0, CPU FP32 and batch size one. Check the version and weight
-digest when rerunning.
+The :download:`summary CSV <../../_static/tutorials/op_counter/energy_mnist_summary.csv>`
+has 15 rows, one per estimator at 2, 4 and 8 steps. All 600 input sequences
+to the last two stages contained spikes. We used commit ``cdc4f654``,
+NeuroMC v3, PyTorch 2.12.0, CPU FP32 and batch size one.
 
 .. code-block:: bash
 
     uv run python benchmark/energy_model_mnist.py --data-root ./data
 
-The script downloads missing data and writes to
-``benchmark/output/energy_mnist/``. Add ``--train`` to train fresh weights
-there. Use the archived weights for cross-version comparisons.
+The script downloads missing data and writes two files to
+``benchmark/output/energy_mnist/``. The 15-row summary is in
+``energy_mnist_summary.csv``. The 900 rows in ``energy_mnist.csv`` give input
+nonzeros, output spike counts and energy in pJ for each image and stage.
+Add ``--train`` to retrain. Use the archived weights for cross-version comparisons.

@@ -640,24 +640,26 @@ Spikformer 的注意力和多层感知机主要使用 Conv1d，超出了 SpikeSi
 
    Simple, 21.419, 13.645, 0, 36.3%, 1.0000, 1.0000
    Lemaire, 4.348, 3.824, 17.071, 12.1%, 0.9496, 0.9500
-   NeuroMC, 2.537, 1.364, 18.882, 46.2%, —, —
+   NeuroMC, 2.539, 1.365, 18.880, 46.2%, —, —
    SpikeSim dense, 0.974, 0.325, 20.445, 66.7%, —, —
    SpikeSim event, 0.885, 0.235, 20.534, 73.4%, 0.7681, 0.7681
 
-首层占比用 100 条序列的首层能量之和除以三层能量之和。
+去首层只扣除首层能耗，后两层仍接收原来的脉冲。首层占比为 100 条序列的首层能量之和
+除以三层能量之和。
 绝对差是各样本三层能量与 Simple 的差值取绝对值后再求平均。τ 是与 Simple 的
-Kendall tau-b，按固定步数对 100 张图排序。横线表示所有样本并列，无法计算 τ。
+Kendall tau-b，按固定步数对 100 张图排序。横线（CSV 中为 ``NA``）表示所有样本并列，无法计算 τ。
 模型间差额不能用作硬件测量误差。
 
-:download:`逐层 CSV <../../_static/tutorials/op_counter/energy_mnist.csv>`
-记录了 900 条结果，包含样本编号、输入非零数、输出脉冲数和各模型的 pJ 数值。
-后两层的 600 条记录中没有整段输入全零的情况。归档使用提交 ``02032cc9``、
-NeuroMC runtime v2、PyTorch 2.12.0、CPU FP32、批大小 1。
-复测时先核对版本和权重摘要。
+:download:`能耗汇总 CSV <../../_static/tutorials/op_counter/energy_mnist_summary.csv>`
+包含 2、4、8 步的结果，每种估计器在每个步数下占一行，共 15 行。
+后两层的 600 条输入序列均有脉冲。复测使用提交 ``cdc4f654``、NeuroMC v3、
+PyTorch 2.12.0、CPU FP32，批大小为 1。
 
 .. code-block:: bash
 
     uv run python benchmark/energy_model_mnist.py --data-root ./data
 
-首次运行会下载缺少的数据，结果写入 ``benchmark/output/energy_mnist/``。
-加 ``--train`` 可在输出目录重训权重。跨版本比较时请沿用归档权重。
+脚本会下载缺少的数据，在 ``benchmark/output/energy_mnist/`` 下生成
+``energy_mnist_summary.csv`` 和 ``energy_mnist.csv``。前者是汇总表，
+后者保留 900 行逐图、逐层明细，包括输入非零数、输出脉冲数和能耗（pJ）。
+加 ``--train`` 可重训权重。跨版本比较时请沿用归档权重。
