@@ -450,8 +450,9 @@ SpikeSim 运行时能耗
   分别统计活跃的输入分块、交叉阵列行和输出分块位置。其他输入采用稠密计数。
 * 模型不支持分组卷积和转置卷积。默认 ``strict=True``，遇到不支持的阶段或空报告时
   报错。
-* 默认 ``require_if_lif_neurons=True``。SpikeSim 会检查当前线程在分析上下文中
-  调用的所有神经元。只分析一次模型调用时，可用 ``estimate_spikesim_energy``。
+* 默认 ``require_if_lif_neurons=True``。SpikeSim 会检查当前线程在分析期间通过
+  ``node(x)`` 和 ``node.functional_forward(...)`` 调用的神经元。直接执行底层
+  张量运算时，SpikeSim 无法判断神经元类型。
 
 通过配置对象选择 event 模式。以下结果只覆盖卷积阶段。末个输入分块未填满时，
 分块的阵列能耗由实际通道分摊。

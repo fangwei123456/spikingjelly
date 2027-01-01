@@ -436,9 +436,18 @@ def test_spikesim_allows_if_and_lif_neurons():
     assert not any("Unsupported neuron modules" in msg for msg in report.warnings)
 
 
-def test_spikesim_unsupported_neuron_warns_or_raises():
+@pytest.mark.parametrize("explicit", [False, True])
+def test_spikesim_unsupported_neuron_warns_or_raises(explicit):
+    class Model(nn.Sequential):
+        def forward(self, x):
+            x = self[0](x)
+            if explicit:
+                (spikes,), _ = self[1].functional_forward((x,), (0.0,))
+                return spikes
+            return self[1](x)
+
     config = op_counter.SpikeSimEnergyConfig(xbar_size=4)
-    model = nn.Sequential(
+    model = Model(
         nn.Conv2d(3, 4, kernel_size=3, padding=1, bias=False),
         neuron.ParametricLIFNode(),
     ).eval()

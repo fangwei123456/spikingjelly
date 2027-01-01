@@ -224,15 +224,18 @@ Both estimate forward inference only.
   replaces the script's squared dimensions with the corresponding areas.
   The [SpikingJelly event model](../../spikingjelly/activation_based/op_counter/spikesim/formulas.py)
   uses active patches, rows and output tile sites for binary inputs.
+  Other inputs use dense counts.
   The last input tile spreads a full array's row cost over its populated
   channels. A fully active unpadded tile therefore matches dense pricing.
-  With `require_if_lif_neurons`, SpikeSim checks every neuron called on
-  the profiling thread during the context. The estimator wraps one model call.
-  Other inputs use dense counts. Grouped, transposed and non-2D stages
-  fall outside the model. Strict mode rejects training.
+  Grouped, transposed and non-2D stages fall outside the model.
+  Strict mode rejects training.
   Functional stages in one scope use kernel shape, stride, padding, dilation
   and spatial input size. Repeated calls with the same geometry accumulate.
   A shape change in a named Conv2d stage still triggers a diagnostic.
+- With `require_if_lif_neurons`, SpikeSim checks `node(x)` and
+  `node.functional_forward(...)` on the profiling thread. The latter skips
+  module hooks, so the profiler observes the explicit call at entry.
+  Neither check adds energy.
 
 ## NeuroMC runtime counting
 

@@ -43,7 +43,7 @@ neurons, layers, and every capability built on them.
 | `memopt` | `base` |
 | `precision` | `functional`, `layer`, `neuron`, `ops` |
 | `distributed` | `base`, `functional`, `neuron`, `surrogate`, `precision`, `_cuda_graph` |
-| `op_counter` | `neuron`, `layer` |
+| `op_counter` | `base`, `neuron`, `layer` |
 | exchange modules | `base`, `functional`, `layer`, `neuron`, `quantize`, `surrogate`, `ann2snn.modules` (NIR voltage scalers) |
 
 `memopt` and `precision` do not import `distributed`. `distributed` gets memory
@@ -68,8 +68,10 @@ optimization through model builders.
   supported mode. `materialize_states` prepares local states using the actual
   inputs and passes child states through unchanged. The transition takes and returns the
   states of the full subtree without reading or writing live memories, recording trajectories
-  or mutating input states. Composite authors implement child calls and state
-  packing explicitly. They cannot substitute live states or call the network
+  or mutating input states. The entry point skips PyTorch module hooks.
+  A profiler can observe the call on its own thread before the transition.
+  Composites call children and pack states explicitly.
+  They cannot substitute live states or call the network
   replay adapter. Determine dynamic slice boundaries at assembly, outside the
   time loop. Reject unsupported stateful children, including custom blocks
   without a matching explicit transition. Plain callbacks must be stateless

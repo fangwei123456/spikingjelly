@@ -219,7 +219,7 @@ spikingjelly.activation_based.op_counter
 - Lemaire accepts ``Flatten``, ``Unflatten``, ``Identity`` and eval-mode dropout in strict mode.
 - Lemaire requires OTTT and DPET pairs in eval mode and warns about omitted projection energy in training mode with ``strict=False``.
 - SpikeSim counts functional ``conv2d`` calls in eval mode with gradients disabled and ``groups=1``, using separate stages for different convolution geometries.
-- SpikeSim checks the IF/LIF requirement only for neurons called on the profiling thread.
+- SpikeSim checks the IF/LIF requirement for ``node(x)`` and ``node.functional_forward(...)`` on the profiling thread, skipping unused neurons.
 - ``ActiveModuleTracker`` ignores module calls on other threads when assigning operations to layers.
 - Simple Energy no longer warns or fails on unpriced ``PoissonEncoder`` sampling.
 - FLOP, memory and arithmetic counters recognize native inference projections and BatchNorm. Grouped convolution FLOPs reflect the requested gradients.

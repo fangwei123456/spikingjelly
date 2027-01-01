@@ -1,5 +1,7 @@
 import copy
 from collections.abc import MutableSequence
+from contextlib import contextmanager
+from threading import local
 from typing import Callable, Generator, Iterable, Iterator, Optional, Sequence, Tuple
 
 import torch
@@ -495,6 +497,19 @@ def _commit_states(memories: dict, states: tuple[object, ...]) -> None:
             memories[name] = value
 
 
+_functional_calls = local()
+
+
+@contextmanager
+def _observe_functional_forward(observer):
+    previous = getattr(_functional_calls, "observers", ())
+    _functional_calls.observers = (*previous, observer)
+    try:
+        yield
+    finally:
+        _functional_calls.observers = previous
+
+
 class MemoryModule(nn.Module, StepModule):
     # Initialize these observations in __init__ so replay can restore their identities.
     _trace_attributes: tuple[str, ...] = ()
@@ -783,6 +798,9 @@ class MemoryModule(nn.Module, StepModule):
             slots, or the transition changes the state count.
         :raises TypeError: If a state is incompatible with its queue or non-queue slot.
         """
+        # Explicit transitions bypass nn.Module.__call__ and its forward hooks.
+        for observe in getattr(_functional_calls, "observers", ()):
+            observe(self, inputs)
         count = len(states)
         if count < len(self._memories):
             raise ValueError(

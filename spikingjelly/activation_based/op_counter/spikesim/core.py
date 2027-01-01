@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 from torch.nn.modules.module import register_module_forward_pre_hook
 
+from ...base import _observe_functional_forward
 from ...layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
 from ...neuron.lif import LIFNode, SimpleLIFNode
@@ -157,7 +158,8 @@ class SpikeSimEnergyProfiler:
         ``get_report()``。模块和函数式二维卷积均要求 ``groups=1``。
         每次进入上下文都会清空上次的结果。通过 ``counter.get_total()`` 查看
         PE 周期和分块活动量，通过 ``counter.get_stage_stats()`` 查看各阶段明细。
-        默认检查当前线程在上下文中调用的所有神经元是否属于 IF/LIF 系列。
+        默认检查当前线程在上下文中通过 ``node(x)`` 或 ``node.functional_forward(...)``
+        调用的神经元是否属于 IF/LIF 系列。
 
         :param config: 能耗配置，默认为 ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
@@ -175,8 +177,8 @@ class SpikeSimEnergyProfiler:
         ``groups=1``. Entering the context clears previous results.
         Use ``counter.get_total()`` for PE cycles and tile activity or
         ``counter.get_stage_stats()`` for the breakdown by stage.
-        By default the IF/LIF check covers every neuron called on this
-        thread inside the context.
+        By default the IF/LIF check covers ``node(x)`` and
+        ``node.functional_forward(...)`` on this thread inside the context.
 
         :param config: Energy configuration, defaults to ``SpikeSimEnergyConfig()``
         :type config: Optional[SpikeSimEnergyConfig]
@@ -216,6 +218,7 @@ class SpikeSimEnergyProfiler:
                 stack.enter_context(
                     register_module_forward_pre_hook(self._check_neuron)
                 )
+                stack.enter_context(_observe_functional_forward(self._check_neuron))
             self._contexts = stack.pop_all()
         return self
 
@@ -395,7 +398,8 @@ def estimate_spikesim_energy(
 
     调用 ``model.eval()`` 后，用此函数在关闭梯度的情况下执行一次前向传播。
     ``nn.Conv2d`` 和 ``F.conv2d`` 均要求 ``groups=1``，按实际执行次数计入报告。
-    默认只检查实际调用的神经元是否属于 IF/LIF 系列。
+    默认检查本次推理中通过 ``node(x)`` 或 ``node.functional_forward(...)``
+    调用的神经元是否属于 IF/LIF 系列。
 
     :param model: 待统计模型
     :type model: torch.nn.Module
@@ -418,7 +422,8 @@ def estimate_spikesim_energy(
 
     Call ``model.eval()`` first. This function runs one forward pass with
     gradients disabled and counts each execution of ``nn.Conv2d`` or ``F.conv2d``
-    with ``groups=1``. By default the IF/LIF check applies only to neurons that run.
+    with ``groups=1``. By default the IF/LIF check covers calls to ``node(x)``
+    and ``node.functional_forward(...)`` during this pass.
 
     :param model: Model to profile
     :type model: torch.nn.Module
