@@ -313,7 +313,7 @@ Model Overview
      - ``estimate_spikesim_energy``
      - Conv2d inference using the authors' processing element cycle formula
    * - SpikeSim event
-     - Same function with ``activity_mode="event"``
+     - Same function with ``config=SpikeSimEnergyConfig(activity_mode="event")``
      - Conv2d inference using SpikingJelly's tile activity model
 
 Each report's ``model_info`` gives the model ID, sources, process node,
@@ -351,14 +351,18 @@ per step for the three voltages. Charge, leak, firing and reset contribute
 no network MACs, ACs or SynOps. The total is 3 ACs, 0 MACs and 48 bytes.
 At the default prices this costs ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``.
 
+If PyTorch adds the bias in a separate operation, Simple counts one extra
+AC per output element. Both fused and separate additions read the bias
+once per output element.
+
 A neuron's forward hooks run in its scope, so ``out + 0.25`` in a hook
 adds no network ACs. To count a residual addition, perform it after the
 neuron returns. Linear and convolution calls in the neuron or its hooks
 still count as projections. A bare matrix product may update state, so
 the counter does not infer a linear layer from it.
 
-Standalone multiplication, division, comparisons, ReLU and casts have no
-unit price. ``x * 0.5`` can cost zero without a warning. If the multiplier
+Standalone multiplication, division, comparisons, ReLU, casts and sampling
+by ``PoissonEncoder`` can cost zero without a warning. If the multiplier
 is a model parameter or a view sharing its storage, such as
 ``self.scale.view(1, -1)``, a missing parameter read still triggers a warning.
 Simple also flags unknown operators that may hide accumulations. By default
@@ -397,6 +401,13 @@ simulating hardware cycles.
 * Operations and accesses use the paper's 32-bit precision regardless of the
   tensor dtype. Each SNN FIFO holds 1000 messages by default. Set
   ``snn_fifo_capacity_elements`` to change it.
+* SpikingJelly assumes each step reuses the same buffer. With two samples
+  and 128 potentials per sample, the buffer holds ``2 × 128 × 4 = 1024`` bytes.
+  Eight steps still need 1024 bytes. Reads and writes add up over all eight.
+* Set ``step_mode="m"`` for ``[T, B, ...]`` inputs. Plain tensors have no
+  declared time axis. If a custom reshape mixes time, batch and position
+  axes, use ``MultiStepContainer`` to run each step separately or
+  ``SeqToANNContainer`` to fold time into the batch for stateless layers.
 * Equation (1) charges one reset AC per output spike and one leakage MAC
   per LIF neuron per step. SpikingJelly applies this rule to convolutional
   and fully connected layers in the Lemaire model.
@@ -493,7 +504,26 @@ With ``SpikeSimEnergyProfiler``, read
   and output tile sites. Other inputs use dense counts.
 * The model excludes grouped and transposed convolutions. With the default
   ``strict=True``, an unsupported stage or an empty report raises an error.
-  The default ``require_if_lif_neurons=True`` accepts only IF/LIF-style neurons.
+* With ``require_if_lif_neurons=True`` (the default), SpikeSim checks
+  ``node(x)`` and ``node.functional_forward(...)`` on the profiling thread.
+  Raw tensor operations alone do not identify a neuron type.
+
+Select event mode through the configuration object. This example prices
+only the convolution stage. A partial input tile shares the array cost
+across its populated channels.
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import op_counter
+
+    model = nn.Conv2d(3, 8, 3, bias=False).eval()
+    x = torch.zeros(1, 3, 5, 5)
+    x[0, 0, 2, 2] = 1
+    config = op_counter.SpikeSimEnergyConfig(activity_mode="event")
+    report = op_counter.estimate_spikesim_energy(model, x, config=config)
+    print(report.breakdown_pj)
 
 Validation and Sources
 ++++++++++++++++++++++

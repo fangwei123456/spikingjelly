@@ -142,6 +142,8 @@ class _MemoryMode(DispatchCounterMode):
             return
         if self.counter._is_ignored(active, func, args):
             return
+        if self.counter._linear.track_bias_copy(func, args, out):
+            return
         if self._active_states:
             _, call = self._active_states[-1]
             if call is not None and call.op is None:

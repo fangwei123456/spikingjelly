@@ -6,7 +6,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
-from spikingjelly.activation_based import layer, neuron, op_counter
+from spikingjelly.activation_based import encoding, layer, neuron, op_counter
 
 
 def test_function_counter_mode_accepts_function_rules():
@@ -232,6 +232,16 @@ def test_unpriced_operations_can_have_zero_simple_energy():
             )
         assert report.energy_total_pj == 0
         assert not report.warnings
+
+
+def test_poisson_sampling_has_no_compute_price():
+    x = torch.tensor([[1.0, 0.0]])
+    fc = nn.Linear(2, 3)
+    config = op_counter.SimpleEnergyConfig(strict=True)
+    encoded = op_counter.estimate_simple_energy(
+        nn.Sequential(encoding.PoissonEncoder(), fc), x, config=config
+    )
+    assert encoded.counts == op_counter.estimate_simple_energy(fc, x).counts
 
 
 def test_simple_energy_strict_allows_zero_work_when_supported_op_matches():
