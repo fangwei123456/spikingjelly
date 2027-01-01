@@ -74,6 +74,19 @@ def test_ac_element_wise_add():
     )
 
 
+def test_inplace_add_respects_count_override():
+    class Double(op_counter.ACCounter):
+        def count(self, *args, **kwargs):
+            return 2 * super().count(*args, **kwargs)
+
+    x = torch.zeros(4)
+    y = torch.tensor([0.0, 1.0, 0.0, 1.0])
+    counter = Double()
+    with op_counter.DispatchCounterMode([counter]):
+        x.add_(y)
+    assert counter.get_total() == 4
+
+
 def test_ac_matmul_float_vs_spike():
     model = nn.Linear(100, 50, bias=False)
     float_x = torch.randn(32, 100)

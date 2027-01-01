@@ -473,6 +473,21 @@ def test_ignored_neuron_does_not_hide_sibling_matrix_gradients(linear_first):
     )
 
 
+def test_parent_and_child_share_an_intermediate_gradient():
+    class Root(nn.Module):
+        def forward(self, x):
+            h = x.square()
+            return self.gate(h) * h
+
+    model = Root()
+    model.gate = nn.Sigmoid()
+    x = torch.rand(4, requires_grad=True)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Root])
+    with op_counter.DispatchCounterMode([counter]):
+        model(x).backward(torch.ones_like(x))
+    assert counter.get_total() == 0
+
+
 def test_late_node_hook_keeps_its_module_scope():
     class Scale(nn.Module):
         def forward(self, x):

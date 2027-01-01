@@ -74,8 +74,9 @@ convolutions by geometry, so one module can contribute to several stages.
 - Backward operations and user hooks on a node inherit its forward scope.
   Once the hooks finish, match gradient contributions by graph task and
   edge. Each merge belongs to the scopes shared by that edge's contributors.
-  Two edges can carry the same tensor, so preserve their order. Exiting
-  the context removes the hooks and scope records.
+  Include the parent's contribution when it reuses a child's input, as in
+  `gate(h) * h`. Two edges can carry the same tensor, so preserve their order.
+  Exiting the context removes the hooks and scope records.
 - `ModuleCounterMode` and `FunctionCounterMode` support explicit user rules
   for module and function calls. A backward hook belongs to the context that
   observed its forward, even if the graph outlives that context. Explicit
@@ -138,9 +139,10 @@ extensions and the Simple Energy equation are specific to SpikingJelly.
   then sum over indices and batches. Low-precision products can overflow
   or round even when the event count is exact.
 - For binary residual addition or subtraction, count each one in both
-  broadcast operands. Read this count before an in-place write and record
-  it only on success. Other additions and subtractions cost one AC per
-  output element. Residual ACs add no SynOps.
+  broadcast operands. For an in-place write, read the inputs first and call
+  `count()` only after the operation succeeds. An override that delegates to
+  `super().count()` gets the original input count. Other additions and
+  subtractions cost one AC per output element. Residual ACs add no SynOps.
 - Charge, leak, firing, reset and trace updates add no network MACs, ACs
   or SynOps, whether PyTorch dispatches individual operations or a single
   registered operator. Parameter reads such as a PLIF neuron's learned time

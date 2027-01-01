@@ -206,8 +206,8 @@ class _SimpleDispatchMode(_MemoryMode):
             or self.counter._is_ignored(active, func, args)
             or _is_neuron_update(active, func, args, self.counter._linear)
         ):
-            return {}
-        return {self.counter: _ac_element_wise(args, kwargs, args[0])}
+            return ()
+        return [(self.counter, _ac_element_wise(args, kwargs, args[0]))]
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         try:
@@ -228,9 +228,9 @@ class _SimpleDispatchMode(_MemoryMode):
             # State arithmetic is local to the neuron. Parameter reads still matter.
             counts = super()._observe(func, args, kwargs, out)
         elif self.counter.has_rule(func):
-            if self._input_counts:
+            if self.counter._input_count is not None:
                 counts = super()._observe(func, args, kwargs, out)
-                counts["ac"] = self._input_counts[self.counter]
+                counts["ac"] = self.counter._input_count[1]
             else:
                 counts = self.counter.count(func, args, kwargs, out)
             if _has_scaled_operands(kwargs):

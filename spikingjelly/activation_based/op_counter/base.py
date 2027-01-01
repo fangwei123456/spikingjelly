@@ -308,6 +308,8 @@ class ActiveModuleTracker(ModuleTracker):
         # A later step can backpropagate through state absent from the output.
         if isinstance(mod, MemoryModule):
             output = output, tuple(mod.memories())
+        # A parent can use the same intermediate as a child on a skip path.
+        child_inputs = set(roots)
         roots.extend(t.grad_fn for t in _collect_tensors(output) if t.grad_fn)
         while roots:
             node = roots.pop()
@@ -330,7 +332,7 @@ class ActiveModuleTracker(ModuleTracker):
                     boundary = True
                 else:
                     roots.append(parent)
-                    boundary |= parent._sequence_nr() < start
+                    boundary |= parent._sequence_nr() < start or parent in child_inputs
             if boundary:
                 self._hooks.append(node.register_prehook(self._start_node))
 
@@ -396,6 +398,7 @@ def _is_neuron_update(active_modules, func, args, linear):
 
 class BaseCounter(Generic[_Count]):
     _inplace_rule = None
+    _input_count = None
     metric_names: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self) -> None:
@@ -577,6 +580,10 @@ class BaseCounter(Generic[_Count]):
         rule = self._lookup_rule(func)
         if rule is None:
             raise KeyError(func)
+        if self._input_count is not None and rule is self._inplace_rule:
+            original, count = self._input_count
+            if args is original:
+                return count
         return rule(args, kwargs, out)
 
     def record(self, scope: str, func: Any, value: _Count) -> None:
@@ -898,7 +905,6 @@ class _CounterMode:
         self.counters = counters
         self.strict = strict
         self._unsupported: dict[BaseCounter, dict[str, int]] = {}
-        self._input_counts = None
         self._linear = None
 
     def __enter__(self):
@@ -1020,17 +1026,14 @@ class _CounterMode:
         for counter in self.counters if counters is None else counters:
             if self._should_skip(counter, func, args, active_modules):
                 continue
-            if self._input_counts and counter in self._input_counts:
-                value = self._input_counts[counter]
-            else:
-                value = counter.count(
-                    func,
-                    args,
-                    kwargs,
-                    out,
-                    active_modules=active_modules,
-                    parent_names=parent_names,
-                )
+            value = counter.count(
+                func,
+                args,
+                kwargs,
+                out,
+                active_modules=active_modules,
+                parent_names=parent_names,
+            )
             logger.debug("{} + {} [{}]", _arrow, value, counter.__class__.__name__)
             for parent in parent_names:
                 counter.record(parent, func, value)
@@ -1236,17 +1239,17 @@ class DispatchCounterMode(_CounterMode, TorchDispatchMode):
 
     def _count_inputs(self, func, args, kwargs):
         active = set(self.module_tracker._scope(func, args, peek=True))
-        return {
-            c: c._inplace_rule(args, kwargs, args[0])
+        return [
+            (c, c._inplace_rule(args, kwargs, args[0]))
             for c in self.counters
             if c._inplace_rule is not None
             and c._inplace_rule is c.rules.get(func)
             and not c._is_ignored(active, func, args, self._linear)
-        }
+        ]
 
     def __torch_dispatch__(self, func, types, args, kwargs):
         kwargs = {} if kwargs is None else kwargs
-        input_counts = None
+        input_counts = ()
         if func in _INPLACE_ADD_SUB:
             # Both operands can alias the destination. Read them before mutation.
             with _exclude_dispatch():
@@ -1254,8 +1257,14 @@ class DispatchCounterMode(_CounterMode, TorchDispatchMode):
         out = func(*args, **kwargs)
         # Probes belong to the observer and must not reach an enclosing dispatch mode.
         with _exclude_dispatch():
-            self._input_counts = input_counts
-            self._record_counts(func, args, kwargs, out)
+            # Let count() overrides see the real output and reuse the original ACs.
+            for counter, count in input_counts:
+                counter._input_count = args, count
+            try:
+                self._record_counts(func, args, kwargs, out)
+            finally:
+                for counter, _ in input_counts:
+                    counter._input_count = None
         return out
 
 
