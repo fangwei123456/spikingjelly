@@ -413,13 +413,36 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 ``source="trace"``，``T=1``。例如，4 个时间步、每步 2 个样本合并执行卷积时，
 ``B=8``。矩阵乘法的 ``B`` 是各批次的总行数。BatchNorm 保留 ``bn.forward``
 和 ``bn.backward`` 名称，来源为 ``trace``。多步 BatchNorm 保留时间维，
-用于计算逐时间步的统计量。每次神经元调用对应一条 ``source="trace"`` 的
-``soma.forward`` 记录，包括已识别的不透明神经元算子。胞体梯度由完整反向钩子
-确定边界，来源为 ``source="module"``。
+用于计算逐时间步的统计量。
 
-作者的 ZigZag 模拟器读取静态工作负载和映射。SpikingJelly 根据运行时张量形状
-应用固定的 16×16 权重驻留映射，直接计算各片段的成本。报告里的
-``technology_nm=32`` 来自模拟器的存储配置，论文中的 28 nm 用于 RTL 评估。
+模型中注册的神经元通过 ``node(x)`` 或 ``node.functional_forward(...)`` 执行时，
+每次调用产生一条 ``soma.forward`` 记录（``source="trace"``）。损失可以使用脉冲、
+末态电压或记录的电压序列。即使同时使用多项，一次反传也只为该调用计一条
+``soma.backward`` 记录（``source="module"``）。如果
+``torch.autograd.grad(loss, spike)`` 在输出脉冲处停止，胞体反向不计费。
+
+报告中的 ``neuromc_712c66_runtime_v3`` 采用以下口径。
+
+* IF、LIF 及其 Simple 版本共用模拟器的 LIF 胞体和梯度公式，代理梯度的具体指令
+  不另计价。该公式只适用于二元脉冲。调用 ``LIAFNode``、``ILIFNode``、
+  ``ParametricLIFNode`` 或使用 ``spiking=False`` 的神经元会报错。
+* 步长为 2 时，作者的
+  `FPGA 驱动 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/software_toolchain/src/fpga_driver/many_core/snn_eng_compute.c#L101-L111>`_
+  启用梯度行列间插。例如，56×56 的输入经卷积得到 28×28 的输出，
+  输入梯度和权重梯度都按 56×56 的网格计算。更大步长按各轴输入尺寸外推。
+* 多步 BatchNorm 和 ``SeqToANNContainer`` 内的 BatchNorm 都保留时间步数。
+  未折叠的 BatchNorm 在训练和推理时都按模拟器的完整公式计价。
+* Adam 和 AdamW 共用
+  `更新公式 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L999-L1002>`_。
+  每个有梯度的标量计 4 次加法、11 次乘法和 1 次开方，与参数形状无关。
+  SGD 沿用 SpikingJelly 的估算。与旧报告比较前，请用同一版本重算。
+
+SpikingJelly 按运行时张量形状和 16×16 阵列的数据流推算访存量。前向和输入梯度
+计算复用驻留权重，权重梯度在阵列中累加。各 SRAM 存储区和寄存器的读写单价取自
+`模拟器的硬件配置 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L305-L382>`_。
+例如，读出 16 个 16 位膜电位共需 256 位，按该存储区一次 256 位读取计
+92.68 pJ。传输量不足一次时按比例计价。默认不计 DRAM 和片上网络能耗。
+报告里的 ``technology_nm=32`` 来自模拟器的存储配置，论文中的 28 nm 用于 RTL 评估。
 
 便捷入口始终执行前向；提供 ``target`` 和 ``loss_fn``
 时继续执行反向，另提供 ``optimizer`` 时估算优化器阶段。损失构造不计入前向能耗，
@@ -545,8 +568,9 @@ NeuroMC 参考值。三组对照检查公式和实现的一致性，不涉及硬
 
 * Lemaire 的参考值和运行时估计都按实际输入脉冲数计算全连接层的突触累加。
   只有运行时估计计入全连接层的复位成本，因此有输出脉冲的 24 个案例存在差异。
-* NeuroMC 的 262 个前向案例中，SpikingJelly 的估计都略低于参考值。
-  262 个输入梯度案例的估计都略高。262 个权重梯度案例在 CSV 精度下逐项一致。
+* 表中 NeuroMC 数据来自提交 ``96af9648``。旧版前向估计略低，输入梯度估计略高。
+  v3 修正寄存器和胞体访存后，用作者模拟器 ``712c66f`` 复测这 786 个案例，
+  每个案例的相对误差都小于 ``1e-12``。
 
 Kendall tau-b 比较成对案例的顺序，Spearman rho 比较名次。这两项、tau-b 的
 95% 自助法区间端点和 log-Pearson r 在三组结果中保留两位小数后均为 1.00。

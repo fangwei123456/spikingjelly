@@ -285,6 +285,11 @@ Both estimate forward inference only.
   Shape equality cannot identify a call or tell which gradient ran.
 - Convolution backward uses the requested input and weight gradients. Both
   reductions and weight-gradient input reuse stay within the convolution group.
+  For stride two, the [FPGA driver][mc-driver] enables [gradient interleaving][mc-stride]
+  before sliding the kernel at stride one.
+  In ResNet-18 layer 17, [FE][fe17] uses 28×28, [BE][be17] writes 56×56
+  and [WE][we17] reduces over 56×56. SJ extrapolates this rule to larger
+  strides and applies it independently to each axis.
   Matrix gradients use the corresponding forward operands and input precision.
 - Matrix and BatchNorm gradients match the exact forward autograd node.
   Sequence numbers are thread-local, and the backward thread can differ from
@@ -298,11 +303,36 @@ Both estimate forward inference only.
 - ATen also owns BatchNorm costs. Multi-step module hooks supply the time and
   batch dimensions before flattening. A backward node reuses its own recorded
   forward, so different backward orders and retained graphs preserve precision.
-  The first eligible dispatch opens one `soma.forward` trace event per neuron
-  call. The output hook supplies the final layout. A recognized opaque neuron
-  forward belongs to this event. The [NeuroMC cost model][neuromc-code]
-  prices soma work separately from matrix MACs. Soma gradients keep
-  `source="module"` and optimizer stages use parameter groups.
+  `SeqToANNContainer` and stateless `StepModeContainer` supply the same
+  dimensions. Unfused evaluation BN uses the training formula because the
+  simulator has no separate inference formula.
+- The first eligible dispatch inside `node(x)` or `node.functional_forward(...)`
+  opens one `soma.forward` event. Both paths use the returned spike layout.
+  Binary IF, LIF and their Simple variants share the simulator's [fixed LIF
+  formula][neuromc-code]. Reject non-spiking surrogates and unsupported
+  neuron families on execution. This includes LIAF (analog output) and ILIF
+  (integer counts) even though both inherit from LIF. Network MACs exclude
+  the soma update.
+- Charge `soma.backward` (`source="module"`) once per call and autograd task
+  when a backward node for the spikes, final voltage or voltage trace runs.
+  Requesting a gradient only up to the output skips that node. Checkpoint
+  replay can supply new hooks without charging another forward. Only the
+  matching reset and surrogate nodes exempt their helper ops. Hooks expire
+  with the profiler.
+- In the [optimizer formula][mc-opt], each `KT` channel represents two
+  parameters, scale and bias. For Adam and AdamW, each scalar with a
+  gradient costs four adds, eleven multiplies and one square root.
+  The [transfer table][mc-traffic] charges six 32-bit reads and five writes
+  per scalar in SRAM and the corresponding register transfers in both
+  directions. AdamW shares the Adam estimate. SGD uses SJ's own formula.
+- For each [SRAM bank][mc-sram] and register, divide the transferred bits
+  by the read or write bandwidth and multiply by the corresponding
+  [access cost][mc-price]. Keep fractional accesses. The default estimate
+  excludes DRAM, NoC and transfers between SRAM and higher levels.
+  Register fills and drains count separately from compute-side accesses.
+  Follow [the simulator's bank assignments][mc-banks] for exceptions.
+  It records three passes over `fp_bn_xi` with no additional energy and
+  reports zero traffic for `bp_smask_l_pre` in the pinned BE trace.
 - The convenience estimator excludes loss construction from forward cost while
   capturing matrix and BatchNorm metadata needed by backward. Explicitly
   suspended operations supply no such metadata.
@@ -322,7 +352,8 @@ For project-defined models, the external references supply unit costs.
 
 For NeuroMC, `technology_nm=32` describes the [simulator's memory configuration][neuromc-memory].
 The paper evaluates RTL at 28 nm. SJ maps observed operators to the simulator's
-costs. The reference cases do not validate BatchNorm or optimizer energy.
+costs. The archived 786 cases cover FE, BE and WE. Separate component
+checks compare BN and optimizer costs against the same simulator.
 
 [neurobench]: https://doi.org/10.1038/s41467-025-56739-4
 [horowitz]: https://doi.org/10.1109/ISSCC.2014.6757323
@@ -334,6 +365,16 @@ costs. The reference cases do not validate BatchNorm or optimizer energy.
 [spikesim-code]: https://github.com/Intelligent-Computing-Lab-Panda/SpikeSim/blob/c2627bc091a47bdcb630ca6207eaf44a00bd1da4/SNN_train_infer_quantization_ela/ela_spikesim.py#L38-L70
 [neuromc]: https://doi.org/10.1038/s41467-026-70586-x
 [neuromc-code]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L942-L956
+[mc-opt]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L999-L1002
+[mc-traffic]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_be.py#L990-L1112
+[mc-banks]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_be.py#L845-L884
+[mc-sram]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L305-L382
+[mc-price]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L796-L813
+[mc-driver]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/software_toolchain/src/fpga_driver/many_core/snn_eng_compute.c#L101-L111
+[mc-stride]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/software_toolchain/src/fpga_driver/many_core/resource_def.h#L263-L266
+[fe17]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/workload/S-ResNet18_imagenet_B16_T4_split/fe_l17.py
+[be17]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/workload/S-ResNet18_imagenet_B16_T4_split/be_l17.py
+[we17]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/workload/S-ResNet18_imagenet_B16_T4_split/we_l17.py
 [neuromc-memory]: https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L10-L26
 
 ## Coverage limits
