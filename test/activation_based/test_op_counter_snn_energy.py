@@ -609,3 +609,71 @@ def test_lemaire_multistep_projection_keeps_timing_with_an_unused_child():
     actual = op_counter.estimate_lemaire_energy(conv, x)
     assert actual.buffer_sizes_bytes["potential_buffer_bytes"] == 4 * 4
     assert actual.breakdown_pj == expected.breakdown_pj
+
+
+@pytest.mark.parametrize("value, batch", [(0.5, 3), (1.0, 2)])
+def test_lemaire_packed_sequence_matches_per_step_charges(value, batch):
+    class Project(nn.Module):
+        step_mode = "m"
+
+        def __init__(self, fc):
+            super().__init__()
+            self.fc = fc
+
+        def forward(self, x):
+            return F.linear(x, self.fc.weight)
+
+    class Loop(Project):
+        def forward(self, x):
+            return torch.stack([self.fc(frame) for frame in x])
+
+    # Three positions per sample look like three steps once Linear flattens rows.
+    x = torch.full((3, batch, 3, 4), value)
+    fc = nn.Linear(4, 5, bias=False)
+    expected = op_counter.estimate_lemaire_energy(fc, x[0])
+    for model in (Loop(fc), Project(fc), layer.SeqToANNContainer(fc)):
+        report = op_counter.estimate_lemaire_energy(model, x)
+        assert report.buffer_sizes_bytes == expected.buffer_sizes_bytes
+        assert report.counts == {k: 3 * v for k, v in expected.counts.items()}
+        assert report.total_pj == pytest.approx(3 * expected.total_pj)
+
+
+def test_lemaire_batch_slice_keeps_all_time_steps():
+    class FirstSample(nn.Linear):
+        step_mode = "m"
+
+        def forward(self, x):
+            return F.linear(x[:, :1], self.weight)
+
+    x = torch.ones(3, 2, 4)
+    fc = FirstSample(4, 5, bias=False)
+    report = op_counter.estimate_lemaire_energy(fc, x)
+    step = op_counter.estimate_lemaire_energy(fc, x[:1])
+    assert report.buffer_sizes_bytes["potential_buffer_bytes"] == 5 * 4
+    assert report.total_pj == pytest.approx(3 * step.total_pj)
+
+
+def test_lemaire_dense_conv_prices_one_frame_per_step():
+    conv = nn.Conv2d(2, 4, 3, padding=1, bias=False)
+    x = torch.full((3, 2, 2, 5, 5), 0.5)
+    packed = op_counter.estimate_lemaire_energy(layer.SeqToANNContainer(conv), x)
+    loop = op_counter.estimate_lemaire_energy(layer.MultiStepContainer(conv), x)
+    assert packed.buffer_sizes_bytes == loop.buffer_sizes_bytes
+    assert packed.counts == loop.counts
+    assert packed.counts["acc_addr"] == 3 * 2 * (2 * 25 + 4 * 25 + 4 * 9)
+    assert packed.total_pj == pytest.approx(loop.total_pj)
+
+
+def test_time_last_linear_counts_the_bias_once():
+    fc = nn.Linear(4, 5)
+    x = torch.ones(3, 2, 4)
+    model = layer.TLastSeqToANNContainer(fc)
+    time_last = x.movedim(0, -1)
+    expected = op_counter.estimate_lemaire_energy(layer.SeqToANNContainer(fc), x)
+    report = op_counter.estimate_lemaire_energy(model, time_last)
+    assert report.counts == expected.counts
+    assert report.total_pj == pytest.approx(expected.total_pj)
+    simple = op_counter.estimate_simple_energy(
+        model, time_last, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert simple.counts["bias_read_bytes"] == 3 * 2 * 5 * 4

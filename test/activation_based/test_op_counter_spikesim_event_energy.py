@@ -1,4 +1,5 @@
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -282,27 +283,22 @@ def test_spikesim_event_energy_formula_requires_both_tile_inputs():
         compute_spikesim_event_energy_breakdown(stats, metadata, config)
 
 
-def test_spikesim_event_energy_profiler_context_cleanup_on_enter_failure():
+def test_failed_spikesim_hook_installation_leaves_no_dispatch_mode(monkeypatch):
     profiler = op_counter.SpikeSimEnergyProfiler()
-    baseline_parents = set(profiler._dispatch_mode.module_tracker.parents)
-    baseline_active_modules = set(profiler._dispatch_mode.module_tracker.active_modules)
 
-    original_enter = profiler._dispatch_mode.__enter__
+    def fail(hook):
+        raise RuntimeError("hook installation failed")
 
-    def raising_enter():
-        raise RuntimeError("boom")
-
-    profiler._dispatch_mode.__enter__ = raising_enter
-    try:
-        with pytest.raises(RuntimeError):
-            profiler.__enter__()
-        assert profiler._dispatch_mode.module_tracker.parents == baseline_parents
-        assert (
-            profiler._dispatch_mode.module_tracker.active_modules
-            == baseline_active_modules
-        )
-    finally:
-        profiler._dispatch_mode.__enter__ = original_enter
+    monkeypatch.setattr(
+        "spikingjelly.activation_based.op_counter.spikesim.core.register_module_forward_pre_hook",
+        fail,
+    )
+    with pytest.raises(RuntimeError, match="hook installation failed"):
+        with profiler:
+            pass
+    with torch.no_grad():
+        nn.Conv2d(1, 1, 1).eval()(torch.ones(1, 1, 2, 2))
+    assert profiler.counter.get_stage_stats() == {}
 
 
 def test_spikesim_event_energy_grouped_conv_warns_or_raises():
@@ -440,9 +436,18 @@ def test_spikesim_allows_if_and_lif_neurons():
     assert not any("Unsupported neuron modules" in msg for msg in report.warnings)
 
 
-def test_spikesim_unsupported_neuron_warns_or_raises():
+@pytest.mark.parametrize("explicit", [False, True])
+def test_spikesim_unsupported_neuron_warns_or_raises(explicit):
+    class Model(nn.Sequential):
+        def forward(self, x):
+            x = self[0](x)
+            if explicit:
+                (spikes,), _ = self[1].functional_forward((x,), (0.0,))
+                return spikes
+            return self[1](x)
+
     config = op_counter.SpikeSimEnergyConfig(xbar_size=4)
-    model = nn.Sequential(
+    model = Model(
         nn.Conv2d(3, 4, kernel_size=3, padding=1, bias=False),
         neuron.ParametricLIFNode(),
     ).eval()
@@ -453,6 +458,28 @@ def test_spikesim_unsupported_neuron_warns_or_raises():
 
     with pytest.raises(ValueError, match="Unsupported neuron modules"):
         op_counter.estimate_spikesim_energy(model, x, config=config, strict=True)
+
+    profiler = op_counter.SpikeSimEnergyProfiler(config=config)
+    with pytest.raises(ValueError, match="Unsupported neuron modules"):
+        with torch.no_grad(), profiler:
+            model(x)
+
+    conv = model[0]
+    conv.unused = neuron.ParametricLIFNode().eval()
+    with torch.no_grad(), profiler:
+        conv(x)
+    assert profiler.get_report().warnings == []
+    assert op_counter.estimate_spikesim_energy(conv, x, config=config).warnings == []
+
+
+def test_spikesim_ignores_neurons_on_other_threads():
+    x = torch.ones(1, 1, 2, 2)
+    conv = nn.Conv2d(1, 1, 1).eval()
+    profiler = op_counter.SpikeSimEnergyProfiler()
+    with ThreadPoolExecutor(max_workers=1) as pool, torch.no_grad(), profiler:
+        pool.submit(neuron.ParametricLIFNode(), x).result()
+        conv(x)
+    assert profiler.get_report().warnings == []
 
 
 def test_spikesim_unsupported_neuron_check_can_be_disabled():

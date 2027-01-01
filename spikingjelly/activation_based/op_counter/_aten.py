@@ -227,6 +227,7 @@ def _linear_backward(matrix, args, kwargs, out, *, count_bias=False):
 class _LinearContext(TorchFunctionMode):
     """Preserve explicit linear operand roles across matrix decomposition."""
 
+    input = None
     weight = None
     bias = None
     product = None
@@ -236,7 +237,8 @@ class _LinearContext(TorchFunctionMode):
         kwargs = kwargs or {}
         if func not in (F.linear, aten.linear, aten.linear.default):
             return func(*args, **kwargs)
-        previous = self.weight, self.bias, self.product
+        previous = self.input, self.weight, self.bias, self.product
+        self.input = args[0] if args else kwargs.get("input")
         self.weight = args[1] if len(args) > 1 else kwargs.get("weight")
         self.product = None
         self.bias = args[2] if len(args) > 2 else kwargs.get("bias")
@@ -244,7 +246,7 @@ class _LinearContext(TorchFunctionMode):
             return func(*args, **kwargs)
         finally:
             self.bind_product()
-            self.weight, self.bias, self.product = previous
+            self.input, self.weight, self.bias, self.product = previous
 
     def bind_product(self):
         if self.product is None or self.grad_nodes is None:
@@ -264,6 +266,13 @@ class _LinearContext(TorchFunctionMode):
         if op in (aten.mv.default, aten.addmv.default) and self.weight.ndim == 2:
             x, weight = weight, x
         return x, weight, None if kwargs.get("beta", 1) == 0 else bias
+
+    def track_bias_copy(self, func, args, out):
+        # vmap can lower addmm to (bias * 1) + (x @ weight.T).
+        if func is aten.mul.Scalar and args[0] is self.bias and args[1] == 1:
+            self.bias = out
+            return True
+        return False
 
     def observe(self, func, args, out):
         if self.bias is None:

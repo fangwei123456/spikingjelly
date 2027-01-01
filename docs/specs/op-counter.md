@@ -29,8 +29,9 @@ incurs a second set of reads.
    Linear and Conv1d/2d/3d, decomposed products and grouped convolutions.
    It also lists the state operands of registered neuron operators.
 2. `base.py` invokes the rules and keeps their probes out of enclosing counts.
-   Raw dispatch counters record the original overload in `Global` and
-   each enclosing module scope. Read `Global` for the total.
+   Module hooks track calls on the thread that entered the dispatch context.
+   Raw counters record the original overload in `Global` and each enclosing
+   module scope. Read `Global` for the total.
 3. Each counter applies its own formula. Reports aggregate those records.
    A rule can match and return zero. Standalone counters accumulate until
    reset. Entering an energy profiler starts a fresh report.
@@ -90,6 +91,8 @@ convolutions by geometry, so one module can contribute to several stages.
 A matrix product alone does not identify a weight. Use the declared linear
 operands when PyTorch lowers a projection to a product. The split bias add
 must consume the declared bias and the product or a view of it in the same call.
+When `vmap` copies that bias with `aten.mul.Scalar(bias, 1)`, follow the copy
+to the add. Charge the bias read once, at the add.
 
 For a fused `addmm` or `linear`, AC sees no separate addition. For `bmm`
 followed by `add`, AC counts the addition and GPU memory includes the
@@ -212,7 +215,7 @@ gradient before it starts the backward graph.
   and write per step at its runtime dtype. Snapshots include completed
   updates once. Reset discards pending updates.
 - Check only MACs, ACs and logical parameter and state traffic. Standalone
-  multiplication, division, comparisons, selection and dtype conversions
+  multiplication, division, comparisons, selection, sampling and casts
   have no unit price. They do not invalidate a report. Check parameter reads
   separately, including views that share storage with a strided parameter
   of the bound model at profile entry. Copies have separate storage.
@@ -238,19 +241,38 @@ Both estimate forward inference only.
   warns otherwise. Built-in identity, flatten, unflatten and evaluation
   dropout are exempt. Strict mode rejects training online pairs before they
   run. Non-strict mode omits their projection. Unused branches cost nothing.
-  A multi-step projection supplies its time dimension even when it owns
-  submodules. Checkpoint replay does not add a second forward cost.
+  Checkpoint replay does not add a second forward cost.
+- The [Lemaire equations][lemaire-eqs] describe one sample or step. SJ sizes
+  dense activation and potential buffers for one batch. Reads, writes and
+  dense kernel addresses accumulate over all samples and steps.
+- A multi-step container either calls its children once per step or processes
+  all `T` steps together. Only the latter divides buffer sizes by `T`.
+  Inside a custom `step_mode="m"` module, compare the projection input with
+  the declared `[T, B, ...]` layout before Linear flattens its rows. Slicing
+  the batch as `x[:, :1]` keeps all `T` steps. A frame
+  `[B, positions, C]` can have as many rows as `[T, B, C]`. A plain tensor
+  declares no time axis. Use a container for ambiguous layouts.
+- With stride `S`, Eq. (1) uses `ceil(K/S)` per kernel axis for spike additions.
+  Eqs. (7), (9), (14) and (16) use the full kernel for parameter and potential
+  accesses and addressing. Dense projections use the FNN terms.
 - SpikeSim counts each eligible module or functional Conv2d stage in evaluation
   mode with gradients disabled. The [authors' cycle cost][spikesim-code]
   includes neuron energy. For rectangular kernels and outputs, SpikingJelly
   replaces the script's squared dimensions with the corresponding areas.
   The [SpikingJelly event model](../../spikingjelly/activation_based/op_counter/spikesim/formulas.py)
   uses active patches, rows and output tile sites for binary inputs.
-  Other inputs use dense counts. Grouped, transposed and non-2D stages
-  fall outside the model. Strict mode rejects training.
+  Other inputs use dense counts.
+  The last input tile spreads a full array's row cost over its populated
+  channels. A fully active unpadded tile therefore matches dense pricing.
+  Grouped, transposed and non-2D stages fall outside the model.
+  Strict mode rejects training.
   Functional stages in one scope use kernel shape, stride, padding, dilation
   and spatial input size. Repeated calls with the same geometry accumulate.
   A shape change in a named Conv2d stage still triggers a diagnostic.
+- With `require_if_lif_neurons`, SpikeSim checks `node(x)` and
+  `node.functional_forward(...)` on the profiling thread. The latter skips
+  module hooks, so the profiler observes the explicit call at entry.
+  Neither check adds energy.
 
 ## NeuroMC runtime counting
 

@@ -11,6 +11,13 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ..layer.container import (
+    MultiStepContainer,
+    SeqToANNContainer,
+    StepModeContainer,
+    TLastMultiStepContainer,
+    TLastSeqToANNContainer,
+)
 from ..layer.dropout import Dropout, Dropout2d
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..layer.stateless_wrapper import Flatten
@@ -310,7 +317,7 @@ class LemaireEnergyReport:
 @dataclass
 class _LayerCall:
     module: nn.Module
-    steps: int
+    sequence_shape: torch.Size | None = None
     op: Any = None
     elements: int = 0
     spikes: int = 0
@@ -322,7 +329,7 @@ class _ProjectionCall:
     counts: dict[str, int]
     input_capacity: int
     params_capacity: int
-    potential_capacity: int
+    output_capacity: int
 
 
 class _LemaireCounts(BaseCounter[dict[str, int]]):
@@ -392,21 +399,19 @@ class _LemaireMode(DispatchCounterMode):
             if "read_potential_bytes" in counts:
                 charge(
                     "potential",
-                    projection.potential_capacity,
+                    projection.output_capacity,
                     counts["read_potential_bytes"],
                     counts["write_potential_bytes"],
                 )
 
-        # In a spiking network only neuron outputs enter the output FIFO.
-        if not self._neurons:
-            for projection in self._projections:
-                size = projection.counts.get("write_out_bytes", 0)
-                if size:
-                    charge("inout", size, size)
+            elif counts.get("write_out_bytes"):
+                charge("inout", projection.output_capacity, counts["write_out_bytes"])
+
         word = _LEMAIRE_ACCESS_WIDTH_BYTES
         for call in self._neurons:
-            capacity = call.elements // max(call.steps, 1) * word
-            traffic = capacity * call.steps
+            traffic = call.elements * word
+            steps = call.sequence_shape[0] if call.sequence_shape else 1
+            capacity = traffic // max(steps, 1)
             output = call.spikes * word
             counter._add_metrics(
                 "Global",
@@ -428,15 +433,12 @@ class _LemaireMode(DispatchCounterMode):
     def _enter_layer(self, module, args, kwargs):
         if self.module_tracker.is_bw:
             return
-        steps = 1
+        call = _LayerCall(module)
         if getattr(module, "step_mode", "s") == "m":
-            x = (
-                args[0]
-                if args
-                else next(v for v in kwargs.values() if torch.is_tensor(v))
-            )
-            steps = x.shape[0]
-        self._layers.append(_LayerCall(module, steps))
+            x = next((v for v in (*args, *kwargs.values()) if torch.is_tensor(v)), None)
+            if x is not None and x.ndim:
+                call.sequence_shape = x.shape
+        self._layers.append(call)
         if isinstance(module, (OTTTProjLIF, DPETProjLIF)) and module.training:
             self._warn_or_raise_unsupported(
                 module,
@@ -466,6 +468,34 @@ class _LemaireMode(DispatchCounterMode):
             with _exclude_dispatch():
                 call.spikes = active_element_count(output)
 
+    def _projection_steps(self, x, convolution):
+        for call in reversed(self._layers):
+            if call.sequence_shape is not None:
+                break
+        else:
+            return 1
+
+        module, seq = call.module, call.sequence_shape
+        if isinstance(module, (MultiStepContainer, TLastMultiStepContainer)):
+            return 1
+        if isinstance(module, StepModeContainer):
+            return 1 if module.stateful else seq[0]
+        if isinstance(module, TLastSeqToANNContainer):
+            return seq[-1]
+        if isinstance(module, SeqToANNContainer):
+            return seq[0]
+
+        # Linear can flatten a single frame and a full sequence to the same row count.
+        if not convolution and self.linear.input is not None:
+            x = self.linear.input
+        if x.ndim == len(seq) - 1 and x.shape[0] == prod(seq[:2]):
+            return seq[0]
+        if convolution or x.shape[:-1] == seq[1:-1]:
+            return 1
+        if x.ndim == len(seq) and x.shape[0] == seq[0]:
+            return seq[0]
+        return seq[0] if x.shape[:2] == seq[:2] else 1
+
     def _record_counts(self, func, args, kwargs, out):
         if (
             func in _SIGNAL_OPS
@@ -474,6 +504,8 @@ class _LemaireMode(DispatchCounterMode):
         ):
             return
         if self._modules.isdisjoint(self.module_tracker.active_modules):
+            return
+        if self.linear.track_bias_copy(func, args, out):
             return
         neuron = False
         if self._layers:
@@ -504,7 +536,8 @@ class _LemaireMode(DispatchCounterMode):
             )
             memory_fanout = fanout * prod(kernel)
             dense_uses = conv.dense_uses(out)
-            kernel_addresses = weight.shape[0] * prod(kernel)
+            samples = x.shape[0] if x.ndim == weight.ndim else 1
+            kernel_addresses = samples * weight.shape[0] * prod(kernel)
             weight_size = weight.numel()
             convolution = True
         elif func in _MATRIX_OPS:
@@ -533,10 +566,10 @@ class _LemaireMode(DispatchCounterMode):
                 self._unsupported_op(func)
             return
 
+        steps = max(self._projection_steps(x, convolution), 1)
         out_bytes = out.numel() * word
         bias_uses = out.numel() if bias is not None else 0
         counts = {"ac": bias_uses}
-        potential_capacity = 0
         if is_binary_tensor(x):
             spikes = active_element_count(x)
             weight_uses = spikes * memory_fanout
@@ -547,8 +580,6 @@ class _LemaireMode(DispatchCounterMode):
                 counts["mac_addr"] = 2 * spikes
             input_reads = spikes
             capacity = self.fifo_capacity_elements * word
-            steps = self._layers[-1].steps if self._layers else 1
-            potential_capacity = out_bytes // max(steps, 1)
             counts["read_potential_bytes"] = counts["write_potential_bytes"] = (
                 weight_uses * word
             )
@@ -557,7 +588,7 @@ class _LemaireMode(DispatchCounterMode):
             counts["mac"] = dense_uses
             counts["acc_addr"] = x.numel() + out.numel() + kernel_addresses
             input_reads = dense_uses if convolution else x.numel()
-            capacity = x.numel() * word
+            capacity = x.numel() * word // steps
             counts["write_out_bytes"] = out_bytes
         counts["read_in_bytes"] = input_reads * word
         counts["read_params_bytes"] = (weight_uses + bias_uses) * word
@@ -568,7 +599,7 @@ class _LemaireMode(DispatchCounterMode):
                 counts,
                 capacity,
                 params * word,
-                potential_capacity,
+                out_bytes // steps,
             )
         )
 
@@ -604,8 +635,8 @@ class _LemaireMode(DispatchCounterMode):
                 if not isinstance(module, BaseNode):
                     if module in neuron_children:
                         continue
-                    if any(module.children()) and not isinstance(
-                        module, (nn.Linear, nn.Conv1d, nn.Conv2d, nn.Conv3d)
+                    if getattr(module, "step_mode", "s") != "m" and any(
+                        module.children()
                     ):
                         continue
                 stack.enter_context(
@@ -621,7 +652,7 @@ class _LemaireMode(DispatchCounterMode):
 
 class LemaireEnergyProfiler:
     def __init__(self, *, config: LemaireEnergyConfig | None = None):
-        """
+        r"""
         .. rubric:: API Language
 
         :ref:`中文 <LemaireEnergyProfiler-cn>` |
@@ -636,10 +667,9 @@ class LemaireEnergyProfiler:
         按实际执行的 ATen 投影和 IF/LIF 神经元更新估计 Lemaire 前向能耗。
         模块和函数式投影共用计数规则。模块钩子提供时间步数和输出脉冲信息。
 
-        Lemaire 论文未公开源代码。论文将 ``theta_in`` 定义为输入脉冲数，但
-        Eq. (2) 在 FC 的输入脉冲 fanout 之外又乘一次 ``N_in``；同文的
-        Eqs. (8)、(10)、(15)、(17) 均按 ``theta_in * N_out`` 计数。本实现使用
-        运行时观测的输入脉冲数，并对每个脉冲计算一次 ``N_out`` fanout。
+        对声明了多步模式的输入，稠密缓冲区和膜电位容量按一步内的整批样本计算，
+        读写量按所有时间步累计。全连接层按公式（8）、（10）、（15）、（17）
+        对每个输入脉冲计 ``N_out`` 次突触累加，省去公式（2）中额外的 ``N_in`` 因子。
 
         :param config: 能耗配置，若为 ``None`` 则使用默认配置
         :type config: LemaireEnergyConfig | None
@@ -654,10 +684,10 @@ class LemaireEnergyProfiler:
         updates. Module and functional projections use the same formulas.
         Module hooks provide time steps and output spike information.
 
-        No author source code is public. The paper defines ``theta_in`` as the
-        input-spike count, but Eq. (2) multiplies the FC fanout by ``N_in`` again;
-        Eqs. (8), (10), (15), and (17) use ``theta_in * N_out``. This implementation
-        uses the runtime input-spike count and applies one ``N_out`` fanout per spike.
+        For declared multi-step inputs, dense buffers and membrane potentials
+        hold one batch at a time. Traffic sums over all steps. For fully connected
+        layers, each input spike triggers ``N_out`` additions, following Eqs. (8),
+        (10), (15) and (17) and omitting the extra ``N_in`` factor in Eq. (2).
 
         :param config: Energy configuration. If ``None``, uses the default configuration
         :type config: LemaireEnergyConfig | None

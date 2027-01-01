@@ -3,6 +3,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
 from dataclasses import dataclass
+from threading import get_ident
 from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, cast
 
 import torch
@@ -203,9 +204,10 @@ class ActiveModuleTracker(ModuleTracker):
 
         * **中文**
 
-        :attr:`active_modules` 返回当前调用栈中的模块，:attr:`parents` 返回它们的
-        名称和 ``"Global"``。在同一上下文中执行前向和反向传播时，每个反向节点
-        沿用创建它的模块作用域。退出上下文会移除钩子并清空记录。
+        只追踪当前线程在上下文中调用的模块。:attr:`active_modules` 返回活跃模块，
+        :attr:`parents` 返回它们的名称和 ``"Global"``。在同一上下文中执行前向和
+        反向传播时，每个反向节点沿用创建它的模块作用域。退出上下文会移除钩子
+        并清空记录。
 
         ----
 
@@ -213,6 +215,7 @@ class ActiveModuleTracker(ModuleTracker):
 
         * **English**
 
+        Track module calls on the thread that entered the context.
         :attr:`active_modules` returns the active modules. :attr:`parents` returns
         their names and ``"Global"``. When both passes run in this context,
         each backward node inherits the scope that created it. Exiting the
@@ -250,8 +253,13 @@ class ActiveModuleTracker(ModuleTracker):
         self._root_names = names
 
     def __enter__(self):
+        self._thread_id = get_ident()
         self._fw_pre_handle = register_module_forward_pre_hook(self._fw_pre_hook)
         return self
+
+    def _on_profile_thread(self):
+        # PyTorch module hooks are process-wide, but dispatch modes are thread-local.
+        return get_ident() == self._thread_id
 
     def __exit__(self, *args):
         self._fw_pre_handle.remove()
@@ -266,6 +274,8 @@ class ActiveModuleTracker(ModuleTracker):
         self._grad_scopes.clear()
 
     def _fw_pre_hook(self, mod, args) -> None:
+        if not self._on_profile_thread():
+            return
         # A global post-hook runs before user forward hooks. Close the scope last.
         if mod not in self._post_hooks:
             self._post_hooks[mod] = mod.register_forward_hook(
@@ -275,6 +285,8 @@ class ActiveModuleTracker(ModuleTracker):
         self._calls.append((scope, torch.autograd._get_sequence_nr(), []))
 
     def _fw_post_hook(self, mod, args, output) -> None:
+        if not self._on_profile_thread():
+            return
         # An earlier global pre-hook can fail before we enter this module.
         if not self._calls or mod not in self._calls[-1][0]:
             return

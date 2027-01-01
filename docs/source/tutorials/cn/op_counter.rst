@@ -308,7 +308,7 @@ Lemaire 估计器还会计入寻址和神经元状态：
      - ``estimate_spikesim_energy``
      - 按作者的处理单元周期公式估算 Conv2d 推理
    * - SpikeSim event
-     - 同上，设 ``activity_mode="event"``
+     - 同上，传入 ``config=SpikeSimEnergyConfig(activity_mode="event")``
      - 按 SpikingJelly 的分块活动量估算 Conv2d 推理
 
 报告中的 ``model_info`` 记录模型 ID、出处、工艺、精度和适用范围。
@@ -342,11 +342,15 @@ Simple 的覆盖范围与严格模式
 合计为 3 次 AC、0 次 MAC 和 48 字节访存，按默认单价为
 ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``。
 
+如果 PyTorch 把偏置加法拆成独立操作，Simple 会额外计入每个输出元素的一次 AC。
+无论加法是否融合，每个输出元素都只读一次偏置。
+
 神经元的前向钩子也在神经元作用域内。在钩子里执行 ``out + 0.25`` 不计入网络 AC。
 要统计残差相加，请在神经元返回后执行。神经元或钩子里调用的线性层和卷积仍计入投影。
 单独的矩阵乘法可能用于更新状态，计数器不会据此认定它是线性层。
 
-单独的乘除、比较、ReLU 和类型转换没有单价。``x * 0.5`` 可以返回零能耗且没有告警。
+单独的乘除、比较、ReLU、类型转换和 ``PoissonEncoder`` 的采样没有单价。
+这些操作可以返回零能耗且没有告警。
 如果乘数是模型参数或与它共享存储的视图，例如 ``self.scale.view(1, -1)``，
 漏计参数读取仍会触发告警。遇到可能包含累加的未知算子时，Simple 也会告警。
 默认报告保留已知成本，``report.warnings`` 按作用域、算子和次数列出缺项。
@@ -376,6 +380,12 @@ Lemaire 解析式推理能耗
   单独执行的偏置加法归入同一层。参数、FIFO 和膜电位访问逐层计价后再汇总。
 * 运算和访存固定使用论文的 32 位精度，不随张量类型改变。每个 SNN FIFO
   默认容纳 1000 条消息，可通过 ``snn_fifo_capacity_elements`` 修改。
+* SpikingJelly 假设每步复用同一块缓冲区。例如每步 2 个样本，
+  每个样本 128 个膜电位，容量为 ``2 × 128 × 4 = 1024`` 字节。
+  执行 8 步仍需 1024 字节，读写量则累计 8 步。
+* 用 ``step_mode="m"`` 声明 ``[T, B, ...]`` 输入。普通张量的首维不会自动当成时间。
+  如果自定义变形会混淆时间、批量和位置维，可用 ``MultiStepContainer`` 逐步调用，
+  或用 ``SeqToANNContainer`` 合并时间和批量维来执行无状态层。
 * 论文公式（1）按每个输出脉冲计一次复位 AC，按每个 LIF 神经元每步计一次泄漏 MAC。
   SpikingJelly 在 Lemaire 模型的卷积层和全连接层上都采用这条规则。
 * 二元输入使用 SNN 事件公式。非二元输入即使稀疏，也按 FNN 稠密公式计算。
@@ -450,7 +460,26 @@ SpikeSim 运行时能耗
 * ``activity_mode="event"`` 使用相同的硬件系数。对于二元输入，SpikingJelly
   分别统计活跃的输入分块、交叉阵列行和输出分块位置。其他输入采用稠密计数。
 * 模型不支持分组卷积和转置卷积。默认 ``strict=True``，遇到不支持的阶段或空报告时
-  报错。默认 ``require_if_lif_neurons=True``，只接受 IF/LIF 风格的神经元。
+  报错。
+* 默认 ``require_if_lif_neurons=True``。SpikeSim 会检查当前线程在分析期间通过
+  ``node(x)`` 和 ``node.functional_forward(...)`` 调用的神经元。直接执行底层
+  张量运算时，SpikeSim 无法判断神经元类型。
+
+通过配置对象选择 event 模式。以下结果只覆盖卷积阶段。末个输入分块未填满时，
+分块的阵列能耗由实际通道分摊。
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import op_counter
+
+    model = nn.Conv2d(3, 8, 3, bias=False).eval()
+    x = torch.zeros(1, 3, 5, 5)
+    x[0, 0, 2, 2] = 1
+    config = op_counter.SpikeSimEnergyConfig(activity_mode="event")
+    report = op_counter.estimate_spikesim_energy(model, x, config=config)
+    print(report.breakdown_pj)
 
 验证与来源
 +++++++++++++++++
