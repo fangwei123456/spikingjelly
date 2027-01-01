@@ -7,8 +7,7 @@ __all__ = ["MemoryInstanceSpec", "MemoryHierarchyConfig"]
 
 @dataclass(frozen=True)
 class MemoryInstanceSpec:
-    """Specification for a single memory instance in the memory hierarchy.
-
+    r"""
     **API Language** - :ref:`中文 <MemoryInstanceSpec-cn>` | :ref:`English <MemoryInstanceSpec-en>`
 
     ----
@@ -17,20 +16,22 @@ class MemoryInstanceSpec:
 
     * **中文**
 
-    内存层次结构中单个内存级别的规格描述。
+    描述一个寄存器或存储单元。读写能耗按传输位数除以相应带宽后乘以单价计算。
 
-    定义内存级别的容量（以元素数或字节数计）、每个数据元素的位宽
-    以及每次访问的能耗（皮焦耳）。多个 ``MemoryInstanceSpec`` 组合
-    构成一个完整的 :class:`MemoryHierarchyConfig`。
-
-    :param capacity: 内存容量（元素数或字节数）
-    :type capacity: int
-    :param data_bit: Bit width of each data element
-    :type data_bit: int
-    :param memory_cost_pj: Energy cost per access in picojoules
-    :type memory_cost_pj: float
-    Describes the properties of one level in the memory hierarchy, including
-    capacity, bit width, and access energy cost.
+    :param name: 存储单元名称。
+    :type name: str
+    :param size_bits: 总容量，单位为位。
+    :type size_bits: int
+    :param datawidth: 单个数据的位宽。
+    :type datawidth: int
+    :param r_bw: 每周期可读位数。
+    :type r_bw: int
+    :param w_bw: 每周期可写位数。
+    :type w_bw: int
+    :param r_cost: 读取 ``r_bw`` 位的能耗，单位为 pJ。
+    :type r_cost: float
+    :param w_cost: 写入 ``w_bw`` 位的能耗，单位为 pJ。
+    :type w_cost: float
 
     ----
 
@@ -38,14 +39,23 @@ class MemoryInstanceSpec:
 
     * **English**
 
-    MemoryInstanceSpec class
+    Describe a register or memory bank. Each direction costs the transferred
+    bits divided by its bandwidth, multiplied by its unit price.
 
-    :param capacity: Capacity of the memory level (in elements or bytes)
-    :param data_bit: Bit width of each data element
-    :param memory_cost_pj: Energy cost per access in picojoules
-    :type capacity: int
-    :type data_bit: int
-    :type memory_cost_pj: float
+    :param name: Memory instance name.
+    :type name: str
+    :param size_bits: Total capacity in bits.
+    :type size_bits: int
+    :param datawidth: Bits per element.
+    :type datawidth: int
+    :param r_bw: Bits read per cycle.
+    :type r_bw: int
+    :param w_bw: Bits written per cycle.
+    :type w_bw: int
+    :param r_cost: Energy in pJ to read ``r_bw`` bits.
+    :type r_cost: float
+    :param w_cost: Energy in pJ to write ``w_bw`` bits.
+    :type w_cost: float
     """
 
     name: str

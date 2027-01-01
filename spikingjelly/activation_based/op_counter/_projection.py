@@ -57,17 +57,19 @@ class _Projection:
 
     def synops(self):
         if self.binary_x and self.binary_weight:
-            # Only pairs of ones contribute. The output may already include a bias.
-            hits = self.out
-            with torch.no_grad():
-                if self.conv:
+            if self.conv:
+                with torch.no_grad():
                     hits = self.conv.apply_without_bias(
                         self.x.double(), self.w.double()
                     )
-                elif self.bias is not None:
-                    right = self.w.t() if self.op is aten.linear.default else self.w
-                    hits = self.x.double() @ right.double()
-                return int(hits.sum(dtype=torch.float64).item())
+                    return int(hits.sum().item())
+            # Each contracted index pairs every active row with every active column.
+            # The actual product may have rounded, overflowed or included a bias.
+            left = self.x
+            right = self.w.t() if self.op is aten.linear.default else self.w
+            rows = left.count_nonzero(dim=-2) if left.ndim > 1 else left.long()
+            cols = right.count_nonzero(dim=-1) if right.ndim > 1 else right.long()
+            return int((rows * cols).sum().item())
         if self.kwargs.get("alpha", 1) != 1:
             return 0
         if self.binary_x:

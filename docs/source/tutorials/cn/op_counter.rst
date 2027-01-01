@@ -148,10 +148,15 @@ English version: :doc:`../en/op_counter`
 计数器按张量的值判断输入和权重是否为二元张量。只要所有元素都是 0 或 1，
 即使是浮点张量也算。对于线性层，输入和权重都不是二元张量时，乘累加计入 MAC。
 其中一个是二元张量时，值为 1 的位置会触发突触累加。两者都是二元张量时，
-只有输入和权重同时为 1 的位置才计入 SynOps。
+只有输入和权重同时为 1 的位置才计入 SynOps。矩阵乘法直接统计这些配对，
+因此输出的舍入或溢出不影响计数。
 
 例如，一个输出神经元的权重为 ``[0., 1.]``。输入 ``[0.5, 0.2]`` 时记 1 次 SynOp，
 输入 ``[1., 0.]`` 时记 0 次。后一种情况仍然需要读取第一个权重。
+
+二元残差加减按广播后两个操作数中 1 的总数计 AC。给形状为 ``[8, 3]`` 的
+全零张量加上 ``[1., 0., 1.]``，每行触发 2 次累加，共 16 次 AC。
+用 ``add_`` 原地相加，结果相同。这些 AC 不计入 SynOps。
 
 .. code-block:: python
 
@@ -201,9 +206,15 @@ Roofline 分析示例
     print("total memory access (bytes):", mem_bytes)
     print("arithmetic intensity (FLOPs/byte):", intensity)
 
-该结果是工作负载在 roofline 图上的测量点，还需配合硬件峰值 FLOPs 和带宽。
-计数采用理想化口径：每个 MAC 计 2 FLOPs，逻辑输入读取一次，逻辑输出写入一次；
-不建模 tiling、cache、fusion、bank conflict 或真实 DRAM 流量。
+绘制 roofline 图还需要硬件峰值算力和带宽。每个 MAC 计 2 FLOPs。
+理想访存按每个算子读取一次输入、写入一次输出计算，实际 DRAM 流量还受缓存和分块影响。
+
+要看各层的反向开销，请像上例一样把前向和反向放在同一个上下文中。
+分支各自承担本层的梯度计算，合并共享梯度的开销记在共同的上级作用域中。
+
+比较注意力模型时，请检查 PyTorch 实际派发的算子。若一次调用只派发一个
+缩放点积注意力算子，FLOPs 只计两次矩阵乘法，访存计入 Q、K、V、可选掩码和输出。
+若 PyTorch 将它拆开执行，计数还会包括单独执行的缩放、Softmax 及中间张量读写。
 
 能耗估计示例
 ++++++++++++++++++++++++
@@ -303,7 +314,7 @@ Lemaire 估计器还会计入寻址和神经元状态：
      - ``estimate_spikesim_energy``
      - 按作者的处理单元周期公式估算 Conv2d 推理
    * - SpikeSim event
-     - 同上，设 ``activity_mode="event"``
+     - 同上，传入 ``config=SpikeSimEnergyConfig(activity_mode="event")``
      - 按 SpikingJelly 的分块活动量估算 Conv2d 推理
 
 估算网络运算和逻辑访存时选 Simple。需要考虑本地 SRAM 容量和寻址时选 Lemaire。
@@ -341,11 +352,15 @@ Simple 的覆盖范围与严格模式
 合计为 3 次 AC、0 次 MAC 和 48 字节访存，按默认单价为
 ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``。
 
+如果 PyTorch 把偏置加法拆成独立操作，Simple 会额外计入每个输出元素的一次 AC。
+无论加法是否融合，每个输出元素都只读一次偏置。
+
 神经元的前向钩子也在神经元作用域内。在钩子里执行 ``out + 0.25`` 不计入网络 AC。
 要统计残差相加，请在神经元返回后执行。神经元或钩子里调用的线性层和卷积仍计入投影。
 单独的矩阵乘法可能用于更新状态，计数器不会据此认定它是线性层。
 
-单独的乘除、比较、ReLU 和类型转换没有单价。``x * 0.5`` 可以返回零能耗且没有告警。
+单独的乘除、比较、ReLU、类型转换和 ``PoissonEncoder`` 的采样没有单价。
+这些操作可以返回零能耗且没有告警。
 如果乘数是模型参数或与它共享存储的视图，例如 ``self.scale.view(1, -1)``，
 漏计参数读取仍会触发告警。遇到可能包含累加的未知算子时，Simple 也会告警。
 默认报告保留已知成本，``report.warnings`` 按作用域、算子和次数列出缺项。
@@ -375,6 +390,12 @@ Lemaire 解析式推理能耗
   单独执行的偏置加法归入同一层。参数、FIFO 和膜电位访问逐层计价后再汇总。
 * 运算和访存固定使用论文的 32 位精度，不随张量类型改变。每个 SNN FIFO
   默认容纳 1000 条消息，可通过 ``snn_fifo_capacity_elements`` 修改。
+* SpikingJelly 假设每步复用同一块缓冲区。例如每步 2 个样本，
+  每个样本 128 个膜电位，容量为 ``2 × 128 × 4 = 1024`` 字节。
+  执行 8 步仍需 1024 字节，读写量则累计 8 步。
+* 用 ``step_mode="m"`` 声明 ``[T, B, ...]`` 输入。普通张量的首维不会自动当成时间。
+  如果自定义变形会混淆时间、批量和位置维，可用 ``MultiStepContainer`` 逐步调用，
+  或用 ``SeqToANNContainer`` 合并时间和批量维来执行无状态层。
 * 论文公式（1）按每个输出脉冲计一次复位 AC，按每个 LIF 神经元每步计一次泄漏 MAC。
   SpikingJelly 在 Lemaire 模型的卷积层和全连接层上都采用这条规则。
 * 二元输入使用 SNN 事件公式。非二元输入即使稀疏，也按 FNN 稠密公式计算。
@@ -402,13 +423,36 @@ PyTorch 也可能直接派发 ``aten.conv1d``、``aten.conv2d`` 或 ``aten.linea
 ``source="trace"``，``T=1``。例如，4 个时间步、每步 2 个样本合并执行卷积时，
 ``B=8``。矩阵乘法的 ``B`` 是各批次的总行数。BatchNorm 保留 ``bn.forward``
 和 ``bn.backward`` 名称，来源为 ``trace``。多步 BatchNorm 保留时间维，
-用于计算逐时间步的统计量。每次神经元调用对应一条 ``source="trace"`` 的
-``soma.forward`` 记录，包括已识别的不透明神经元算子。胞体梯度由完整反向钩子
-确定边界，来源为 ``source="module"``。
+用于计算逐时间步的统计量。
 
-作者的 ZigZag 模拟器读取静态工作负载和映射。SpikingJelly 根据运行时张量形状
-应用固定的 16×16 权重驻留映射，直接计算各片段的成本。报告里的
-``technology_nm=32`` 来自模拟器的存储配置，论文中的 28 nm 用于 RTL 评估。
+模型中注册的神经元通过 ``node(x)`` 或 ``node.functional_forward(...)`` 执行时，
+每次调用产生一条 ``soma.forward`` 记录（``source="trace"``）。损失可以使用脉冲、
+末态电压或记录的电压序列。即使同时使用多项，一次反传也只为该调用计一条
+``soma.backward`` 记录（``source="module"``）。如果
+``torch.autograd.grad(loss, spike)`` 在输出脉冲处停止，胞体反向不计费。
+
+报告中的 ``neuromc_712c66_runtime_v3`` 采用以下口径。
+
+* IF、LIF 及其 Simple 版本共用模拟器的 LIF 胞体和梯度公式，代理梯度的具体指令
+  不另计价。该公式只适用于二元脉冲。调用 ``LIAFNode``、``ILIFNode``、
+  ``ParametricLIFNode`` 或使用 ``spiking=False`` 的神经元会报错。
+* 步长为 2 时，作者的
+  `FPGA 驱动 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/software_toolchain/src/fpga_driver/many_core/snn_eng_compute.c#L101-L111>`_
+  启用梯度行列间插。例如，56×56 的输入经卷积得到 28×28 的输出，
+  输入梯度和权重梯度都按 56×56 的网格计算。更大步长按各轴输入尺寸外推。
+* 多步 BatchNorm 和 ``SeqToANNContainer`` 内的 BatchNorm 都保留时间步数。
+  未折叠的 BatchNorm 在训练和推理时都按模拟器的完整公式计价。
+* Adam 和 AdamW 共用
+  `更新公式 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L999-L1002>`_。
+  每个有梯度的标量计 4 次加法、11 次乘法和 1 次开方，与参数形状无关。
+  SGD 沿用 SpikingJelly 的估算。与旧报告比较前，请用同一版本重算。
+
+SpikingJelly 按运行时张量形状和 16×16 阵列的数据流推算访存量。前向和输入梯度
+计算复用驻留权重，权重梯度在阵列中累加。各 SRAM 存储区和寄存器的读写单价取自
+`模拟器的硬件配置 <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L305-L382>`_。
+例如，读出 16 个 16 位膜电位共需 256 位，按该存储区一次 256 位读取计
+92.68 pJ。传输量不足一次时按比例计价。默认不计 DRAM 和片上网络能耗。
+报告里的 ``technology_nm=32`` 来自模拟器的存储配置，论文中的 28 nm 用于 RTL 评估。
 
 便捷入口始终执行前向；提供 ``target`` 和 ``loss_fn``
 时继续执行反向，另提供 ``optimizer`` 时估算优化器阶段。损失构造不计入前向能耗，
@@ -449,7 +493,26 @@ SpikeSim 运行时能耗
 * ``activity_mode="event"`` 使用相同的硬件系数。对于二元输入，SpikingJelly
   分别统计活跃的输入分块、交叉阵列行和输出分块位置。其他输入采用稠密计数。
 * 模型不支持分组卷积和转置卷积。默认 ``strict=True``，遇到不支持的阶段或空报告时
-  报错。默认 ``require_if_lif_neurons=True``，只接受 IF/LIF 风格的神经元。
+  报错。
+* 默认 ``require_if_lif_neurons=True``。SpikeSim 会检查当前线程在分析期间通过
+  ``node(x)`` 和 ``node.functional_forward(...)`` 调用的神经元。直接执行底层
+  张量运算时，SpikeSim 无法判断神经元类型。
+
+通过配置对象选择 event 模式。以下结果只覆盖卷积阶段。末个输入分块未填满时，
+分块的阵列能耗由实际通道分摊。
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import op_counter
+
+    model = nn.Conv2d(3, 8, 3, bias=False).eval()
+    x = torch.zeros(1, 3, 5, 5)
+    x[0, 0, 2, 2] = 1
+    config = op_counter.SpikeSimEnergyConfig(activity_mode="event")
+    report = op_counter.estimate_spikesim_energy(model, x, config=config)
+    print(report.breakdown_pj)
 
 验证与来源
 +++++++++++++++++
@@ -515,8 +578,9 @@ NeuroMC 参考值。三组对照检查公式和实现的一致性，不涉及硬
 
 * Lemaire 的参考值和运行时估计都按实际输入脉冲数计算全连接层的突触累加。
   只有运行时估计计入全连接层的复位成本，因此有输出脉冲的 24 个案例存在差异。
-* NeuroMC 的 262 个前向案例中，SpikingJelly 的估计都略低于参考值。
-  262 个输入梯度案例的估计都略高。262 个权重梯度案例在 CSV 精度下逐项一致。
+* 表中 NeuroMC 数据来自提交 ``96af9648``。旧版前向估计略低，输入梯度估计略高。
+  v3 修正寄存器和胞体访存后，用作者模拟器 ``712c66f`` 复测这 786 个案例，
+  每个案例的相对误差都小于 ``1e-12``。
 
 Kendall tau-b 比较成对案例的顺序，Spearman rho 比较名次。这两项、tau-b 的
 95% 自助法区间端点和 log-Pearson r 在三组结果中保留两位小数后均为 1.00。

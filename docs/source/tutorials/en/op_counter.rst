@@ -162,10 +162,17 @@ A tensor is binary if all its values are zero or one, even when its dtype is
 floating point. In a linear layer, each multiply-accumulate counts as a MAC
 when neither tensor is binary. If one tensor is binary, its ones trigger
 synaptic additions. If both are binary, only pairs of ones count as SynOps.
+Matrix products count these pairs directly, so rounding or overflow in the
+output cannot change the count.
 
 For a single output with weights ``[0., 1.]``, the input ``[0.5, 0.2]`` gives
 one SynOp. The input ``[1., 0.]`` gives zero SynOps, although the layer still
 reads the first weight.
+
+For binary residual addition or subtraction, count the ones in both inputs
+after broadcasting. Adding ``[1., 0., 1.]`` to a zero tensor of shape ``[8, 3]``
+costs two ACs per row, or 16 ACs in total. In-place ``add_`` gives the same
+count. These ACs contribute no SynOps.
 
 .. code-block:: python
 
@@ -215,10 +222,20 @@ one training step. Remove ``backward()`` for inference.
     print("total memory access (bytes):", mem_bytes)
     print("arithmetic intensity (FLOPs/byte):", intensity)
 
-The result is the workload point for a roofline chart; combine it with hardware
-peak FLOPs and bandwidth. The counts use an idealized model: two FLOPs per MAC,
-one read per logical input, and one write per logical output. They exclude
-tiling, caches, fusion, bank conflicts, and physical DRAM traffic.
+To plot a roofline chart, supply the hardware's peak compute and bandwidth.
+Each MAC counts as two FLOPs. Ideal traffic assumes each operator reads its
+inputs once and writes its outputs once. Caching and tiling affect actual
+DRAM traffic.
+
+For per-layer backward costs, run both passes in the same context as above.
+Each branch accounts for its own gradient computations. Merging shared
+gradients counts in the scopes the branches have in common.
+
+When comparing attention models, check which operators PyTorch dispatched.
+For a single scaled dot-product attention operator, FLOPs cover the two
+matrix products. Traffic covers Q, K, V, the optional mask and the output.
+If PyTorch decomposes the operation, the counters also see separate scaling
+and softmax operations and traffic for intermediate tensors.
 
 Energy Estimation Example
 +++++++++++++++++++++++++++++++++++
@@ -320,7 +337,7 @@ Model Overview
      - ``estimate_spikesim_energy``
      - Conv2d inference using the authors' processing element cycle formula
    * - SpikeSim event
-     - Same function with ``activity_mode="event"``
+     - Same function with ``config=SpikeSimEnergyConfig(activity_mode="event")``
      - Conv2d inference using SpikingJelly's tile activity model
 
 Use Simple for network arithmetic and logical traffic, Lemaire for local SRAM
@@ -364,14 +381,18 @@ per step for the three voltages. Charge, leak, firing and reset contribute
 no network MACs, ACs or SynOps. The total is 3 ACs, 0 MACs and 48 bytes.
 At the default prices this costs ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``.
 
+If PyTorch adds the bias in a separate operation, Simple counts one extra
+AC per output element. Both fused and separate additions read the bias
+once per output element.
+
 A neuron's forward hooks run in its scope, so ``out + 0.25`` in a hook
 adds no network ACs. To count a residual addition, perform it after the
 neuron returns. Linear and convolution calls in the neuron or its hooks
 still count as projections. A bare matrix product may update state, so
 the counter does not infer a linear layer from it.
 
-Standalone multiplication, division, comparisons, ReLU and casts have no
-unit price. ``x * 0.5`` can cost zero without a warning. If the multiplier
+Standalone multiplication, division, comparisons, ReLU, casts and sampling
+by ``PoissonEncoder`` can cost zero without a warning. If the multiplier
 is a model parameter or a view sharing its storage, such as
 ``self.scale.view(1, -1)``, a missing parameter read still triggers a warning.
 Simple also flags unknown operators that may hide accumulations. By default
@@ -410,6 +431,13 @@ simulating hardware cycles.
 * Operations and accesses use the paper's 32-bit precision regardless of the
   tensor dtype. Each SNN FIFO holds 1000 messages by default. Set
   ``snn_fifo_capacity_elements`` to change it.
+* SpikingJelly assumes each step reuses the same buffer. With two samples
+  and 128 potentials per sample, the buffer holds ``2 × 128 × 4 = 1024`` bytes.
+  Eight steps still need 1024 bytes. Reads and writes add up over all eight.
+* Set ``step_mode="m"`` for ``[T, B, ...]`` inputs. Plain tensors have no
+  declared time axis. If a custom reshape mixes time, batch and position
+  axes, use ``MultiStepContainer`` to run each step separately or
+  ``SeqToANNContainer`` to fold time into the batch for stateless layers.
 * Equation (1) charges one reset AC per output spike and one leakage MAC
   per LIF neuron per step. SpikingJelly applies this rule to convolutional
   and fully connected layers in the Lemaire model.
@@ -445,15 +473,44 @@ and ``T=1``. For a convolution over four steps of two samples, ``B=8``.
 For a matrix product, ``B`` counts all rows across the batch. BatchNorm keeps
 the names ``bn.forward`` and ``bn.backward`` with ``source="trace"``.
 Multi-step BatchNorm keeps its time dimension for per-step statistics.
-A neuron call produces one ``soma.forward`` entry with ``source="trace"``.
-This includes recognized opaque neuron operators. The full backward hook
-provides the soma gradient boundary, with ``source="module"``.
 
-The authors' ZigZag simulator takes static workloads and mappings.
-SpikingJelly applies a fixed 16×16 weight-stationary mapping to runtime tensor
-shapes and calculates each fragment's cost directly. The report uses
-``technology_nm=32`` for the simulator's memory configuration. The paper
-evaluates RTL at 28 nm.
+For neurons registered in the model, ``node(x)`` and ``node.functional_forward(...)``
+each produce one ``soma.forward`` entry (``source="trace"``). A loss can use the spikes,
+the final voltage or the recorded voltage sequence. Each backward pass
+charges ``soma.backward`` (``source="module"``) once per call, even when
+the loss uses several of these tensors. If ``torch.autograd.grad(loss, spike)``
+stops at the output spike, the soma backward node never runs and adds no cost.
+
+For reports with model ID ``neuromc_712c66_runtime_v3``, use these assumptions.
+
+* IF, LIF and their Simple variants use the simulator's LIF soma and gradient
+  formulas for binary spikes. Surrogate gradient instructions carry no extra
+  charge. Calling ``LIAFNode``, ``ILIFNode``, ``ParametricLIFNode`` or a neuron
+  configured with ``spiking=False`` raises an error.
+* For stride two, the authors'
+  `FPGA driver <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/software_toolchain/src/fpga_driver/many_core/snn_eng_compute.c#L101-L111>`_
+  interleaves gradient rows and columns. When a convolution maps 56×56 inputs
+  to 28×28 outputs, both gradient stages use a 56×56 grid. SpikingJelly
+  extrapolates to larger strides using the input size on each strided axis.
+* Multi-step BatchNorm and BatchNorm inside ``SeqToANNContainer`` keep the
+  step count. Unfused BatchNorm uses the simulator's full formula in
+  training and evaluation.
+* Adam and AdamW share the
+  `update formula <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/classes/cost_model/cost_model.py#L999-L1002>`_.
+  Each scalar with a gradient costs four additions, eleven multiplications
+  and one square root regardless of tensor shape. SGD uses SpikingJelly's
+  estimate. Recompute older reports before comparing versions.
+
+SpikingJelly estimates memory traffic from tensor shapes and the data flow
+of a 16×16 array. Forward and input-gradient computations reuse resident
+weights. Weight gradients accumulate in the array. Each SRAM bank and
+register uses the read and write prices in the
+`simulator's hardware configuration <https://github.com/dayanhn/NeuroMC/blob/712c66f47cf76ae530a55f8bcad3858bd68788de/code/hardware_dse_simulator/codes/zigzag/inputs/examples/hardware/aicore/aicore_fe.py#L305-L382>`_.
+For example, reading sixteen 16-bit membrane potentials costs 92.68 pJ,
+the price of one 256-bit read. Smaller transfers cost proportionally less.
+The default estimate excludes DRAM and network-on-chip energy.
+``technology_nm=32`` describes the simulator's memory configuration.
+The paper evaluates RTL at 28 nm.
 
 The convenience function always runs forward. Adding
 ``target`` and ``loss_fn`` runs backward; adding ``optimizer`` also estimates
@@ -506,7 +563,26 @@ With ``SpikeSimEnergyProfiler``, read
   and output tile sites. Other inputs use dense counts.
 * The model excludes grouped and transposed convolutions. With the default
   ``strict=True``, an unsupported stage or an empty report raises an error.
-  The default ``require_if_lif_neurons=True`` accepts only IF/LIF-style neurons.
+* With ``require_if_lif_neurons=True`` (the default), SpikeSim checks
+  ``node(x)`` and ``node.functional_forward(...)`` on the profiling thread.
+  Raw tensor operations alone do not identify a neuron type.
+
+Select event mode through the configuration object. This example prices
+only the convolution stage. A partial input tile shares the array cost
+across its populated channels.
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import op_counter
+
+    model = nn.Conv2d(3, 8, 3, bias=False).eval()
+    x = torch.zeros(1, 3, 5, 5)
+    x[0, 0, 2, 2] = 1
+    config = op_counter.SpikeSimEnergyConfig(activity_mode="event")
+    report = op_counter.estimate_spikesim_energy(model, x, config=config)
+    print(report.breakdown_pj)
 
 Validation and Sources
 ++++++++++++++++++++++
@@ -578,9 +654,10 @@ of 1 means the estimates agree at that percentile.
 * Both Lemaire calculations use observed input spikes for fully connected
   layers. Only the runtime estimate charges for resets in those layers.
   This accounts for the 24 cases with output spikes.
-* For NeuroMC, SpikingJelly estimates slightly less energy for all 262 forward
-  cases and slightly more for all 262 input gradients. All 262 weight
-  gradients agree at the precision of the CSV.
+* The archived NeuroMC results are from ``96af9648``. That revision
+  underestimated forward energy and overestimated input-gradient energy.
+  After correcting register and soma traffic, v3 matched the authors'
+  simulator at ``712c66f`` within ``1e-12`` relative error in all 786 cases.
 
 Kendall's tau-b compares pairwise order and Spearman's rho compares ranks.
 Both, along with the 95% bootstrap bounds for tau-b and log-Pearson r,
