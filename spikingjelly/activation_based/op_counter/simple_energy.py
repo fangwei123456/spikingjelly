@@ -23,7 +23,7 @@ from ._aten import (
     _LinearContext,
     _has_scaled_operands,
 )
-from .ac import _AC_RULES
+from .ac import _AC_RULES, _ac_element_wise
 from .base import BaseCounter, EnergyModelInfo, _is_neuron_update, call_model
 from .mac import _MAC_RULES
 from .neuromorphic_memory_access import (
@@ -110,6 +110,11 @@ _UNPRICED_OPS = {
     aten.where,
     aten.embedding,
     aten.upsample_nearest2d,
+    aten.rand,
+    aten.rand_like,
+    aten.randn,
+    aten.randn_like,
+    aten.poisson,
     aten.bernoulli,
     aten.bernoulli_,
     aten.dropout,
@@ -182,7 +187,7 @@ class _SimpleDispatchMode(_MemoryMode):
 
     def _missing(self, op, reason, scopes=None):
         if scopes is None:
-            _, scopes = self.module_tracker._current_scopes()
+            scopes = self.module_tracker.parents
         scope = max(scopes, key=lambda s: (s != "Global", s.count("."), len(s), s))
         self.profiler._issues[(scope, str(op), reason)] += 1
 
@@ -193,6 +198,16 @@ class _SimpleDispatchMode(_MemoryMode):
             self._missing(type(module).__name__, "interrupted model call")
         else:
             self.profiler._seen_execution = True
+
+    def _count_inputs(self, func, args, kwargs):
+        active = self.module_tracker.active_modules
+        if (
+            self.module_tracker.is_bw
+            or self.counter._is_ignored(active, func, args)
+            or _is_neuron_update(active, func, args, self.counter._linear)
+        ):
+            return ()
+        return [(self.counter, _ac_element_wise(args, kwargs, args[0]))]
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         try:
@@ -213,7 +228,11 @@ class _SimpleDispatchMode(_MemoryMode):
             # State arithmetic is local to the neuron. Parameter reads still matter.
             counts = super()._observe(func, args, kwargs, out)
         elif self.counter.has_rule(func):
-            counts = self.counter.count(func, args, kwargs, out)
+            if self.counter._input_count is not None:
+                counts = super()._observe(func, args, kwargs, out)
+                counts["ac"] = self.counter._input_count[1]
+            else:
+                counts = self.counter.count(func, args, kwargs, out)
             if _has_scaled_operands(kwargs):
                 self._missing(func, "compute: unsupported alpha/beta")
         else:
@@ -339,8 +358,8 @@ class SimpleEnergyConfig:
 
     * **中文**
 
-    Simple Energy 只检查 MAC、AC 和逻辑访存。独立的乘除、比较和类型转换不单独计价，
-    也不会触发计算缺项告警。
+    Simple Energy 只检查 MAC、AC 和逻辑访存。独立的乘除、比较、类型转换和
+    ``PoissonEncoder`` 的随机采样不单独计价，也不会触发计算缺项告警。
 
     :param strict: 默认 ``False``，返回已知成本，在 ``report.warnings`` 中列出缺项。
         设为 ``True`` 时，若报告有缺项、上下文为空或执行中断，
@@ -360,8 +379,8 @@ class SimpleEnergyConfig:
     * **English**
 
     Simple Energy checks MACs, ACs and logical memory accesses. Standalone
-    multiplication, division, comparisons and casts have no separate price
-    and do not trigger missing compute warnings.
+    multiplication, division, comparisons, casts and random sampling by
+    ``PoissonEncoder`` have no unit price and cause no missing compute warnings.
 
     :param strict: By default (``False``), return known costs and list gaps in
         ``report.warnings``. If ``True``, ``get_report()`` raises ``RuntimeError``

@@ -29,8 +29,9 @@ incurs a second set of reads.
    Linear and Conv1d/2d/3d, decomposed products and grouped convolutions.
    It also lists the state operands of registered neuron operators.
 2. `base.py` invokes the rules and keeps their probes out of enclosing counts.
-   Raw dispatch counters record the original overload in `Global` and
-   each enclosing module scope. Read `Global` for the total.
+   Module hooks track calls on the thread that entered the dispatch context.
+   Raw counters record the original overload in `Global` and each enclosing
+   module scope. Read `Global` for the total.
 3. Each counter applies its own formula. Reports aggregate those records.
    A rule can match and return zero. Standalone counters accumulate until
    reset. Entering an energy profiler starts a fresh report.
@@ -65,9 +66,17 @@ convolutions by geometry, so one module can contribute to several stages.
 ### Scope and lifetime
 
 - Hooks supply module names, time steps and state sizes. A scope includes
-  local forward hooks. Recursive calls track depth so a parent receives each
-  event once. Each backward graph task has its own scopes. A nested or failed
-  backward must leave subsequent operations in the right scope.
+  local forward hooks. Recursive calls count each event once per module.
+- Walk back from the outputs and registered memories to find the autograd
+  nodes created by a call. Stop at earlier nodes and keep the innermost
+  assignment. A shared input can receive gradients long after a branch
+  finishes, so its gradient arrival cannot close the branch's scope.
+- Backward operations and user hooks on a node inherit its forward scope.
+  Once the hooks finish, match gradient contributions by graph task and
+  edge. Each merge belongs to the scopes shared by that edge's contributors.
+  Include the parent's contribution when it reuses a child's input, as in
+  `gate(h) * h`. Two edges can carry the same tensor, so preserve their order.
+  Exiting the context removes the hooks and scope records.
 - `ModuleCounterMode` and `FunctionCounterMode` support explicit user rules
   for module and function calls. A backward hook belongs to the context that
   observed its forward, even if the graph outlives that context. Explicit
@@ -84,6 +93,8 @@ convolutions by geometry, so one module can contribute to several stages.
 A matrix product alone does not identify a weight. Use the declared linear
 operands when PyTorch lowers a projection to a product. The split bias add
 must consume the declared bias and the product or a view of it in the same call.
+When `vmap` copies that bias with `aten.mul.Scalar(bias, 1)`, follow the copy
+to the add. Charge the bias read once, at the add.
 
 For a fused `addmm` or `linear`, AC sees no separate addition. For `bmm`
 followed by `add`, AC counts the addition and GPU memory includes the
@@ -93,6 +104,13 @@ bias from additions, reads and SRAM capacity. Otherwise the bias shares the
 weight's local SRAM. Lemaire requires `alpha=1` and `beta` of zero or one.
 Other scales raise in strict mode. Otherwise Lemaire warns and skips the
 scaled operation.
+
+For native `linear_backward`, `_aten.py` flattens the sample dimensions
+and yields the operands and result of each requested product (`dY @ W`
+or `dY.T @ X`). Each counter applies its usual matrix rule. Only FLOPs
+and ACs include the bias reduction when requested. Follow the gradient
+mask even if the backend returns extra tensors. The memory counter reads
+`dY` once for the whole operation. Simple only observes the forward pass.
 
 ### Neuron updates
 
@@ -116,6 +134,15 @@ updates. SpikingJelly follows this convention for network counts. Its
 `ACCounter` also counts residual additions, pooling and BatchNorm. These
 extensions and the Simple Energy equation are specific to SpikingJelly.
 
+- For two binary matrices, count pairs of ones along the contracted axis.
+  At each index multiply the active row count by the active column count,
+  then sum over indices and batches. Low-precision products can overflow
+  or round even when the event count is exact.
+- For binary residual addition or subtraction, count each one in both
+  broadcast operands. For an in-place write, read the inputs first and call
+  `count()` only after the operation succeeds. An override that delegates to
+  `super().count()` gets the original input count. Other additions and
+  subtractions cost one AC per output element. Residual ACs add no SynOps.
 - Charge, leak, firing, reset and trace updates add no network MACs, ACs
   or SynOps, whether PyTorch dispatches individual operations or a single
   registered operator. Parameter reads such as a PLIF neuron's learned time
@@ -144,6 +171,23 @@ reference FLOPs per element, independent of network MACs and ACs.
 `MemoryAccessCounter` counts tensor inputs and outputs at each dispatch
 boundary. Fusion can hide intermediates. Match lazy operators by name
 without importing kernels. An explicit overload rule takes precedence.
+
+These roofline conventions do not set energy prices. Let `N` be the number
+of elements and `R` the number of rows along the reduction dimensions.
+
+- For a single scaled dot-product attention event, count the two matrix
+  products in [Vaswani et al., Eq. 1](https://arxiv.org/pdf/1706.03762#page=4).
+  Charge one read each for Q, K, V and the optional mask, and one write
+  for the result. A decomposed path also exposes intermediate tensors and
+  operations such as scaling and softmax. Count each dispatch once.
+- Stable softmax costs `5N - 2R` FLOPs for max, subtraction, exponential,
+  sum and division. Its gradient costs `4N - R`.
+- LayerNorm uses the statistics in [Ba et al., Eq. 3](https://arxiv.org/pdf/1607.06450#page=2).
+  Reusing centered values costs `5N + 2R` FLOPs, plus `N` each for the
+  optional scale and bias. Count the mean and reciprocal standard deviation
+  when ATen returns them. Backward counts only the requested gradients.
+- Average pooling in one to three dimensions charges a window of `K` elements
+  for `K - 1` additions and one division. Only the additions count as ACs.
 
 ## Simple runtime coverage
 
@@ -175,7 +219,7 @@ gradient before it starts the backward graph.
   and write per step at its runtime dtype. Snapshots include completed
   updates once. Reset discards pending updates.
 - Check only MACs, ACs and logical parameter and state traffic. Standalone
-  multiplication, division, comparisons, selection and dtype conversions
+  multiplication, division, comparisons, selection, sampling and casts
   have no unit price. They do not invalidate a report. Check parameter reads
   separately, including views that share storage with a strided parameter
   of the bound model at profile entry. Copies have separate storage.
@@ -201,19 +245,38 @@ Both estimate forward inference only.
   warns otherwise. Built-in identity, flatten, unflatten and evaluation
   dropout are exempt. Strict mode rejects training online pairs before they
   run. Non-strict mode omits their projection. Unused branches cost nothing.
-  A multi-step projection supplies its time dimension even when it owns
-  submodules. Checkpoint replay does not add a second forward cost.
+  Checkpoint replay does not add a second forward cost.
+- The [Lemaire equations][lemaire-eqs] describe one sample or step. SJ sizes
+  dense activation and potential buffers for one batch. Reads, writes and
+  dense kernel addresses accumulate over all samples and steps.
+- A multi-step container either calls its children once per step or processes
+  all `T` steps together. Only the latter divides buffer sizes by `T`.
+  Inside a custom `step_mode="m"` module, compare the projection input with
+  the declared `[T, B, ...]` layout before Linear flattens its rows. Slicing
+  the batch as `x[:, :1]` keeps all `T` steps. A frame
+  `[B, positions, C]` can have as many rows as `[T, B, C]`. A plain tensor
+  declares no time axis. Use a container for ambiguous layouts.
+- With stride `S`, Eq. (1) uses `ceil(K/S)` per kernel axis for spike additions.
+  Eqs. (7), (9), (14) and (16) use the full kernel for parameter and potential
+  accesses and addressing. Dense projections use the FNN terms.
 - SpikeSim counts each eligible module or functional Conv2d stage in evaluation
   mode with gradients disabled. The [authors' cycle cost][spikesim-code]
   includes neuron energy. For rectangular kernels and outputs, SpikingJelly
   replaces the script's squared dimensions with the corresponding areas.
   The [SpikingJelly event model](../../spikingjelly/activation_based/op_counter/spikesim/formulas.py)
   uses active patches, rows and output tile sites for binary inputs.
-  Other inputs use dense counts. Grouped, transposed and non-2D stages
-  fall outside the model. Strict mode rejects training.
+  Other inputs use dense counts.
+  The last input tile spreads a full array's row cost over its populated
+  channels. A fully active unpadded tile therefore matches dense pricing.
+  Grouped, transposed and non-2D stages fall outside the model.
+  Strict mode rejects training.
   Functional stages in one scope use kernel shape, stride, padding, dilation
   and spatial input size. Repeated calls with the same geometry accumulate.
   A shape change in a named Conv2d stage still triggers a diagnostic.
+- With `require_if_lif_neurons`, SpikeSim checks `node(x)` and
+  `node.functional_forward(...)` on the profiling thread. The latter skips
+  module hooks, so the profiler observes the explicit call at entry.
+  Neither check adds energy.
 
 ## NeuroMC runtime counting
 

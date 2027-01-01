@@ -142,10 +142,15 @@ English version: :doc:`../en/op_counter`
 计数器按张量的值判断输入和权重是否为二元张量。只要所有元素都是 0 或 1，
 即使是浮点张量也算。对于线性层，输入和权重都不是二元张量时，乘累加计入 MAC。
 其中一个是二元张量时，值为 1 的位置会触发突触累加。两者都是二元张量时，
-只有输入和权重同时为 1 的位置才计入 SynOps。
+只有输入和权重同时为 1 的位置才计入 SynOps。矩阵乘法直接统计这些配对，
+因此输出的舍入或溢出不影响计数。
 
 例如，一个输出神经元的权重为 ``[0., 1.]``。输入 ``[0.5, 0.2]`` 时记 1 次 SynOp，
 输入 ``[1., 0.]`` 时记 0 次。后一种情况仍然需要读取第一个权重。
+
+二元残差加减按广播后两个操作数中 1 的总数计 AC。给形状为 ``[8, 3]`` 的
+全零张量加上 ``[1., 0., 1.]``，每行触发 2 次累加，共 16 次 AC。
+用 ``add_`` 原地相加，结果相同。这些 AC 不计入 SynOps。
 
 .. code-block:: python
 
@@ -195,9 +200,15 @@ Roofline 分析示例
     print("total memory access (bytes):", mem_bytes)
     print("arithmetic intensity (FLOPs/byte):", intensity)
 
-该结果是工作负载在 roofline 图上的测量点，还需配合硬件峰值 FLOPs 和带宽。
-计数采用理想化口径：每个 MAC 计 2 FLOPs，逻辑输入读取一次，逻辑输出写入一次；
-不建模 tiling、cache、fusion、bank conflict 或真实 DRAM 流量。
+绘制 roofline 图还需要硬件峰值算力和带宽。每个 MAC 计 2 FLOPs。
+理想访存按每个算子读取一次输入、写入一次输出计算，实际 DRAM 流量还受缓存和分块影响。
+
+要看各层的反向开销，请像上例一样把前向和反向放在同一个上下文中。
+分支各自承担本层的梯度计算，合并共享梯度的开销记在共同的上级作用域中。
+
+比较注意力模型时，请检查 PyTorch 实际派发的算子。若一次调用只派发一个
+缩放点积注意力算子，FLOPs 只计两次矩阵乘法，访存计入 Q、K、V、可选掩码和输出。
+若 PyTorch 将它拆开执行，计数还会包括单独执行的缩放、Softmax 及中间张量读写。
 
 能耗估计示例
 ++++++++++++++++++++++++
@@ -297,7 +308,7 @@ Lemaire 估计器还会计入寻址和神经元状态：
      - ``estimate_spikesim_energy``
      - 按作者的处理单元周期公式估算 Conv2d 推理
    * - SpikeSim event
-     - 同上，设 ``activity_mode="event"``
+     - 同上，传入 ``config=SpikeSimEnergyConfig(activity_mode="event")``
      - 按 SpikingJelly 的分块活动量估算 Conv2d 推理
 
 报告中的 ``model_info`` 记录模型 ID、出处、工艺、精度和适用范围。
@@ -331,11 +342,15 @@ Simple 的覆盖范围与严格模式
 合计为 3 次 AC、0 次 MAC 和 48 字节访存，按默认单价为
 ``3 × 0.9 + 48 × 24.96 = 1200.78 pJ``。
 
+如果 PyTorch 把偏置加法拆成独立操作，Simple 会额外计入每个输出元素的一次 AC。
+无论加法是否融合，每个输出元素都只读一次偏置。
+
 神经元的前向钩子也在神经元作用域内。在钩子里执行 ``out + 0.25`` 不计入网络 AC。
 要统计残差相加，请在神经元返回后执行。神经元或钩子里调用的线性层和卷积仍计入投影。
 单独的矩阵乘法可能用于更新状态，计数器不会据此认定它是线性层。
 
-单独的乘除、比较、ReLU 和类型转换没有单价。``x * 0.5`` 可以返回零能耗且没有告警。
+单独的乘除、比较、ReLU、类型转换和 ``PoissonEncoder`` 的采样没有单价。
+这些操作可以返回零能耗且没有告警。
 如果乘数是模型参数或与它共享存储的视图，例如 ``self.scale.view(1, -1)``，
 漏计参数读取仍会触发告警。遇到可能包含累加的未知算子时，Simple 也会告警。
 默认报告保留已知成本，``report.warnings`` 按作用域、算子和次数列出缺项。
@@ -365,6 +380,12 @@ Lemaire 解析式推理能耗
   单独执行的偏置加法归入同一层。参数、FIFO 和膜电位访问逐层计价后再汇总。
 * 运算和访存固定使用论文的 32 位精度，不随张量类型改变。每个 SNN FIFO
   默认容纳 1000 条消息，可通过 ``snn_fifo_capacity_elements`` 修改。
+* SpikingJelly 假设每步复用同一块缓冲区。例如每步 2 个样本，
+  每个样本 128 个膜电位，容量为 ``2 × 128 × 4 = 1024`` 字节。
+  执行 8 步仍需 1024 字节，读写量则累计 8 步。
+* 用 ``step_mode="m"`` 声明 ``[T, B, ...]`` 输入。普通张量的首维不会自动当成时间。
+  如果自定义变形会混淆时间、批量和位置维，可用 ``MultiStepContainer`` 逐步调用，
+  或用 ``SeqToANNContainer`` 合并时间和批量维来执行无状态层。
 * 论文公式（1）按每个输出脉冲计一次复位 AC，按每个 LIF 神经元每步计一次泄漏 MAC。
   SpikingJelly 在 Lemaire 模型的卷积层和全连接层上都采用这条规则。
 * 二元输入使用 SNN 事件公式。非二元输入即使稀疏，也按 FNN 稠密公式计算。
@@ -452,7 +473,26 @@ SpikeSim 运行时能耗
 * ``activity_mode="event"`` 使用相同的硬件系数。对于二元输入，SpikingJelly
   分别统计活跃的输入分块、交叉阵列行和输出分块位置。其他输入采用稠密计数。
 * 模型不支持分组卷积和转置卷积。默认 ``strict=True``，遇到不支持的阶段或空报告时
-  报错。默认 ``require_if_lif_neurons=True``，只接受 IF/LIF 风格的神经元。
+  报错。
+* 默认 ``require_if_lif_neurons=True``。SpikeSim 会检查当前线程在分析期间通过
+  ``node(x)`` 和 ``node.functional_forward(...)`` 调用的神经元。直接执行底层
+  张量运算时，SpikeSim 无法判断神经元类型。
+
+通过配置对象选择 event 模式。以下结果只覆盖卷积阶段。末个输入分块未填满时，
+分块的阵列能耗由实际通道分摊。
+
+.. code-block:: python
+
+    import torch
+    from torch import nn
+    from spikingjelly.activation_based import op_counter
+
+    model = nn.Conv2d(3, 8, 3, bias=False).eval()
+    x = torch.zeros(1, 3, 5, 5)
+    x[0, 0, 2, 2] = 1
+    config = op_counter.SpikeSimEnergyConfig(activity_mode="event")
+    report = op_counter.estimate_spikesim_energy(model, x, config=config)
+    print(report.breakdown_pj)
 
 验证与来源
 +++++++++++++++++

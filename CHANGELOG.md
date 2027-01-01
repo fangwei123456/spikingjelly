@@ -173,17 +173,25 @@ Changes since `2.0.0.dev0`. For older releases, see
 - Simple Energy accepts unpriced operations such as standalone multiplication, division, comparisons and casts. Missing parameter reads still trigger warnings, including reads through views.
 - Network MACs, ACs and SynOps exclude neuron state updates, including standalone arithmetic in neuron hooks. Recompute affected counts and Simple Energy estimates.
 - Network counters track linear projections and their backward matrix products inside neurons and forward hooks.
+- Backward counts stay with the branch that produced each gradient, even when branches share inputs or weights.
+- Binary matrix products count pairs of ones without rounding or overflow, and binary residuals count active inputs after broadcasting. Recompute affected SynOps, ACs and Simple Energy estimates.
 - `NeuronStateCounter` tracks state operations in `SimpleIFNode` and `SimpleLIFNode`. Logical memory and Simple Energy count one voltage read and write per step.
-- FLOP and ideal memory counters cover registered IF and LIF forward operators, inference-mode matrix products, pooling and views.
+- FLOP and ideal memory counters cover registered IF and LIF forward operators, inference-mode matrix products, scaled dot-product attention, LayerNorm, softmax, 3D average pooling and views.
+- The raw counters now handle native linear backward and count only the requested gradients.
 - Simple Energy skips backward work and returns partial estimates by default. Strict mode raises `RuntimeError` for incomplete, empty or interrupted reports.
 - Energy reports identify which papers or simulator revisions supply each model's equations or unit costs in `model_info`.
 - Simple Energy, Lemaire and logical memory skip checkpoint replay during backward.
 - Logical memory reports unresolved linear bias reads. Simple Energy and Lemaire skip bias reads when `beta=0`.
 - Simple Energy includes training-time OTTT and DPET projections. Ignoring the projection preserves neuron state traffic.
 - Lemaire warns about scaled linear projections and scaled bias additions, or rejects them in strict mode.
-- Lemaire preserves per-step SRAM capacity for projections with child modules and accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode.
+- Lemaire sizes activation and potential buffers for one batch and counts dense convolution kernel addresses per sample. Recompute affected estimates.
+- Lemaire, Simple Energy and logical memory now count `Linear` bias reads in `TLastSeqToANNContainer`.
+- Lemaire accepts `Flatten`, `Unflatten`, `Identity` and eval-mode dropout in strict mode.
 - Lemaire requires OTTT and DPET pairs in eval mode and warns about omitted projection energy in training mode with `strict=False`.
 - SpikeSim counts functional `conv2d` calls in eval mode with gradients disabled and `groups=1`, using separate stages for different convolution geometries.
+- SpikeSim checks the IF/LIF requirement for `node(x)` and `node.functional_forward(...)` on the profiling thread, skipping unused neurons.
+- `ActiveModuleTracker` ignores module calls on other threads when assigning operations to layers.
+- Simple Energy no longer warns or fails on unpriced `PoissonEncoder` sampling.
 - FLOP, memory and arithmetic counters recognize native inference projections and BatchNorm. Grouped convolution FLOPs reflect the requested gradients.
 - Roofline counters charge for reshapes and `to` conversions only when they copy data.
 - Empty reductions contribute zero additions to `ACCounter` and Simple Energy.

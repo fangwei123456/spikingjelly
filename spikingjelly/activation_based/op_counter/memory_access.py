@@ -7,6 +7,7 @@ import torch.nn as nn
 from ._aten import (
     _ADAPTIVE_AVG_POOL_OPS,
     _ADD_SUB_OPS,
+    _AVG_POOL_DIMS,
     _COMPARISON_OPS,
     _MUL_DIV_OPS,
     _IF_FORWARD,
@@ -14,6 +15,7 @@ from ._aten import (
     _RESHAPE_OPS,
     _SDPA_BACKWARD_BIAS,
     _SDPA_OPS,
+    _SOFTMAX_OPS,
     _TO_OPS,
     _convolution_args,
     _matrix_args,
@@ -51,8 +53,11 @@ def _memory_convolution(op, args, kwargs, out):
     return _bytes(conv.x) + _bytes(conv.weight) + _bytes(conv.bias) + _bytes(out)
 
 
-def _memory_convolution_backward(args, kwargs, out):
-    grad_out, x, w = args[:3]
+def _memory_projection_backward(args, kwargs, out, *, linear=False):
+    if linear:
+        x, grad_out, w = args[:3]
+    else:
+        grad_out, x, w = args[:3]
     output_mask = args[-1]
     total = _bytes(grad_out)
     if output_mask[0]:
@@ -105,7 +110,7 @@ def _memory_scatter_src(args, kwargs, out):
     return _bytes(x) + _bytes(index) + _bytes(src) + _bytes(out)
 
 
-def _memory_addcmul(args, kwargs, out):
+def _memory_element_wise_ternary(args, kwargs, out):
     return sum(_bytes(x) for x in args[:3]) + _bytes(out)
 
 
@@ -145,6 +150,21 @@ def _memory_sdpa_backward(args, kwargs, out, *, bias_index):
     )
     outputs = out if isinstance(out, (tuple, list)) else (out,)
     return sum(_bytes(x) for x in (*args[:4], bias, *outputs))
+
+
+def _memory_layer_norm(args, kwargs, out):
+    outputs = out if isinstance(out, tuple) else (out,)
+    return sum(_bytes(t) for t in (*args[:4], *outputs))
+
+
+def _memory_layer_norm_backward(args, kwargs, out):
+    grad, x, shape, mean, rstd, weight, bias, (dx, dw, db) = args
+    total = _bytes(grad) + sum(_bytes(t) for t in out)
+    if dx or dw:
+        total += _bytes(x) + _bytes(mean) + _bytes(rstd)
+    if dx:
+        total += _bytes(weight)
+    return total
 
 
 def _memory_native_batch_norm(args, kwargs, out):
@@ -238,6 +258,8 @@ class MemoryAccessCounter(BaseCounter[int | float]):
         按算子读写的张量大小估算理想访存量下界，单位为字节。
         视图操作无需搬运数据。注册的 IF 和 LIF 前向算子只计输入和输出张量，
         内部临时张量不可见。实际硬件流量取决于内核实现和缓存。
+        单个缩放点积注意力前向算子读取 Q、K、V 和可选掩码，写入主输出。
+        LayerNorm 返回均值和标准差倒数时，写入这两个张量也计入访存。
 
         :param extra_rules: 用 ``{aten_op: func}`` 补充或替换规则。
             ``func(args, kwargs, out)`` 返回读写字节数。默认 ``None``，只用内置规则。
@@ -257,6 +279,9 @@ class MemoryAccessCounter(BaseCounter[int | float]):
         each operator reads and writes. Views move no data. Actual hardware
         traffic depends on the kernel and the cache. For registered IF and
         LIF forward operators, only tensor inputs and outputs are visible.
+        A single scaled dot-product attention forward operator reads Q, K, V
+        and the optional mask and writes the main output. LayerNorm also
+        writes the mean and reciprocal standard deviation when it returns them.
 
         :param extra_rules: Add or replace rules with ``{aten_op: func}``.
             ``func(args, kwargs, out)`` returns the number of bytes read and written.
@@ -296,11 +321,19 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             _IF_FORWARD: _memory_neuron,
             _LIF_FORWARD: _memory_neuron,
             **dict.fromkeys(_SDPA_OPS, _memory_sdpa),
+            **dict.fromkeys(_SOFTMAX_OPS, _memory_read_write),
+            aten._softmax_backward_data.default: _memory_element_wise_binary,
+            aten.layer_norm.default: _memory_layer_norm,
+            aten.native_layer_norm.default: _memory_layer_norm,
+            aten.native_layer_norm_backward.default: _memory_layer_norm_backward,
             **{
                 op: partial(_memory_sdpa_backward, bias_index=index)
                 for op, index in _SDPA_BACKWARD_BIAS.items()
             },
-            aten.convolution_backward.default: _memory_convolution_backward,
+            aten.convolution_backward.default: _memory_projection_backward,
+            aten.linear_backward.default: partial(
+                _memory_projection_backward, linear=True
+            ),
             aten.batch_norm.default: _memory_native_batch_norm,
             aten.native_batch_norm.default: _memory_native_batch_norm,
             aten.native_batch_norm_backward.default: _memory_native_batch_norm_backward,
@@ -313,11 +346,12 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.max_pool2d.default: _memory_read_write,
             aten.max_pool2d_with_indices.default: _memory_max_pool2d_with_indices,
             aten.max_pool2d_with_indices_backward.default: _memory_max_pool2d_with_indices_backward,
-            aten.avg_pool1d.default: _memory_read_write,
-            aten.avg_pool2d.default: _memory_read_write,
+            **dict.fromkeys(_AVG_POOL_DIMS, _memory_read_write),
             aten.avg_pool2d_backward.default: _memory_read_write,
+            aten.avg_pool3d_backward.default: _memory_read_write,
             **dict.fromkeys(_ADAPTIVE_AVG_POOL_OPS, _memory_read_write),
             aten._adaptive_avg_pool2d_backward.default: _memory_read_write,
+            aten._adaptive_avg_pool3d_backward.default: _memory_read_write,
             aten.adaptive_max_pool1d.default: _memory_read_write_tuple,
             aten.adaptive_max_pool2d.default: _memory_read_write_tuple,
             aten.adaptive_max_pool2d_backward.default: _memory_adaptive_max_pool_backward,
@@ -334,7 +368,9 @@ class MemoryAccessCounter(BaseCounter[int | float]):
                 _ADD_SUB_OPS | _MUL_DIV_OPS | _COMPARISON_OPS,
                 _memory_element_wise_binary,
             ),
-            aten.addcmul.default: _memory_addcmul,
+            aten.addcmul.default: _memory_element_wise_ternary,
+            aten.where.self: _memory_element_wise_ternary,
+            aten.scalar_tensor.default: _memory_full_like,
             aten.neg.default: _memory_read_write,
             aten.neg_.default: _memory_read_write,
             aten.abs.default: _memory_read_write,
