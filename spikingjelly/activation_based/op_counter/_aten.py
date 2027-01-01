@@ -206,22 +206,16 @@ def _projection_rules(matrix, convolution):
     }
 
 
-def _linear_backward(matrix, args, kwargs, out, *, count_bias=False):
-    x, grad, w, (dx, dw, db) = args
+def _linear_backward_products(args, out):
+    x, grad, w, (dx, dw, _) = args
+    if not (dx or dw):
+        return
     rows, features = prod(x.shape[:-1]), prod(w.shape[:-1])
     grad = grad.reshape(rows, features)
-    total = 0
     if dx:
-        total += matrix(
-            aten.mm.default, (grad, w.reshape(features, x.shape[-1])), {}, out[0]
-        )
+        yield (grad, w.reshape(features, x.shape[-1])), out[0]
     if dw:
-        total += matrix(
-            aten.mm.default, (grad.t(), x.reshape(rows, x.shape[-1])), {}, out[1]
-        )
-    if db and count_bias:
-        total += max(0, grad.numel() - features)
-    return total
+        yield (grad.t(), x.reshape(rows, x.shape[-1])), out[1]
 
 
 class _LinearContext(TorchFunctionMode):

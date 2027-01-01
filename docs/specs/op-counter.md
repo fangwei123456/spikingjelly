@@ -103,11 +103,12 @@ weight's local SRAM. Lemaire requires `alpha=1` and `beta` of zero or one.
 Other scales raise in strict mode. Otherwise Lemaire warns and skips the
 scaled operation.
 
-For a native `linear_backward`, flatten the sample dimensions and use the
-same matrix rules for `dY @ W` and `dY.T @ X` as for decomposed products.
-The bias reduction contributes FLOPs and ACs. Follow the requested gradient
-mask even when a backend also returns unused tensors. Count one read of
-`dY` for the native operation. Simple only observes the forward pass.
+For native `linear_backward`, `_aten.py` flattens the sample dimensions
+and yields the operands and result of each requested product (`dY @ W`
+or `dY.T @ X`). Each counter applies its usual matrix rule. Only FLOPs
+and ACs include the bias reduction when requested. Follow the gradient
+mask even if the backend returns extra tensors. The memory counter reads
+`dY` once for the whole operation. Simple only observes the forward pass.
 
 ### Neuron updates
 

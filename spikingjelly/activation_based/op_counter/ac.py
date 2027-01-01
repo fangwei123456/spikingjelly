@@ -11,7 +11,7 @@ from ._aten import (
     _AVG_POOL_DIMS,
     _FORWARD_PROJECTIONS,
     _adaptive_pool_window_elements,
-    _linear_backward,
+    _linear_backward_products,
     _spatial,
 )
 from ._projection import _Projection
@@ -47,6 +47,21 @@ def _ac_reduction(args, kwargs, out):
     return max(0, x.numel() - out.numel())
 
 
+def _synop_linear_backward(args, kwargs, out):
+    return sum(
+        _spike_projection(aten.mm.default, operands, {}, result)
+        for operands, result in _linear_backward_products(args, out)
+    )
+
+
+def _ac_linear_backward(args, kwargs, out):
+    total = _synop_linear_backward(args, kwargs, out)
+    _, grad, _, mask = args
+    if mask[2]:
+        total += _ac_reduction((grad,), {}, out[2])
+    return total
+
+
 def _ac_sigmoid(args, kwargs, out):
     return out.numel()
 
@@ -68,9 +83,7 @@ def _ac_native_batch_norm(args, kwargs, out):
 
 
 _SYNOP_RULES = {op: partial(_spike_projection, op) for op in _FORWARD_PROJECTIONS}
-_SYNOP_RULES[aten.linear_backward.default] = partial(
-    _linear_backward, _spike_projection
-)
+_SYNOP_RULES[aten.linear_backward.default] = _synop_linear_backward
 _AC_RULES = {
     aten.batch_norm.default: _ac_native_batch_norm,
     aten.native_batch_norm.default: _ac_native_batch_norm,
@@ -185,8 +198,6 @@ class ACCounter(_NetworkCounter):
         super().__init__()
         self.rules.update(_SYNOP_RULES)
         self.rules.update(_AC_RULES)
-        self.rules[aten.linear_backward.default] = partial(
-            _linear_backward, _spike_projection, count_bias=True
-        )
+        self.rules[aten.linear_backward.default] = _ac_linear_backward
         self.rules.update(extra_rules or {})
         self.ignore_modules.extend(extra_ignore_modules or [])

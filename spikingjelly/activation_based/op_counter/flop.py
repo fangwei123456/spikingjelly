@@ -21,7 +21,7 @@ from ._aten import (
     _TO_OPS,
     _adaptive_pool_window_elements,
     _convolution_args,
-    _linear_backward,
+    _linear_backward_products,
     _matrix_args,
     _projection_rules,
     _spatial,
@@ -104,6 +104,17 @@ def _flop_sum(args, kwargs, out):
     x = args[0]
     y = out
     return max(0, x.numel() - y.numel())
+
+
+def _flop_linear_backward(args, kwargs, out):
+    total = sum(
+        _flop_matrix(aten.mm.default, operands, {}, result)
+        for operands, result in _linear_backward_products(args, out)
+    )
+    _, grad, _, mask = args
+    if mask[2]:
+        total += _flop_sum((grad,), {}, out[2])
+    return total
 
 
 def _flop_max_dim(args, kwargs, out):
@@ -382,9 +393,7 @@ class FlopCounter(BaseCounter[int | float]):
             aten.native_layer_norm.default: _flop_layer_norm,
             aten.native_layer_norm_backward.default: _flop_layer_norm_backward,
             aten.convolution_backward.default: _flop_convolution_backward,
-            aten.linear_backward.default: partial(
-                _linear_backward, _flop_matrix, count_bias=True
-            ),
+            aten.linear_backward.default: _flop_linear_backward,
             aten.batch_norm.default: _flop_native_batch_norm,
             aten.native_batch_norm.default: _flop_native_batch_norm,
             aten.native_batch_norm_backward.default: _flop_native_batch_norm_backward,

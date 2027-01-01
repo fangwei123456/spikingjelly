@@ -521,19 +521,26 @@ def test_adaptive_avg_pool2d_is_counted_without_strict():
     assert counter.get_total() == 2 * 4 * 4
 
 
-def test_native_linear_backward_counts_requested_products_and_bias():
+@pytest.mark.parametrize(
+    "mask", [(True, True, True), (False, True, False), (False, False, True)]
+)
+def test_native_linear_backward_counts_requested_products_and_bias(mask):
     x = torch.tensor([[1.0, 0.0], [1.0, 1.0]])
     w = torch.full((3, 2), 0.25)
     dy = torch.full((2, 3), 0.5)
-    args = x, dy, w, (True, True, True)
+    args = x, dy, w, mask
+    # MPS can return gradients that the caller did not request.
     out = dy @ w, dy.t() @ x, dy.sum(0)
-    # Dense dX, nine active pairs in dW and three additions for db.
+    dx, dw, db = mask
+    reads = _bytes(dy) + dx * _bytes(w) + dw * _bytes(x)
+    writes = sum(_bytes(t) for t, requested in zip(out, mask) if requested)
+    # dX uses 12 MACs. The three ones in x each contribute to three dW entries.
     for counter, expected in (
-        (op_counter.FlopCounter(), 51),
-        (op_counter.MemoryAccessCounter(), _bytes(x, dy, w, *out)),
-        (op_counter.MACCounter(), 12),
-        (op_counter.SynOpCounter(), 9),
-        (op_counter.ACCounter(), 12),
+        (op_counter.FlopCounter(), 24 * (dx + dw) + 3 * db),
+        (op_counter.MemoryAccessCounter(), reads + writes),
+        (op_counter.MACCounter(), 12 * dx),
+        (op_counter.SynOpCounter(), 9 * dw),
+        (op_counter.ACCounter(), 9 * dw + 3 * db),
     ):
         assert (
             counter.count(torch.ops.aten.linear_backward.default, args, {}, out)
