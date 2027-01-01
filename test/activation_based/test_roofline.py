@@ -460,6 +460,47 @@ def test_ignored_neuron_does_not_hide_sibling_matrix_gradients(linear_first):
     )
 
 
+def test_late_node_hook_keeps_its_module_scope():
+    class Scale(nn.Module):
+        def forward(self, x):
+            return x * 3
+
+    x = torch.rand(4, requires_grad=True)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Scale])
+    with op_counter.DispatchCounterMode([counter]):
+        y = Scale()(x)
+        y.grad_fn.register_hook(lambda inputs, outputs: (inputs[0] + 1, None))
+        y.backward(torch.ones_like(y))
+    assert counter.get_total() == 0
+    torch.testing.assert_close(x.grad, torch.full_like(x, 4))
+
+
+@pytest.mark.parametrize("op", [torch.mul, torch.add])
+def test_gradient_merge_scope_per_edge(op):
+    class Combine(nn.Module):
+        def forward(self, x, w):
+            return op(x, w)
+
+    class Inner(nn.Module):
+        def forward(self, x, w):
+            return self.combine(x, w) + x
+
+    class Root(nn.Module):
+        def forward(self, x, w):
+            return self.inner(x, w) + w
+
+    model = Root()
+    model.inner = Inner()
+    model.inner.combine = Combine()
+    x, w = (torch.rand(4, requires_grad=True) for _ in range(2))
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Combine])
+    with op_counter.DispatchCounterMode([counter]):
+        model(x, w).backward(torch.ones_like(x))
+    # Each scope has a forward addition. Only the x gradient merges inside Inner.
+    assert counter.get_total("Root.inner") == 2 * x.numel()
+    assert counter.get_total("Root") == 4 * x.numel()
+
+
 def test_reentrant_scope_and_caught_failure_preserve_outer_counts():
     class Nested(nn.Module):
         def forward(self, x, depth):

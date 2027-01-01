@@ -69,6 +69,9 @@ def test_ac_element_wise_add():
         _ = x + y
 
     assert counter.get_total() == x.numel()
+    assert (
+        counter.count(torch.ops.aten.add.Tensor, (x,), {"other": y}, x + y) == x.numel()
+    )
 
 
 def test_ac_matmul_float_vs_spike():

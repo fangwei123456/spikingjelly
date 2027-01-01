@@ -23,7 +23,8 @@ __all__ = ["ACCounter"]
 
 
 def _ac_element_wise(args, kwargs, out):
-    x, y = args[:2]
+    x = args[0] if args else kwargs["self"]
+    y = args[1] if len(args) > 1 else kwargs["other"]
     n = out.numel()
     if not torch.is_tensor(y) or not is_binary_tensor(x) or not is_binary_tensor(y):
         return n

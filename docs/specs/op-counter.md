@@ -71,10 +71,11 @@ convolutions by geometry, so one module can contribute to several stages.
   nodes created by a call. Stop at earlier nodes and keep the innermost
   assignment. A shared input can receive gradients long after a branch
   finishes, so its gradient arrival cannot close the branch's scope.
-- In the same profiling context, backward operations inherit the current
-  node's forward scope. A gradient merge at a module boundary belongs to
-  the contributors' common scopes. Match contributions by graph task and
-  gradient edge. Exiting the context removes the hooks and scope records.
+- Backward operations and user hooks on a node inherit its forward scope.
+  Once the hooks finish, match gradient contributions by graph task and
+  edge. Each merge belongs to the scopes shared by that edge's contributors.
+  Two edges can carry the same tensor, so preserve their order. Exiting
+  the context removes the hooks and scope records.
 - `ModuleCounterMode` and `FunctionCounterMode` support explicit user rules
   for module and function calls. A backward hook belongs to the context that
   observed its forward, even if the graph outlives that context. Explicit

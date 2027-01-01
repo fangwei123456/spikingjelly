@@ -5,6 +5,7 @@ from copy import copy
 from dataclasses import dataclass
 from threading import get_ident
 from typing import Any, Callable, ClassVar, Generic, Optional, TypeVar, cast
+from weakref import ref
 
 import torch
 import torch.nn as nn
@@ -227,7 +228,7 @@ class ActiveModuleTracker(ModuleTracker):
         self._grad_scopes = {}
         self._post_hooks = {}
 
-    def _scope(self):
+    def _scope(self, func=None, args=(), *, peek=False):
         current = self._calls[-1][0] if self._calls else {}
         if not self._owners:
             return current
@@ -235,10 +236,17 @@ class ActiveModuleTracker(ModuleTracker):
         owner = self._owners.get(id(node.metadata)) if node is not None else None
         if owner is None:
             return current
-        _, scope, finished, shared = owner
-        if finished is not None and finished == torch._C._current_graph_task_id():
-            scope = shared
-        return scope | current if current else scope
+        _, scope, task, merges = owner
+        if task is None or task != torch._C._current_graph_task_id():
+            return scope | current if current else scope
+        # The engine adds the incoming gradient to the edge's buffer.
+        if merges and func in _BIAS_ADD_OPS:
+            for i, (grad, common) in enumerate(merges):
+                if grad() is args[1]:
+                    if not peek:
+                        merges.pop(i)
+                    return common | current if current else common
+        return current
 
     @property
     def active_modules(self) -> set[nn.Module]:
@@ -320,7 +328,15 @@ class ActiveModuleTracker(ModuleTracker):
                     roots.append(parent)
                     boundary |= parent._sequence_nr() < start
             if boundary:
-                self._hooks.append(node.register_hook(self._finish_node))
+                self._hooks.append(node.register_prehook(self._start_node))
+
+    def _start_node(self, grad_outputs):
+        # Register after user hooks, including ones added between backward passes.
+        node = torch._C._current_autograd_node()
+        key = id(node.metadata)
+        if key in self._post_hooks:
+            self._post_hooks[key].remove()
+        self._post_hooks[key] = node.register_hook(self._finish_node)
 
     def _finish_node(self, grad_inputs, grad_outputs):
         # The engine merges gradients while the last contributing node is current.
@@ -328,7 +344,7 @@ class ActiveModuleTracker(ModuleTracker):
         task = torch._C._current_graph_task_id()
         metadata = node.metadata
         _, scope, _, _ = self._owners[id(metadata)]
-        shared = None
+        merges = []
         for grad, (parent, index) in zip(grad_inputs, node.next_functions):
             if grad is None or parent is None:
                 continue
@@ -337,11 +353,10 @@ class ActiveModuleTracker(ModuleTracker):
             common = scope
             if prev is not None:
                 common = dict(scope.items() & prev.items())
-                shared = (
-                    common if shared is None else dict(shared.items() & common.items())
-                )
+                # Several edges can carry the same tensor. Keep them in edge order.
+                merges.append((ref(grad), common))
             self._grad_scopes[key] = common
-        self._owners[id(metadata)] = metadata, scope, task, shared or {}
+        self._owners[id(metadata)] = metadata, scope, task, merges
 
 
 _Count = TypeVar("_Count", bound=int | float | Mapping[str, int | float])
@@ -985,7 +1000,7 @@ class _CounterMode:
         counters: Optional[list[BaseCounter]] = None,
     ) -> None:
         if active_modules is None:
-            scope = self.module_tracker._scope()
+            scope = self.module_tracker._scope(func, args)
             active_modules = set(scope)
             parent_names = {"Global", *scope.values()}
         linear = self._linear
@@ -1216,7 +1231,7 @@ class DispatchCounterMode(_CounterMode, TorchDispatchMode):
         self.module_tracker = ActiveModuleTracker()
 
     def _count_inputs(self, func, args, kwargs):
-        active = self.module_tracker.active_modules
+        active = set(self.module_tracker._scope(func, args, peek=True))
         return {
             c: c._inplace_rule(args, kwargs, args[0])
             for c in self.counters
