@@ -239,10 +239,14 @@ class ActiveModuleTracker(ModuleTracker):
         _, scope, task, merges = owner
         if task is None or task != torch._C._current_graph_task_id():
             return scope | current if current else scope
-        # The engine adds the incoming gradient to the edge's buffer.
         if merges and func in _BIAS_ADD_OPS:
-            for i, (grad, common) in enumerate(merges):
-                if grad() is args[1]:
+            # PyTorch puts the dense gradient first when the buffer is sparse.
+            left, right = args[:2]
+            for i, (grad_ref, common) in enumerate(merges):
+                grad = grad_ref()
+                if grad is right or (
+                    grad is left and (right.is_sparse or right.is_sparse_csr)
+                ):
                     if not peek:
                         merges.pop(i)
                     return common | current if current else common

@@ -443,6 +443,19 @@ def test_sibling_linear_gradients_belong_to_their_branch(requires_grad):
     assert counter.get_total("Fork") == counter.get_total() == 2 * branch + merges
 
 
+def test_sparse_and_dense_weight_gradients_merge_in_parent():
+    class Tied(nn.Linear):
+        def forward(self, x, ids):
+            dense = super().forward(x)
+            return dense.sum() + F.embedding(ids, self.weight, sparse=True).sum()
+
+    model = Tied(3, 4, bias=False)
+    counter = op_counter.FlopCounter(extra_ignore_modules=[Tied])
+    with op_counter.DispatchCounterMode([counter]):
+        model(torch.rand(2, 3), torch.tensor([0, 1])).backward()
+    assert counter.get_total() == 0
+
+
 @pytest.mark.parametrize("linear_first", [True, False])
 def test_ignored_neuron_does_not_hide_sibling_matrix_gradients(linear_first):
     x = torch.full((2, 4), 0.5, requires_grad=True)
