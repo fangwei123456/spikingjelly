@@ -222,9 +222,10 @@ gradient before it starts the backward graph.
   once per call, including padding, stride and groups. If both operands are
   binary, only pairs of ones contribute to SynOps. A spike still reads a
   zero weight. Other inputs read all weights along the dense fanout.
-- Each local tensor state of a `BaseNode` or `SimpleBaseNode` incurs one read
-  and write per step at its runtime dtype. Snapshots include completed
-  updates once. Reset discards pending updates.
+- Each local tensor state of a `BaseNode`, `SimpleBaseNode` or
+  `ActivationAwareIFNode` incurs one read and write per step at its runtime
+  dtype. Snapshots include completed updates once. Reset discards pending
+  updates.
 - Check only MACs, ACs and logical parameter and state traffic. Standalone
   multiplication, division, comparisons, selection, sampling and casts
   have no unit price. They do not invalidate a report. Check parameter reads
@@ -268,7 +269,8 @@ Both estimate forward inference only.
   declares no time axis. Use a container for ambiguous layouts.
 - With stride `S`, Eq. (1) uses `ceil(K/S)` per kernel axis for spike additions.
   Eqs. (7), (9), (14) and (16) use the full kernel for parameter and potential
-  accesses and addressing. Dense projections use the FNN terms.
+  accesses and addressing. Dense projections use the FNN terms, suppressing
+  `write_out_bytes` only for dense projections whose output feeds a neuron.
 - SpikeSim counts each eligible module or functional Conv2d stage in evaluation
   mode with gradients disabled. The [authors' cycle cost][spikesim-code]
   includes neuron energy. For rectangular kernels and outputs, SpikingJelly

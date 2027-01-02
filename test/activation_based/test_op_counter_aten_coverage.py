@@ -836,3 +836,30 @@ def test_roofline_counters_cover_common_activations_3d_pool_embedding_and_group_
     with op_counter.DispatchCounterMode([p3], strict=True):
         F.max_pool3d(px, [2, 2, 2])
     assert p1.get_total() == p3.get_total()
+
+
+def test_matmul_inference_mode_and_bn_eval_backward_memory():
+    model = layer.TLastSeqToANNContainer(nn.Linear(3, 2, bias=False)).eval()
+    model[0].weight.data.fill_(2.0)
+    x = torch.ones(5, 3, 4)
+
+    with torch.inference_mode():
+        simple = op_counter.estimate_simple_energy(
+            model, x, config=op_counter.SimpleEnergyConfig(strict=True)
+        )
+        lemaire = op_counter.estimate_lemaire_energy(
+            model, x, config=op_counter.LemaireEnergyConfig(strict=True)
+        )
+    assert simple.counts["synop"] == 120
+    assert simple.counts["weight_read_bytes"] == 480
+    assert lemaire.counts["synop"] == 120
+
+    bn_x = torch.ones(2, 3, requires_grad=True)
+    y = nn.BatchNorm1d(3).eval()(bn_x)
+    mem = op_counter.MemoryAccessCounter()
+    with op_counter.DispatchCounterMode([mem]):
+        y.sum().backward()
+    assert (
+        mem.get_counts()["Global"][torch.ops.aten.native_batch_norm_backward.default]
+        == 132
+    )

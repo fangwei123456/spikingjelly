@@ -472,3 +472,19 @@ def test_neuron_state_counter_excludes_backward_pass(node_cls, step_mode, shape)
         model(x).sum().backward()
 
     assert fw_and_bw.get_total() == fw_only.get_total()
+
+
+def test_activation_aware_if_and_functional_forward_scope():
+    node = neuron.ActivationAwareIFNode().eval()
+    x = torch.randn(2, 4)
+    simple = op_counter.estimate_simple_energy(
+        node, x, config=op_counter.SimpleEnergyConfig(strict=True)
+    )
+    assert simple.counts["ac"] == 0
+    assert simple.counts["neuron_state_read_bytes"] == x.nbytes
+    assert simple.counts["neuron_state_write_bytes"] == x.nbytes
+
+    ff_state = op_counter.NeuronStateCounter()
+    with op_counter.DispatchCounterMode([ff_state]):
+        neuron.IFNode().eval().functional_forward((torch.ones(2, 3),), (0.0,))
+    assert all(v == 0 for v in ff_state.get_total().values())

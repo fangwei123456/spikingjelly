@@ -99,6 +99,7 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         "timestep_dense_ops",
         "neuron_logical_steps",
     )
+    _ignore_functional_forward = True
 
     def __init__(
         self,

@@ -76,7 +76,7 @@ class _MemoryMode(DispatchCounterMode):
         neurons = {m for m in model.modules() if isinstance(m, _NEURON_BASES)}
 
         def observe_state(module, inputs):
-            if module not in neurons:
+            if not self.module_tracker._on_profile_thread() or module not in neurons:
                 return None
             nested = bool(self._active_states and self._active_states[-1][0] is module)
             if not nested:
@@ -114,6 +114,8 @@ class _MemoryMode(DispatchCounterMode):
                 _resolve_state_events(self.counter)
 
     def _enter_state(self, module, args, kwargs):
+        if not self.module_tracker._on_profile_thread():
+            return
         if self.module_tracker.is_bw or self.counter._is_ignored(
             self.module_tracker.active_modules
         ):
@@ -127,6 +129,8 @@ class _MemoryMode(DispatchCounterMode):
         self._active_states.append((module, call))
 
     def _exit_state(self, module, args, out, states=None):
+        if not self.module_tracker._on_profile_thread():
+            return
         if not self._active_states or self._active_states[-1][0] is not module:
             return
         _, call = self._active_states.pop()

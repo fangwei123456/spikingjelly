@@ -194,8 +194,9 @@ def _memory_native_batch_norm(args, kwargs, out):
 
 
 def _memory_native_batch_norm_backward(args, kwargs, out):
-    grad_output, x, gamma = args[:3]
-    saved_mean, saved_invstd = args[5:7]
+    grad_output, x, gamma, running_mean, running_var, saved_mean, saved_invstd = args[
+        :7
+    ]
     train, output_mask = args[-3], args[-1]
 
     m = sum(_bytes(grad) for grad in out)
@@ -211,12 +212,14 @@ def _memory_native_batch_norm_backward(args, kwargs, out):
         elif output_mask[2]:  # grad_beta
             m += _bytes(grad_output)
     else:
+        mean = saved_mean if _bytes(saved_mean) else running_mean
+        var = saved_invstd if _bytes(saved_invstd) else running_var
         if output_mask[0]:  # grad_input
-            m += _bytes(grad_output) + _bytes(saved_invstd) + _bytes(gamma)
+            m += _bytes(grad_output) + _bytes(var) + _bytes(gamma)
         if output_mask[1]:  # grad_gamma
-            m += _bytes(x) + _bytes(saved_mean)
+            m += _bytes(x) + _bytes(mean)
             if not output_mask[0]:
-                m += _bytes(saved_invstd) + _bytes(grad_output)
+                m += _bytes(var) + _bytes(grad_output)
         if output_mask[2] and not output_mask[0] and not output_mask[1]:
             m += _bytes(grad_output)
     return m

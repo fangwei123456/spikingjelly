@@ -1,5 +1,4 @@
 from functools import cached_property
-from math import prod
 
 import torch
 
@@ -38,16 +37,15 @@ class _Projection:
     def input_uses(self):
         if self.conv:
             return self.conv.spike_uses()
-        return active_element_count(self.x) * (
-            self.out.shape[-1] if self.w.ndim > 1 else 1
-        )
+        n = self.x.numel()
+        return active_element_count(self.x) * (self.dense_uses // n) if n else 0
 
     @cached_property
     def weight_uses(self):
         if self.conv:
             return self.conv.weight_uses(self.out)
-        sites = self.x.shape[-2] if self.w.ndim == 3 else prod(self.x.shape[:-1])
-        return active_element_count(self.w) * sites
+        n = self.w.numel()
+        return active_element_count(self.w) * (self.dense_uses // n) if n else 0
 
     def macs(self):
         return 0 if self.binary_x or self.binary_weight else self.dense_uses
@@ -58,9 +56,12 @@ class _Projection:
         if self.binary_x and self.binary_weight:
             if self.conv:
                 with torch.no_grad():
-                    hits = self.conv.apply_without_bias(
-                        self.x.double(), self.w.double()
+                    x, w = (
+                        (self.x.cpu().double(), self.w.cpu().double())
+                        if self.x.device.type == "mps"
+                        else (self.x.double(), self.w.double())
                     )
+                    hits = self.conv.apply_without_bias(x, w)
                     return int(hits.sum().item())
             # Each contracted index pairs every active row with every active column.
             # The actual product may have rounded, overflowed or included a bias.

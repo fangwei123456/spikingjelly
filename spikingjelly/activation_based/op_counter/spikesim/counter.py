@@ -240,8 +240,9 @@ class SpikeSimCounter(BaseCounter[dict[str, int]]):
 
         active_patch = occupancy.gt(0)
         active_patch_tile_count = int(active_patch.sum().item())
+        occ = occupancy.cpu() if occupancy.device.type == "mps" else occupancy
         active_row_count_by_tile = [
-            int(v) for v in occupancy.sum(dim=(0, 2, 3), dtype=torch.float64).tolist()
+            int(v) for v in occ.sum(dim=(0, 2, 3), dtype=torch.float64).tolist()
         ]
         active_site_mask = active_patch.any(dim=1)
         active_output_tile_site_count = out_channel_tiles * int(

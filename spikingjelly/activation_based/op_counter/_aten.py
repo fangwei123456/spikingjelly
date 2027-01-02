@@ -39,6 +39,7 @@ _PRODUCTS = {
     aten.bmm.default,
     aten.mv.default,
     aten.dot.default,
+    aten.matmul.default,
 }
 _MATRIX_OPS = _ADDMM | _PRODUCTS | {aten.linear.default}
 _TRANSPOSED = {
@@ -201,7 +202,7 @@ _SIGNAL_OPS = (
 
 def _projection_rules(matrix, convolution):
     return {
-        **{op: partial(matrix, op) for op in _MATRIX_OPS | {aten.matmul.default}},
+        **{op: partial(matrix, op) for op in _MATRIX_OPS},
         **{op: partial(convolution, op) for op in _CONVOLUTION_OPS},
     }
 
@@ -383,7 +384,12 @@ class _ConvArgs(NamedTuple):
             )
             fanout = weight.shape[0] // self.groups
         hits = self.apply_without_bias(self.x.float(), kernel)
-        return int(hits.sum(dtype=torch.float64).item()) * fanout
+        total = (
+            hits.cpu().sum(dtype=torch.float64)
+            if hits.device.type == "mps"
+            else hits.sum(dtype=torch.float64)
+        )
+        return int(total.item()) * fanout
 
     def apply_without_bias(self, x, weight):
         if self.transposed:
