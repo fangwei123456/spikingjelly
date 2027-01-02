@@ -172,11 +172,6 @@ def _memory_layer_norm_backward(args, kwargs, out):
     return _norm_backward_memory(grad, x, mean, rstd, weight, mask, out)
 
 
-def _memory_group_norm(args, kwargs, out):
-    outputs = out if isinstance(out, tuple) else (out,)
-    return sum(_bytes(t) for t in (*args[:3], *outputs))
-
-
 def _memory_group_norm_backward(args, kwargs, out):
     grad, x, mean, rstd, weight, _, _, _, _, mask = args
     return _norm_backward_memory(grad, x, mean, rstd, weight, mask, out)
@@ -349,7 +344,8 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.layer_norm.default: _memory_layer_norm,
             aten.native_layer_norm.default: _memory_layer_norm,
             aten.native_layer_norm_backward.default: _memory_layer_norm_backward,
-            aten.native_group_norm.default: _memory_group_norm,
+            aten.group_norm.default: _memory_layer_norm,
+            aten.native_group_norm.default: _memory_layer_norm,
             aten.native_group_norm_backward.default: _memory_group_norm_backward,
             **{
                 op: partial(_memory_sdpa_backward, bias_index=index)

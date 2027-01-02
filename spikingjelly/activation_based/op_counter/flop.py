@@ -69,8 +69,8 @@ def _flop_convolution_backward(args, kwargs, out):
     return flops
 
 
-def _flop_max_pool2d(args, kwargs, out):
-    kernel_size = args[1]
+def _flop_max_pool(ndim, args, kwargs, out):
+    kernel_size = _spatial(args[1], ndim)
     y = out[0] if isinstance(out, tuple) else out
     return y.numel() * (prod(kernel_size) - 1)  # K-1 * max
 
@@ -203,11 +203,15 @@ def _norm_backward_flops(n, param_size, weight, mask):
     return flops
 
 
-def _flop_group_norm(args, kwargs, out):
+def _flop_group_norm(args, kwargs, out, *, native=True):
     x = args[0]
     n = x.numel()
-    rows = int(args[3]) * int(args[6]) if n else 0
-    affine = sum(t is not None for t in args[1:3])
+    if native:
+        rows = int(args[3]) * int(args[6]) if n else 0
+        affine = sum(t is not None for t in args[1:3])
+    else:
+        rows = x.shape[0] * int(args[1]) if n else 0
+        affine = sum(t is not None for t in args[2:4])
     return (5 + affine) * n + 2 * rows
 
 
@@ -442,6 +446,7 @@ class FlopCounter(BaseCounter[int | float]):
             aten.layer_norm.default: _flop_layer_norm,
             aten.native_layer_norm.default: _flop_layer_norm,
             aten.native_layer_norm_backward.default: _flop_layer_norm_backward,
+            aten.group_norm.default: partial(_flop_group_norm, native=False),
             aten.native_group_norm.default: _flop_group_norm,
             aten.native_group_norm_backward.default: _flop_group_norm_backward,
             aten.convolution_backward.default: _flop_convolution_backward,
@@ -455,11 +460,11 @@ class FlopCounter(BaseCounter[int | float]):
             aten.dropout_.default: _flop_dropout,
             aten.native_dropout.default: _flop_native_dropout,
             aten.native_dropout_backward.default: _flop_native_dropout_backward,
-            aten.max_pool2d.default: _flop_max_pool2d,
-            aten.max_pool2d_with_indices.default: _flop_max_pool2d,
+            aten.max_pool2d.default: partial(_flop_max_pool, 2),
+            aten.max_pool2d_with_indices.default: partial(_flop_max_pool, 2),
             aten.max_pool2d_with_indices_backward.default: _flop_null,
-            aten.max_pool3d.default: _flop_max_pool2d,
-            aten.max_pool3d_with_indices.default: _flop_max_pool2d,
+            aten.max_pool3d.default: partial(_flop_max_pool, 3),
+            aten.max_pool3d_with_indices.default: partial(_flop_max_pool, 3),
             aten.max_pool3d_with_indices_backward.default: _flop_null,
             **{op: partial(_flop_avg_pool, dim) for op, dim in _AVG_POOL_DIMS.items()},
             aten.avg_pool2d_backward.default: partial(_flop_avg_pool_backward, 2),

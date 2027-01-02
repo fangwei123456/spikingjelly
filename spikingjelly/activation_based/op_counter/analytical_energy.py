@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import sys
 import warnings
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -652,7 +653,11 @@ class _LemaireMode(DispatchCounterMode):
             return finish
 
         def mark_root_execution(module, args, out):
-            if not self.module_tracker.is_bw and out is not None:
+            if self.module_tracker.is_bw:
+                return
+            if out is None and sys.exception() is not None:
+                self.interrupted = True
+            else:
                 self.seen_execution = True
 
         with self, self.linear, ExitStack() as stack:

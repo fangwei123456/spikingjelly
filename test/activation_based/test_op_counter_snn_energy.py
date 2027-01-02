@@ -745,14 +745,27 @@ def test_lemaire_rejects_empty_or_interrupted_context_in_strict_mode():
     )
 
     class Broken(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(3, 2)
+
         def forward(self, x):
+            self.fc(x)
             raise RuntimeError("boom")
 
-    broken = Broken()
+    broken = Broken().eval()
     strict_prof.bind_model(broken)
     with pytest.raises(RuntimeError, match="boom"):
         with strict_prof:
             broken(torch.ones(2, 3))
+    with pytest.raises(ValueError, match="interrupted"):
+        strict_prof.get_report()
+
+    with strict_prof:
+        try:
+            broken(torch.ones(2, 3))
+        except RuntimeError:
+            pass
     with pytest.raises(ValueError, match="interrupted"):
         strict_prof.get_report()
 

@@ -814,3 +814,25 @@ def test_roofline_counters_cover_common_activations_3d_pool_embedding_and_group_
         with op_counter.DispatchCounterMode([bwd], strict=True):
             loss.backward()
         assert bwd.get_total() == expected
+
+    gn = nn.GroupNorm(2, 4).eval()
+    gx = torch.randn(2, 4, 4, 4)
+    fl_ng, mem_ng = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+    with torch.no_grad(), op_counter.DispatchCounterMode([fl_ng, mem_ng], strict=True):
+        gn(gx)
+    fl_im, mem_im = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+    with (
+        torch.inference_mode(),
+        op_counter.DispatchCounterMode([fl_im, mem_im], strict=True),
+    ):
+        gn(gx)
+    assert fl_im.get_total() == fl_ng.get_total()
+    assert mem_im.get_total() > 0
+
+    px = torch.randn(1, 2, 4, 4, 4)
+    p1, p3 = op_counter.FlopCounter(), op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([p1], strict=True):
+        F.max_pool3d(px, [2])
+    with op_counter.DispatchCounterMode([p3], strict=True):
+        F.max_pool3d(px, [2, 2, 2])
+    assert p1.get_total() == p3.get_total()
