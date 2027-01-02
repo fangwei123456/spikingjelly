@@ -636,6 +636,8 @@ class NeuroMCEnergyProfiler:
         except Exception:
             if phase == "backward":
                 self._incomplete = "interrupted backward"
+            elif self._incomplete is None:
+                self._incomplete = f"interrupted {phase}"
             raise
         finally:
             self._stage_stack.pop()

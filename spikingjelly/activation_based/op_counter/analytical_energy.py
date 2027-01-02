@@ -523,11 +523,13 @@ class _LemaireMode(DispatchCounterMode):
             or _is_identity(func, args, out)
         ):
             if self._dense_outputs and torch.is_tensor(out):
-                projs = [
-                    proj
-                    for t in _collect_tensors(args)
-                    for proj in self._dense_outputs.get(t.untyped_storage(), ())
-                ]
+                projs = list(
+                    {
+                        id(proj): proj
+                        for t in _collect_tensors(args)
+                        for proj in self._dense_outputs.get(t.untyped_storage(), ())
+                    }.values()
+                )
                 if projs:
                     self._dense_outputs[out.untyped_storage()] = projs
             return
