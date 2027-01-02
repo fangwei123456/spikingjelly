@@ -762,3 +762,77 @@ def test_scaled_addmm_and_cudnn_bn_rules():
         assert counter.count(
             aten.cudnn_batch_norm.default, args, {}, (x, rm, rv, x)
         ) == counter.count(aten.native_batch_norm.default, args, {}, (x, rm, rv))
+
+
+def test_roofline_counters_cover_common_activations_3d_pool_embedding_and_group_norm():
+    for model, x in [
+        (
+            nn.Sequential(
+                nn.Conv3d(2, 4, 3, padding=1),
+                nn.ReLU(inplace=True),
+                nn.MaxPool3d(2),
+                nn.GroupNorm(2, 4),
+                nn.GELU(),
+                nn.GELU(approximate="tanh"),
+            ),
+            torch.randn(2, 2, 6, 6, 6),
+        ),
+        (
+            nn.Sequential(nn.Embedding(16, 8), nn.SiLU(), nn.SiLU(inplace=True)),
+            torch.randint(0, 16, (2, 4)),
+        ),
+    ]:
+        flops, mem = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+        with op_counter.DispatchCounterMode([flops, mem], strict=True):
+            model(x).sum().backward()
+        assert flops.get_total() > 0
+        assert mem.get_total() > 0
+
+    for act, fwd_factor, bwd_factor in [
+        (nn.SiLU(), 5, 9),
+        (nn.GELU(), 5, 11),
+        (nn.GELU(approximate="tanh"), 8, 18),
+    ]:
+        x = torch.randn(2, 5, requires_grad=True)
+        fwd, bwd = op_counter.FlopCounter(), op_counter.FlopCounter()
+        with op_counter.DispatchCounterMode([fwd], strict=True):
+            y = act(x)
+        loss = y.sum()
+        with op_counter.DispatchCounterMode([bwd], strict=True):
+            loss.backward()
+        assert fwd.get_total() == fwd_factor * x.numel()
+        assert bwd.get_total() == bwd_factor * x.numel()
+
+    emb = nn.Embedding(8, 4, padding_idx=0, scale_grad_by_freq=True)
+    for idx, expected in [
+        (torch.zeros(2, 3, dtype=torch.long), 0),
+        (torch.tensor([[0, 1, 2]]), 16),
+    ]:
+        emb.zero_grad(set_to_none=True)
+        bwd = op_counter.FlopCounter()
+        loss = emb(idx).sum()
+        with op_counter.DispatchCounterMode([bwd], strict=True):
+            loss.backward()
+        assert bwd.get_total() == expected
+
+    gn = nn.GroupNorm(2, 4).eval()
+    gx = torch.randn(2, 4, 4, 4)
+    fl_ng, mem_ng = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+    with torch.no_grad(), op_counter.DispatchCounterMode([fl_ng, mem_ng], strict=True):
+        gn(gx)
+    fl_im, mem_im = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+    with (
+        torch.inference_mode(),
+        op_counter.DispatchCounterMode([fl_im, mem_im], strict=True),
+    ):
+        gn(gx)
+    assert fl_im.get_total() == fl_ng.get_total()
+    assert mem_im.get_total() > 0
+
+    px = torch.randn(1, 2, 4, 4, 4)
+    p1, p3 = op_counter.FlopCounter(), op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([p1], strict=True):
+        F.max_pool3d(px, [2])
+    with op_counter.DispatchCounterMode([p3], strict=True):
+        F.max_pool3d(px, [2, 2, 2])
+    assert p1.get_total() == p3.get_total()

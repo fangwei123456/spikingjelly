@@ -185,6 +185,7 @@ class SpikeSimEnergyProfiler:
         self.strict = strict
         self.counter = SpikeSimCounter(config=self.config, strict=self.strict)
         self._dispatch_mode = DispatchCounterMode([self.counter])
+        self._contexts: ExitStack | None = None
 
     def _check_neuron(self, module, args):
         if not isinstance(module, _NEURON_BASES):
@@ -206,6 +207,8 @@ class SpikeSimEnergyProfiler:
             self.counter.warnings.append(message)
 
     def __enter__(self):
+        if self._contexts is not None:
+            raise RuntimeError("SpikeSimEnergyProfiler is already active.")
         self.counter.reset()
         with ExitStack() as stack:
             stack.enter_context(self._dispatch_mode)
@@ -218,7 +221,10 @@ class SpikeSimEnergyProfiler:
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        return self._contexts.__exit__(exc_type, exc, tb)
+        try:
+            return self._contexts.__exit__(exc_type, exc, tb)
+        finally:
+            self._contexts = None
 
     def get_report(self) -> SpikeSimEnergyReport:
         r"""

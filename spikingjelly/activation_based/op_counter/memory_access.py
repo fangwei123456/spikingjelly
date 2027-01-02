@@ -157,14 +157,32 @@ def _memory_layer_norm(args, kwargs, out):
     return sum(_bytes(t) for t in (*args[:4], *outputs))
 
 
-def _memory_layer_norm_backward(args, kwargs, out):
-    grad, x, shape, mean, rstd, weight, bias, (dx, dw, db) = args
+def _norm_backward_memory(grad, x, mean, rstd, weight, mask, out):
+    dx, dw, _db = mask
     total = _bytes(grad) + sum(_bytes(t) for t in out)
     if dx or dw:
         total += _bytes(x) + _bytes(mean) + _bytes(rstd)
     if dx:
         total += _bytes(weight)
     return total
+
+
+def _memory_layer_norm_backward(args, kwargs, out):
+    grad, x, _shape, mean, rstd, weight, _bias, mask = args
+    return _norm_backward_memory(grad, x, mean, rstd, weight, mask, out)
+
+
+def _memory_group_norm_backward(args, kwargs, out):
+    grad, x, mean, rstd, weight, _, _, _, _, mask = args
+    return _norm_backward_memory(grad, x, mean, rstd, weight, mask, out)
+
+
+def _memory_embedding(args, kwargs, out):
+    return _bytes(args[1]) + 2 * _bytes(out)
+
+
+def _memory_embedding_backward(args, kwargs, out):
+    return _bytes(args[0]) + _bytes(args[1]) + _bytes(out)
 
 
 def _memory_native_batch_norm(args, kwargs, out):
@@ -326,6 +344,9 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.layer_norm.default: _memory_layer_norm,
             aten.native_layer_norm.default: _memory_layer_norm,
             aten.native_layer_norm_backward.default: _memory_layer_norm_backward,
+            aten.group_norm.default: _memory_layer_norm,
+            aten.native_group_norm.default: _memory_layer_norm,
+            aten.native_group_norm_backward.default: _memory_group_norm_backward,
             **{
                 op: partial(_memory_sdpa_backward, bias_index=index)
                 for op, index in _SDPA_BACKWARD_BIAS.items()
@@ -346,6 +367,9 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.max_pool2d.default: _memory_read_write,
             aten.max_pool2d_with_indices.default: _memory_max_pool2d_with_indices,
             aten.max_pool2d_with_indices_backward.default: _memory_max_pool2d_with_indices_backward,
+            aten.max_pool3d.default: _memory_read_write,
+            aten.max_pool3d_with_indices.default: _memory_max_pool2d_with_indices,
+            aten.max_pool3d_with_indices_backward.default: _memory_max_pool2d_with_indices_backward,
             **dict.fromkeys(_AVG_POOL_DIMS, _memory_read_write),
             aten.avg_pool2d_backward.default: _memory_read_write,
             aten.avg_pool3d_backward.default: _memory_read_write,
@@ -376,6 +400,14 @@ class MemoryAccessCounter(BaseCounter[int | float]):
             aten.abs.default: _memory_read_write,
             aten.abs_.default: _memory_read_write,
             aten.relu.default: _memory_read_write,
+            aten.relu_.default: _memory_read_write,
+            aten.silu.default: _memory_read_write,
+            aten.silu_.default: _memory_read_write,
+            aten.silu_backward.default: _memory_element_wise_binary,
+            aten.gelu.default: _memory_read_write,
+            aten.gelu_backward.default: _memory_element_wise_binary,
+            aten.embedding.default: _memory_embedding,
+            aten.embedding_dense_backward.default: _memory_embedding_backward,
             aten.pow.Tensor_Scalar: _memory_read_write,
             aten.pow_.Scalar: _memory_read_write,
             aten.reciprocal.default: _memory_read_write,

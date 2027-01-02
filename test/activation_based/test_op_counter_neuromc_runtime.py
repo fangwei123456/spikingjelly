@@ -1824,3 +1824,33 @@ def test_neuromc_preserves_multistep_dims_for_tdbn_and_tebn(bn_layer):
     assert len(bn_entries) == 1
     assert bn_entries[0]["loop_dims"]["T"] == 4
     assert bn_entries[0]["loop_dims"]["B"] == 2
+
+
+def test_neuromc_profiler_reuses_bound_model_across_contexts():
+    model = nn.Linear(4, 3).eval()
+    x = torch.ones(2, 4)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(model)
+    with profiler:
+        model(x)
+    first = profiler.get_report()
+    with profiler:
+        model(x)
+    second = profiler.get_report()
+    assert second.energy_total_pj == pytest.approx(first.energy_total_pj)
+    assert first.energy_total_pj > 0
+
+
+def test_neuromc_accepts_repeat_input():
+    class RepeatConv(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = layer.Conv2d(2, 4, 3, padding=1, step_mode="m")
+
+        def forward(self, x):
+            return self.conv(x.unsqueeze(0).repeat(2, 1, 1, 1, 1))
+
+    report = op_counter.estimate_neuromc_runtime_energy(
+        RepeatConv().eval(), torch.ones(1, 2, 4, 4)
+    )
+    assert report.energy_total_pj > 0

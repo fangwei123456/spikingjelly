@@ -175,6 +175,7 @@ _AUXILIARY_ATEN_OPS = {
     "aten.logical_not.default",
     "aten.new_empty_strided.default",
     "aten.ones_like.default",
+    "aten.repeat.default",
     "aten.zeros_like.default",
 }
 
@@ -448,6 +449,10 @@ class NeuroMCEnergyProfiler:
         self._optimizer: torch.optim.Optimizer | None = None
 
     def bind_model(self, model: nn.Module) -> None:
+        if self._contexts is not None:
+            raise RuntimeError(
+                "NeuroMCEnergyProfiler.bind_model() cannot run while profiling."
+            )
         if self._bound_model is not None:
             if self._bound_model is model:
                 return
@@ -548,7 +553,6 @@ class NeuroMCEnergyProfiler:
             self._pending_forward = None
             self._forwards.clear()
             self._loss_nodes.clear()
-            self._bound_model = None
 
     def _enter_bn(self, module, args, kwargs):
         # Multi-step BatchNorm folds time into batch before ATen sees its input.

@@ -721,3 +721,74 @@ def test_lemaire_supports_simple_if_and_lif_nodes(node, reference):
     actual = op_counter.estimate_lemaire_energy(nn.Sequential(conv, node).eval(), x)
     assert actual.counts == expected.counts
     assert actual.total_pj == pytest.approx(expected.total_pj)
+
+
+def test_lemaire_rejects_empty_or_interrupted_context_in_strict_mode():
+    model = nn.Linear(4, 3).eval()
+    strict_prof = op_counter.LemaireEnergyProfiler(
+        config=op_counter.LemaireEnergyConfig(strict=True)
+    )
+    strict_prof.bind_model(model)
+    with strict_prof:
+        pass
+    with pytest.raises(ValueError, match="did not observe any execution"):
+        strict_prof.get_report()
+
+    non_strict = op_counter.LemaireEnergyProfiler(
+        config=op_counter.LemaireEnergyConfig(strict=False)
+    )
+    non_strict.bind_model(model)
+    with non_strict:
+        pass
+    assert any(
+        "did not observe any execution" in w for w in non_strict.get_report().warnings
+    )
+
+    class Broken(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(3, 2)
+
+        def forward(self, x):
+            self.fc(x)
+            raise RuntimeError("boom")
+
+    broken = Broken().eval()
+    strict_prof.bind_model(broken)
+    with pytest.raises(RuntimeError, match="boom"):
+        with strict_prof:
+            broken(torch.ones(2, 3))
+    with pytest.raises(ValueError, match="interrupted"):
+        strict_prof.get_report()
+
+    with strict_prof:
+        try:
+            broken(torch.ones(2, 3))
+        except RuntimeError:
+            pass
+    with pytest.raises(ValueError, match="interrupted"):
+        strict_prof.get_report()
+
+
+def test_lemaire_ignores_repeat_and_scalar_read():
+    class RepeatNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = layer.Linear(4, 3, step_mode="m")
+
+        def forward(self, x):
+            _ = torch.tensor(1).item()
+            return self.fc(x.unsqueeze(0).repeat(2, 1, 1))
+
+    cfg = op_counter.LemaireEnergyConfig(strict=True)
+    report = op_counter.estimate_lemaire_energy(
+        RepeatNet().eval(), torch.ones(2, 4), config=cfg
+    )
+    assert report.total_pj > 0
+    assert not report.warnings
+
+    identity_report = op_counter.estimate_lemaire_energy(
+        nn.Identity(), torch.ones(2, 3), config=cfg
+    )
+    assert identity_report.total_pj == 0.0
+    assert not identity_report.warnings

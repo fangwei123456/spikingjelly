@@ -241,6 +241,9 @@ spikingjelly.activation_based.op_counter
 - ``estimate_neuromc_runtime_energy`` exempts loss-owned backward nodes (such as ``CrossEntropyLoss`` and ``L1Loss``) and preserves multi-step dimensions for ``tdBN`` and ``TEBN``.
 - ``NeuroMC``, ``MACCounter``, ``ACCounter`` and Simple Energy now handle CUDA ``aten.cudnn_batch_norm``.
 - ``ConvTranspose`` counts exclude clipped padding taps, ``NeuronStateCounter`` ignores backward ops, and scaled binary ``addmm`` reports zero SynOps.
+- ``LemaireEnergyProfiler`` rejects empty or interrupted contexts in strict mode and ignores ``repeat`` and scalar reads.
+- ``SpikeSimEnergyProfiler`` rejects re-entrant contexts, and ``NeuroMCEnergyProfiler`` keeps its bound model across contexts while ignoring ``repeat``.
+- ``FlopCounter`` and ``MemoryAccessCounter`` cover ``relu_``, ``silu_``, 3D max pooling, ``silu``, ``gelu``, ``embedding`` and ``GroupNorm`` forward and backward.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
