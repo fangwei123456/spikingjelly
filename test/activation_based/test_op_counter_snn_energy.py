@@ -813,3 +813,13 @@ def test_lemaire_keeps_unrelated_dense_write_out_bytes():
         ).counts["write_out_bytes"]
         == 0
     )
+    stacked = nn.Sequential(
+        layer.MultiStepContainer(nn.Linear(2, 3, bias=False)),
+        neuron.IFNode(step_mode="m"),
+    ).eval()
+    assert (
+        op_counter.estimate_lemaire_energy(stacked, torch.full((2, 1, 2), 0.5)).counts[
+            "write_out_bytes"
+        ]
+        == 0
+    )

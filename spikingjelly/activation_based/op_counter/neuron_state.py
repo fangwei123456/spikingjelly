@@ -121,8 +121,10 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
 
         * **中文**
 
-        统计 ``BaseNode`` 和 ``SimpleBaseNode`` 的状态读写字节数和各类操作次数。
-        ``get_total()`` 逐项求和。
+        统计 ``BaseNode``、``SimpleBaseNode`` 和 ``ActivationAwareIFNode`` 在常规
+        前向调用 ``node(x)`` 期间的状态读写字节数和各类操作次数。反向传播和显式状态
+        调用 ``node.functional_forward(...)`` 不计入（返回零）。``get_total()``
+        逐项求和。
         ``get_projection_counts()`` 给出每个作用域的等效计算量、膜电位读写量和
         缓冲区峰值。多次前向传播的读写量相加，缓冲区容量取最大值。
 
@@ -154,7 +156,10 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         * **English**
 
         Track state reads and writes in bytes and count operations by type
-        for ``BaseNode`` and ``SimpleBaseNode``. ``get_total()`` sums each metric.
+        for ``BaseNode``, ``SimpleBaseNode``, and ``ActivationAwareIFNode``
+        during ordinary ``node(x)`` forward calls. Backward operations and
+        explicit-state ``node.functional_forward(...)`` calls are excluded
+        (returning zero). ``get_total()`` sums each metric.
         ``get_projection_counts()`` reports equivalent operations, membrane
         potential reads and writes, and peak buffer size per scope. Across
         forward passes, bytes add up and buffer size takes the maximum.

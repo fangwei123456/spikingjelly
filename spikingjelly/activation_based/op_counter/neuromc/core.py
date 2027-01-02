@@ -926,7 +926,7 @@ class NeuroMCEnergyProfiler:
                 # Replay enables grad temporarily. create_graph keeps it on at completion.
                 self._pending_backwards[task] = op
             dims = self._make_loop_dims(
-                batch_size=prod(x.shape[:-1]),
+                batch_size=prod(out.shape[:-1]),
                 channels_in=x.shape[-1],
                 channels_out=out.shape[-1],
                 oy=1,
