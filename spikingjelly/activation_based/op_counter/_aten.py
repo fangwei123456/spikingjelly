@@ -360,8 +360,8 @@ class _ConvArgs(NamedTuple):
     def weight_uses(self, out):
         if self.transposed and any(self.padding):
             hits = self.apply_without_bias(
-                torch.ones_like(self.x, dtype=torch.float64),
-                self.weight.ne(0).double(),
+                torch.ones_like(self.x, dtype=torch.float64, device="cpu"),
+                self.weight.ne(0).cpu().double(),
             )
             return int(hits.sum().item())
         ref = self.x if self.transposed else out
