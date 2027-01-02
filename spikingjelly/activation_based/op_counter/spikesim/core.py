@@ -14,7 +14,7 @@ from ..base import (
     _NEURON_BASES,
     DispatchCounterMode,
     EnergyModelInfo,
-    _binary_if_lif_issue,
+    _binary_if_lif_error,
     call_model,
 )
 from .config import SpikeSimEnergyConfig
@@ -189,23 +189,17 @@ class SpikeSimEnergyProfiler:
     def _check_neuron(self, module, args):
         if not isinstance(module, _NEURON_BASES):
             return
-        issue = _binary_if_lif_issue(module, allow_online_pairs=True)
-        if issue is None:
-            return
         tracker = self._dispatch_mode.module_tracker
         if not tracker._on_profile_thread():
             return
-        name = tracker._get_mod_name(module)
-        if issue == "non_spiking_surrogate":
-            message = (
-                f"SpikeSim requires binary spikes from {name} ({type(module).__name__}), "
-                "but its surrogate has spiking=False."
-            )
-        else:
-            message = (
-                f"SpikeSim assumes IF/LIF. Unsupported neuron modules: "
-                f"{name} ({type(module).__name__})."
-            )
+        message = _binary_if_lif_error(
+            module,
+            "SpikeSim",
+            allow_online_pairs=True,
+            name=tracker._get_mod_name(module),
+        )
+        if message is None:
+            return
         if self.strict:
             raise ValueError(message)
         if message not in self.counter.warnings:

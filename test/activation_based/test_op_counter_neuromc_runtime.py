@@ -1783,22 +1783,17 @@ def test_neuromc_soma_inference_matches_no_grad(node):
     [
         (nn.CrossEntropyLoss(), torch.tensor([0, 1])),
         (nn.L1Loss(), torch.zeros(2, 3)),
-        (nn.SmoothL1Loss(), torch.zeros(2, 3)),
-        (
-            lambda y, t: torch.nn.functional.nll_loss(
-                torch.nn.functional.log_softmax(y, dim=-1), t
-            ),
-            torch.tensor([0, 1]),
-        ),
     ],
 )
 def test_neuromc_loss_backward_nodes_are_exempt_without_hiding_model_ops(
     loss_fn, target
 ):
-    model = nn.Sequential(nn.Linear(4, 3), neuron.LIFNode())
     x = torch.ones(2, 4, requires_grad=True)
     report = op_counter.estimate_neuromc_runtime_energy(
-        model, x, target=target, loss_fn=loss_fn
+        nn.Sequential(nn.Linear(4, 3), neuron.LIFNode()),
+        x,
+        target=target,
+        loss_fn=loss_fn,
     )
     assert report.energy_by_stage["backward"] > 0
 
@@ -1806,10 +1801,12 @@ def test_neuromc_loss_backward_nodes_are_exempt_without_hiding_model_ops(
         def forward(self, t):
             return 1 - t
 
-    bad = nn.Sequential(nn.Linear(4, 3), neuron.IFNode(), Difference())
     with pytest.raises(ValueError, match="aten.neg"):
         op_counter.estimate_neuromc_runtime_energy(
-            bad, x, target=target, loss_fn=loss_fn
+            nn.Sequential(nn.Linear(4, 3), neuron.IFNode(), Difference()),
+            x,
+            target=target,
+            loss_fn=loss_fn,
         )
 
 

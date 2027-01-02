@@ -37,7 +37,6 @@ class _StateCall:
     steps: int
     op: Any = None
     tensor_bytes: tuple[int, ...] | None = None
-    explicit_states: tuple[Any, ...] | None = None
 
 
 def _resolve_state_events(counter):
@@ -79,23 +78,21 @@ class _MemoryMode(DispatchCounterMode):
         def observe_state(module, inputs):
             if module not in neurons:
                 return None
-            delegating = bool(
-                self._active_states and self._active_states[-1][0] is module
-            )
-            if not delegating:
+            nested = bool(self._active_states and self._active_states[-1][0] is module)
+            if not nested:
                 self._enter_state(module, inputs, {})
             call = self._active_states[-1][1]
 
             def finish(result):
                 outputs, states = result if result is not None else (None, None)
-                local_states = (
-                    states[: len(module._memories)] if states is not None else None
-                )
-                if delegating:
-                    if call is not None and local_states is not None:
-                        call.explicit_states = local_states
+                local = states[: len(module._memories)] if states is not None else None
+                if nested:
+                    if call is not None and local is not None:
+                        call.tensor_bytes = tuple(
+                            dense_bytes(t) for t in local if torch.is_tensor(t)
+                        )
                     return
-                self._exit_state(module, inputs, outputs, local_states)
+                self._exit_state(module, inputs, outputs, local)
 
             return finish
 
@@ -141,12 +138,11 @@ class _MemoryMode(DispatchCounterMode):
                 type(module).__name__, "interrupted state update", call.scopes
             )
             return
-        if states is None:
-            states = call.explicit_states
-        state_values = module.memories() if states is None else states
-        call.tensor_bytes = tuple(
-            dense_bytes(t) for t in state_values if torch.is_tensor(t)
-        )
+        if call.tensor_bytes is None:
+            state_values = module.memories() if states is None else states
+            call.tensor_bytes = tuple(
+                dense_bytes(t) for t in state_values if torch.is_tensor(t)
+            )
         if call.tensor_bytes and call.op is None:
             self._missing(
                 type(module).__name__,

@@ -33,7 +33,7 @@ from ..base import (
     BaseCounter,
     EnergyModelInfo,
     _NEURON_BASES,
-    _binary_if_lif_issue,
+    _binary_if_lif_error,
     _collect_tensors,
     _exclude_dispatch,
     call_model,
@@ -692,16 +692,8 @@ class NeuroMCEnergyProfiler:
         if self._capture == "model" and (
             phase == "forward" or (phase == "backward" and torch.is_grad_enabled())
         ):
-            issue = _binary_if_lif_issue(module)
-            if issue == "unsupported_neuron":
-                raise ValueError(
-                    f"NeuroMC has no soma model for {type(module).__name__}."
-                )
-            if issue == "non_spiking_surrogate":
-                raise ValueError(
-                    f"NeuroMC requires binary spikes from {type(module).__name__}, "
-                    "but its surrogate has spiking=False."
-                )
+            if err := _binary_if_lif_error(module, "NeuroMC"):
+                raise ValueError(err)
             self._somas.append((module, None))
 
     def _exit_soma(self, module, args, kwargs, out, states=None):

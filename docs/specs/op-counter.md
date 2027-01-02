@@ -119,10 +119,9 @@ The first eligible dispatch inside a neuron call (`node(x)` or
 active on entry. Hooks and functional-forward observers supply the final output
 or state sizes. Match nested calls in stack order.
 
-`NeuronStateCounter` tracks forward tensor state in `BaseNode` and `SimpleBaseNode`
-during module calls (`node(x)`), ignoring autograd backward operations. Explicit-state
-`node.functional_forward(...)` calls are tracked by `ActiveModuleTracker`, logical
-memory, Simple Energy, Lemaire, SpikeSim and NeuroMC, not by `NeuronStateCounter`.
+`NeuronStateCounter` tracks forward tensor state during `node(x)` calls and
+ignores backward operations; it does not track explicit-state
+`node.functional_forward(...)` calls.
 Several primitive operations can access the same voltage within a step.
 The counter recognizes `full_like` as voltage initialization. Custom neurons
 that also allocate scratch tensors this way can supply `extra_state_rules`.
@@ -238,11 +237,11 @@ gradient before it starts the backward graph.
 Both estimate forward inference only.
 
 - Lemaire uses 32-bit words, the paper's fanout at borders, grouped
-  addressing, per-layer FIFO sizes and per-step potential capacity. A supported
-  binary IF/LIF call (including `SimpleIFNode`, `SimpleLIFNode`, and
-  `node.functional_forward(...)`, excluding `LIAFNode`, `ILIFNode` and
-  `spiking=False` surrogates) adds one reset AC per output spike and one leakage
-  MAC per LIF element per step, following [Eq. (1)][lemaire-eqs]. For a fully
+  addressing, per-layer FIFO sizes and per-step potential capacity. Supported
+  binary IF and LIF neurons (including `SimpleIFNode`, `SimpleLIFNode` and
+  `node.functional_forward(...)`) add one reset AC per output spike and one
+  leakage MAC per LIF element per step, following [Eq. (1)][lemaire-eqs].
+  Lemaire rejects `LIAFNode`, `ILIFNode` and `spiking=False` surrogates. For a fully
   connected layer SJ counts `theta_in * N_out` synaptic additions and applies
   the same reset rule. The printed Eq. (2) in v1 has an extra `N_in` factor
   and omits the reset term. An unclassified matrix product,
@@ -341,9 +340,9 @@ Both estimate forward inference only.
   It records three passes over `fp_bn_xi` with no additional energy and
   reports zero traffic for `bp_smask_l_pre` in the pinned BE trace.
 - The convenience estimator excludes loss construction from forward cost and
-  exempts loss-owned backward autograd nodes from unsupported-op checks while
-  capturing matrix and BatchNorm metadata needed by backward. Explicitly
-  suspended operations supply no such metadata.
+  exempts loss-owned backward nodes from unsupported-op checks, while keeping
+  matrix and BatchNorm metadata needed by backward. Explicitly suspended
+  operations supply no such metadata.
 
 ## Energy-model fidelity
 

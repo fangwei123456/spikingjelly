@@ -39,7 +39,7 @@ from .base import (
     BaseCounter,
     EnergyModelInfo,
     DispatchCounterMode,
-    _binary_if_lif_issue,
+    _binary_if_lif_error,
     _exclude_dispatch,
     call_model,
     is_binary_tensor,
@@ -446,15 +446,8 @@ class _LemaireMode(DispatchCounterMode):
                 "Training projection energy is omitted. Call model.eval() before profiling.",
             )
         elif isinstance(module, _NEURON_BASES):
-            issue = _binary_if_lif_issue(module, allow_online_pairs=True)
-            if issue == "non_spiking_surrogate":
-                self._warn_or_raise_unsupported(
-                    module,
-                    f"Lemaire requires binary spikes from {type(module).__name__}, "
-                    "but its surrogate has spiking=False. Its energy is omitted.",
-                )
-            elif issue is not None:
-                self._warn_or_raise_unsupported(module)
+            if err := _binary_if_lif_error(module, "Lemaire", allow_online_pairs=True):
+                self._warn_or_raise_unsupported(module, f"{err} Its energy is omitted.")
 
     def _exit_layer(self, module, args, out):
         if self.module_tracker.is_bw:
@@ -469,7 +462,7 @@ class _LemaireMode(DispatchCounterMode):
                 self._warn_or_raise_unsupported(module)
         elif (
             isinstance(module, _NEURON_BASES)
-            and _binary_if_lif_issue(module, allow_online_pairs=True) is None
+            and _binary_if_lif_error(module, "Lemaire", allow_online_pairs=True) is None
         ):
             # Only the neuron boundary exposes the final spike output.
             output = out[0] if isinstance(out, (tuple, list)) else out
@@ -521,7 +514,10 @@ class _LemaireMode(DispatchCounterMode):
             call = self._layers[-1]
             module = call.module
             if isinstance(module, _NEURON_BASES):
-                if _binary_if_lif_issue(module, allow_online_pairs=True) is not None:
+                if (
+                    _binary_if_lif_error(module, "Lemaire", allow_online_pairs=True)
+                    is not None
+                ):
                     return
                 if call.op is None:
                     self._neurons.append(call)

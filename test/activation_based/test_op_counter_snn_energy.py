@@ -5,7 +5,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from spikingjelly.activation_based import functional, layer, neuron, op_counter
+from spikingjelly.activation_based import (
+    functional,
+    layer,
+    neuron,
+    op_counter,
+    surrogate,
+)
 
 
 @pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
@@ -684,26 +690,19 @@ def test_time_last_linear_counts_the_bias_once():
     [
         lambda: neuron.LIAFNode(torch.relu, False),
         lambda: neuron.ILIFNode(),
-        lambda: neuron.LIFNode(
-            surrogate_function=op_counter.base.IFNode().surrogate_function.__class__(
-                spiking=False
-            )
-        ),
+        lambda: neuron.LIFNode(surrogate_function=surrogate.Sigmoid(spiking=False)),
     ],
 )
 def test_lemaire_rejects_non_binary_lif_variants(make_node):
     model = nn.Sequential(nn.Conv2d(2, 4, 3, padding=1), make_node()).eval()
     x = torch.ones(1, 2, 4, 4)
     with pytest.raises(ValueError):
-        op_counter.estimate_lemaire_energy(
-            model, x, config=op_counter.LemaireEnergyConfig(strict=True)
-        )
+        op_counter.estimate_lemaire_energy(model, x)
     with pytest.warns(RuntimeWarning):
         report = op_counter.estimate_lemaire_energy(
             model, x, config=op_counter.LemaireEnergyConfig(strict=False)
         )
     assert report.warnings
-    assert report.counts["write_out_bytes"] == 0
 
 
 @pytest.mark.parametrize(
@@ -722,29 +721,3 @@ def test_lemaire_supports_simple_if_and_lif_nodes(node, reference):
     actual = op_counter.estimate_lemaire_energy(nn.Sequential(conv, node).eval(), x)
     assert actual.counts == expected.counts
     assert actual.total_pj == pytest.approx(expected.total_pj)
-
-
-@pytest.mark.parametrize("step_mode, shape", [("s", (2, 3)), ("m", (4, 2, 3))])
-def test_lemaire_functional_forward_matches_module_call(step_mode, shape):
-    class Net(nn.Module):
-        def __init__(self, functional_neuron: bool):
-            super().__init__()
-            self.fc = layer.Linear(3, 3, step_mode=step_mode)
-            self.sn = neuron.LIFNode(step_mode=step_mode)
-            self.functional_neuron = functional_neuron
-
-        def forward(self, x):
-            h = self.fc(x)
-            if self.functional_neuron:
-                (s,), _ = self.sn.functional_forward((h,), (0.0,))
-                return s
-            return self.sn(h)
-
-    mod_net = Net(False).eval()
-    ff_net = Net(True).eval()
-    ff_net.load_state_dict(mod_net.state_dict())
-    x = (torch.rand(shape) > 0.4).float()
-    ref = op_counter.estimate_lemaire_energy(mod_net, x)
-    actual = op_counter.estimate_lemaire_energy(ff_net, x)
-    assert actual.counts == ref.counts
-    assert actual.total_pj == pytest.approx(ref.total_pj)

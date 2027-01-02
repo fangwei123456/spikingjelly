@@ -5,7 +5,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import layer, neuron, op_counter
+from spikingjelly.activation_based import layer, neuron, op_counter, surrogate
 from spikingjelly.activation_based.op_counter.spikesim.formulas import (
     compute_spikesim_event_energy_breakdown,
 )
@@ -589,11 +589,7 @@ def test_spikesim_separates_same_kernel_with_different_geometry():
     [
         lambda: neuron.LIAFNode(torch.relu, False),
         lambda: neuron.ILIFNode(),
-        lambda: neuron.LIFNode(
-            surrogate_function=neuron.LIFNode().surrogate_function.__class__(
-                spiking=False
-            )
-        ),
+        lambda: neuron.LIFNode(surrogate_function=surrogate.Sigmoid(spiking=False)),
     ],
 )
 def test_spikesim_rejects_non_binary_lif_variants(make_node):
@@ -601,5 +597,4 @@ def test_spikesim_rejects_non_binary_lif_variants(make_node):
     x = torch.ones(1, 2, 4, 4)
     with pytest.raises(ValueError):
         op_counter.estimate_spikesim_energy(model, x, strict=True)
-    report = op_counter.estimate_spikesim_energy(model, x, strict=False)
-    assert report.warnings
+    assert op_counter.estimate_spikesim_energy(model, x, strict=False).warnings

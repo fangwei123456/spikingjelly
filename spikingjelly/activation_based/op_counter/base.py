@@ -38,20 +38,28 @@ _BINARY_IF_LIF = (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)
 _NON_BINARY_LIF_SUBCLASSES = (ILIFNode, LIAFNode)
 
 
-def _binary_if_lif_issue(
-    module: nn.Module, *, allow_online_pairs: bool = False
+def _binary_if_lif_error(
+    module: nn.Module,
+    owner: str,
+    *,
+    allow_online_pairs: bool = False,
+    name: Optional[str] = None,
 ) -> Optional[str]:
     allowed = (
         (*_BINARY_IF_LIF, OTTTProjLIF, DPETProjLIF)
         if allow_online_pairs
         else _BINARY_IF_LIF
     )
+    label = f"{name} ({type(module).__name__})" if name else type(module).__name__
     if not isinstance(module, allowed) or isinstance(
         module, _NON_BINARY_LIF_SUBCLASSES
     ):
-        return "unsupported_neuron"
+        return f"{owner}: Unsupported neuron modules: {label}."
     if not getattr(module.surrogate_function, "spiking", True):
-        return "non_spiking_surrogate"
+        return (
+            f"{owner} requires binary spikes from {label}, "
+            "but its surrogate has spiking=False."
+        )
     return None
 
 

@@ -311,36 +311,32 @@ def _matrix_args(op, args):
     return x, w, bias
 
 
-def _transposed_conv_axis_hits(x, out, weight, stride, padding, dilation):
+def _transposed_conv_uses(x, out, weight, stride, padding, dilation):
     dims = weight.ndim - 2
-    stride = _spatial(stride, dims)
-    padding = _spatial(padding, dims)
-    dilation = _spatial(dilation, dims)
-    return [
-        [
+    stride, padding, dilation = (
+        _spatial(stride, dims),
+        _spatial(padding, dims),
+        _spatial(dilation, dims),
+    )
+    spatial = 1
+    for n_in, n_out, k, s, p, d in zip(
+        x.shape[-dims:],
+        out.shape[-dims:],
+        weight.shape[2:],
+        stride,
+        padding,
+        dilation,
+        strict=True,
+    ):
+        spatial *= sum(
             max(
                 0,
                 min(n_in, (n_out + p - ki * d - 1) // s + 1)
                 - max(0, -((ki * d - p) // s)),
             )
             for ki in range(k)
-        ]
-        for n_in, n_out, k, s, p, d in zip(
-            x.shape[-dims:],
-            out.shape[-dims:],
-            weight.shape[2:],
-            stride,
-            padding,
-            dilation,
-            strict=True,
         )
-    ]
-
-
-def _transposed_conv_uses(x, out, weight, stride, padding, dilation):
-    dims = weight.ndim - 2
-    axis_hits = _transposed_conv_axis_hits(x, out, weight, stride, padding, dilation)
-    return prod(x.shape[:-dims]) * weight.shape[1] * prod(sum(h) for h in axis_hits)
+    return prod(x.shape[:-dims]) * weight.shape[1] * spatial
 
 
 class _ConvArgs(NamedTuple):
@@ -363,18 +359,11 @@ class _ConvArgs(NamedTuple):
 
     def weight_uses(self, out):
         if self.transposed and any(self.padding):
-            axis_hits = _transposed_conv_axis_hits(
-                self.x, out, self.weight, self.stride, self.padding, self.dilation
+            hits = self.apply_without_bias(
+                torch.ones_like(self.x, dtype=torch.float64),
+                self.weight.ne(0).double(),
             )
-            active = self.weight.ne(0).sum(dim=(0, 1))
-            for dim, hits in enumerate(axis_hits):
-                shape = [1] * len(axis_hits)
-                shape[dim] = len(hits)
-                active = active * torch.tensor(
-                    hits, dtype=torch.int64, device=active.device
-                ).reshape(shape)
-            batch = self.x.shape[0] if self.x.ndim == self.weight.ndim else 1
-            return int(active.sum().item()) * batch
+            return int(hits.sum().item())
         ref = self.x if self.transposed else out
         channel = ref.ndim - self.weight.ndim + 1
         sites = prod(ref.shape[:channel]) * prod(ref.shape[channel + 1 :])
