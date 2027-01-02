@@ -5,13 +5,15 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from math import prod
-from threading import get_ident
 from typing import Any, Callable, ContextManager, Optional
 
 import torch
 import torch.nn as nn
 from torch.overrides import resolve_name
-from torch.utils._python_dispatch import TorchDispatchMode
+from torch.utils._python_dispatch import (
+    TorchDispatchMode,
+    _get_current_dispatch_mode_stack,
+)
 from torch.utils.hooks import RemovableHandle
 
 from ...base import _observe_functional_forward
@@ -435,7 +437,7 @@ class NeuroMCEnergyProfiler:
         self._incomplete: str | None = None
         self._pending_backwards: dict[int, str | None] = {}
         self._contexts: ExitStack | None = None
-        self._thread_id: int | None = None
+        self._trace_mode: _TraceMode | None = None
         self._pending_forward: tuple[torch.Tensor, _Fragment] | None = None
         self._forwards: dict[int, tuple[dict, _Fragment]] = {}
         self._loss_nodes: dict[int, dict] = {}
@@ -499,7 +501,6 @@ class NeuroMCEnergyProfiler:
 
             return finish
 
-        self._thread_id = get_ident()
         with ExitStack() as stack:
             for module in self._bound_model.modules():
                 if isinstance(module, _NEURON_BASES):
@@ -542,12 +543,16 @@ class NeuroMCEnergyProfiler:
                     )
             if neurons:
                 stack.enter_context(_observe_functional_forward(observe_soma))
-            stack.enter_context(_TraceMode(self))
+            self._trace_mode = _TraceMode(self)
+            stack.enter_context(self._trace_mode)
             self._contexts = stack.pop_all()
         return self
 
     def _on_profile_thread(self) -> bool:
-        return get_ident() == self._thread_id
+        return (
+            self._trace_mode is not None
+            and self._trace_mode in _get_current_dispatch_mode_stack()
+        )
 
     def _fail(self, message: str) -> None:
         self._incomplete = message
@@ -558,7 +563,7 @@ class NeuroMCEnergyProfiler:
             return self._contexts.__exit__(exc_type, exc, tb)
         finally:
             self._contexts = None
-            self._thread_id = None
+            self._trace_mode = None
             self._somas.clear()
             self._pending_forward = None
             self._forwards.clear()

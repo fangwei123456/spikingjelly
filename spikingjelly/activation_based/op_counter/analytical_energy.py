@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from math import ceil, isfinite, prod
 from numbers import Real
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import torch
 import torch.nn as nn
@@ -363,7 +364,9 @@ class _LemaireMode(DispatchCounterMode):
         self._layers: list[_LayerCall] = []
         self._neurons: list[_LayerCall] = []
         self._projections: list[_ProjectionCall] = []
-        self._dense_outputs: dict[torch.UntypedStorage, list[_ProjectionCall]] = {}
+        self._dense_outputs: WeakKeyDictionary[
+            torch.UntypedStorage, list[_ProjectionCall]
+        ] = WeakKeyDictionary()
         self.seen_execution = False
         self.interrupted = False
         self.fifo_capacity_elements = config.snn_fifo_capacity_elements
