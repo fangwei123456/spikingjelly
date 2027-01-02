@@ -159,6 +159,57 @@ def _flop_sigmoid_backward(args, kwargs, out):
     return 3 * out.numel()  # grad * y * (1 - y)
 
 
+def _flop_silu(args, kwargs, out):
+    return 5 * out.numel()  # x * sigmoid(x)
+
+
+def _flop_silu_backward(args, kwargs, out):
+    return 9 * out.numel()  # s = sigmoid(x); grad * s * (1 + x * (1 - s))
+
+
+def _flop_gelu(args, kwargs, out):
+    # Exact erf formula (5) or tanh approximation (8, matching ELECTRA).
+    factor = 8 if kwargs.get("approximate", "none") == "tanh" else 5
+    return factor * out.numel()
+
+
+def _flop_gelu_backward(args, kwargs, out):
+    # Exact: grad * (0.5 * (1 + erf(x / sqrt(2))) + x * exp(-0.5 * x^2) / sqrt(2*pi)).
+    factor = 18 if kwargs.get("approximate", "none") == "tanh" else 11
+    return factor * out.numel()
+
+
+def _flop_embedding_backward(args, kwargs, out):
+    return args[0].numel()
+
+
+def _norm_backward_flops(n, param_size, weight, mask):
+    dx, dw, db = mask
+    reductions = max(0, n - param_size)
+    flops = 2 * n if dx or dw else 0  # z = (x - mean) * rstd
+    if dx:
+        # g = grad * weight, dx = (g - mean(g) - z * mean(g * z)) * rstd
+        flops += (7 + (weight is not None)) * n
+    if dw:
+        flops += n + reductions
+    if db:
+        flops += reductions
+    return flops
+
+
+def _flop_group_norm(args, kwargs, out):
+    x = args[0]
+    n = x.numel()
+    rows = int(args[3]) * int(args[6]) if n else 0
+    affine = sum(t is not None for t in args[1:3])
+    return (5 + affine) * n + 2 * rows
+
+
+def _flop_group_norm_backward(args, kwargs, out):
+    _grad, x, _mean, _rstd, weight, _n_batch, channels, _hxw, _group, mask = args
+    return _norm_backward_flops(x.numel(), int(channels), weight, mask)
+
+
 def _flop_sdpa(args, kwargs, out):
     q, k, v = args[:3]
     y = out[0] if isinstance(out, tuple) else out
@@ -189,18 +240,8 @@ def _flop_layer_norm(args, kwargs, out):
 
 
 def _flop_layer_norm_backward(args, kwargs, out):
-    grad, x, shape, mean, rstd, weight, bias, (dx, dw, db) = args
-    n = x.numel()
-    reductions = max(0, n - prod(shape))
-    flops = 2 * n if dx or dw else 0  # z = (x - mean) * rstd
-    if dx:
-        # g = grad * weight, dx = (g - mean(g) - z * mean(g * z)) * rstd
-        flops += (7 + (weight is not None)) * n
-    if dw:
-        flops += n + reductions
-    if db:
-        flops += reductions
-    return flops
+    _grad, x, shape, _mean, _rstd, weight, _bias, mask = args
+    return _norm_backward_flops(x.numel(), prod(shape), weight, mask)
 
 
 def _flop_native_batch_norm(args, kwargs, out):
@@ -395,6 +436,8 @@ class FlopCounter(BaseCounter[int | float]):
             aten.layer_norm.default: _flop_layer_norm,
             aten.native_layer_norm.default: _flop_layer_norm,
             aten.native_layer_norm_backward.default: _flop_layer_norm_backward,
+            aten.native_group_norm.default: _flop_group_norm,
+            aten.native_group_norm_backward.default: _flop_group_norm_backward,
             aten.convolution_backward.default: _flop_convolution_backward,
             aten.linear_backward.default: _flop_linear_backward,
             aten.batch_norm.default: _flop_native_batch_norm,
@@ -409,6 +452,9 @@ class FlopCounter(BaseCounter[int | float]):
             aten.max_pool2d.default: _flop_max_pool2d,
             aten.max_pool2d_with_indices.default: _flop_max_pool2d,
             aten.max_pool2d_with_indices_backward.default: _flop_null,
+            aten.max_pool3d.default: _flop_max_pool2d,
+            aten.max_pool3d_with_indices.default: _flop_max_pool2d,
+            aten.max_pool3d_with_indices_backward.default: _flop_null,
             **{op: partial(_flop_avg_pool, dim) for op, dim in _AVG_POOL_DIMS.items()},
             aten.avg_pool2d_backward.default: partial(_flop_avg_pool_backward, 2),
             aten.avg_pool3d_backward.default: partial(_flop_avg_pool_backward, 3),
@@ -443,9 +489,17 @@ class FlopCounter(BaseCounter[int | float]):
             aten.sigmoid.default: _flop_sigmoid,
             aten.sigmoid_.default: _flop_sigmoid,
             aten.sigmoid_backward.default: _flop_sigmoid_backward,
+            aten.silu.default: _flop_silu,
+            aten.silu_.default: _flop_silu,
+            aten.silu_backward.default: _flop_silu_backward,
+            aten.gelu.default: _flop_gelu,
+            aten.gelu_backward.default: _flop_gelu_backward,
+            aten.embedding.default: _flop_null,
+            aten.embedding_dense_backward.default: _flop_embedding_backward,
             aten.abs.default: _flop_element_wise,
             aten.abs_.default: _flop_element_wise,
             aten.relu.default: _flop_element_wise,
+            aten.relu_.default: _flop_element_wise,
             aten.threshold_backward.default: _flop_element_wise,
             aten.pow.Tensor_Scalar: _flop_element_wise,
             aten.pow_.Scalar: _flop_element_wise,

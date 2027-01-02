@@ -347,6 +347,12 @@ class _LemaireCounts(BaseCounter[dict[str, int]]):
     )
 
 
+_LEMAIRE_IGNORED_OPS = {
+    torch.ops.aten.repeat.default,
+    torch.ops.aten._local_scalar_dense.default,
+}
+
+
 class _LemaireMode(DispatchCounterMode):
     def __init__(self, config):
         super().__init__([], config.strict)
@@ -354,6 +360,8 @@ class _LemaireMode(DispatchCounterMode):
         self._layers: list[_LayerCall] = []
         self._neurons: list[_LayerCall] = []
         self._projections: list[_ProjectionCall] = []
+        self.seen_execution = False
+        self.interrupted = False
         self.fifo_capacity_elements = config.snn_fifo_capacity_elements
         self.warnings: list[str] = []
 
@@ -501,12 +509,14 @@ class _LemaireMode(DispatchCounterMode):
     def _record_counts(self, func, args, kwargs, out):
         if (
             func in _SIGNAL_OPS
+            or func in _LEMAIRE_IGNORED_OPS
             or _is_identity(func, args, out)
             or self.module_tracker.is_bw
         ):
             return
         if self._modules.isdisjoint(self.module_tracker.active_modules):
             return
+        self.seen_execution = True
         if self.linear.track_bias_copy(func, args, out):
             return
         neuron = False
@@ -641,7 +651,14 @@ class _LemaireMode(DispatchCounterMode):
 
             return finish
 
+        def mark_root_execution(module, args, out):
+            if not self.module_tracker.is_bw and out is not None:
+                self.seen_execution = True
+
         with self, self.linear, ExitStack() as stack:
+            stack.enter_context(
+                model.register_forward_hook(mark_root_execution, always_call=True)
+            )
             for module in self._modules:
                 typ = type(module)
                 if typ in _ZERO_COST_LEMAIRE_MODULES or (
@@ -768,6 +785,8 @@ class LemaireEnergyProfiler:
             return self._context.__exit__(exc_type, exc, tb)
         finally:
             self._context = None
+            if exc_type is not None:
+                self.lemaire_counter.interrupted = True
 
     def get_report(self) -> LemaireEnergyReport:
         r"""
@@ -784,6 +803,7 @@ class LemaireEnergyProfiler:
 
         :return: 能耗、计数、存储容量、告警和来源信息
         :rtype: LemaireEnergyReport
+        :raises ValueError: 严格模式下上下文为空或执行中断。
 
         ----
 
@@ -795,7 +815,19 @@ class LemaireEnergyProfiler:
 
         :return: Energy, counts, storage capacities, warnings, and provenance
         :rtype: LemaireEnergyReport
+        :raises ValueError: In strict mode, the context ran no bound module or
+            execution was interrupted.
         """
+        warnings_list = list(self.lemaire_counter.warnings)
+        lifecycle_error: str | None = None
+        if self.lemaire_counter.interrupted:
+            lifecycle_error = "LemaireEnergyProfiler execution was interrupted."
+        elif not self.lemaire_counter.seen_execution:
+            lifecycle_error = "LemaireEnergyProfiler did not observe any execution."
+        if lifecycle_error is not None:
+            if self.config.strict:
+                raise ValueError(lifecycle_error)
+            warnings_list.append(lifecycle_error)
         cost = self.config.cost_config
         counts, buffers, memory_breakdown = self.lemaire_counter.summarize(cost)
         ops_pj = counts["ac"] * cost.e_add_pj + counts["mac"] * (
@@ -821,7 +853,7 @@ class LemaireEnergyProfiler:
             },
             counts=counts,
             buffer_sizes_bytes=buffers,
-            warnings=list(self.lemaire_counter.warnings),
+            warnings=warnings_list,
             model_info=_LEMAIRE_MODEL_INFO,
             config=copy.deepcopy(self.config),
         )

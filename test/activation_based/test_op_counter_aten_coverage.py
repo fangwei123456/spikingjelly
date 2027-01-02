@@ -762,3 +762,43 @@ def test_scaled_addmm_and_cudnn_bn_rules():
         assert counter.count(
             aten.cudnn_batch_norm.default, args, {}, (x, rm, rv, x)
         ) == counter.count(aten.native_batch_norm.default, args, {}, (x, rm, rv))
+
+
+def test_roofline_counters_cover_common_activations_3d_pool_embedding_and_group_norm():
+    for model, x in [
+        (
+            nn.Sequential(
+                nn.Conv3d(2, 4, 3, padding=1),
+                nn.ReLU(inplace=True),
+                nn.MaxPool3d(2),
+                nn.GroupNorm(2, 4),
+                nn.GELU(),
+                nn.GELU(approximate="tanh"),
+            ),
+            torch.randn(2, 2, 6, 6, 6),
+        ),
+        (
+            nn.Sequential(nn.Embedding(16, 8), nn.SiLU(), nn.SiLU(inplace=True)),
+            torch.randint(0, 16, (2, 4)),
+        ),
+    ]:
+        flops, mem = op_counter.FlopCounter(), op_counter.MemoryAccessCounter()
+        with op_counter.DispatchCounterMode([flops, mem], strict=True):
+            model(x).sum().backward()
+        assert flops.get_total() > 0
+        assert mem.get_total() > 0
+
+    for act, fwd_factor, bwd_factor in [
+        (nn.SiLU(), 5, 9),
+        (nn.GELU(), 5, 11),
+        (nn.GELU(approximate="tanh"), 8, 18),
+    ]:
+        x = torch.randn(2, 5, requires_grad=True)
+        fwd, bwd = op_counter.FlopCounter(), op_counter.FlopCounter()
+        with op_counter.DispatchCounterMode([fwd], strict=True):
+            y = act(x)
+        loss = y.sum()
+        with op_counter.DispatchCounterMode([bwd], strict=True):
+            loss.backward()
+        assert fwd.get_total() == fwd_factor * x.numel()
+        assert bwd.get_total() == bwd_factor * x.numel()

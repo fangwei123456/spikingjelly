@@ -184,12 +184,17 @@ of elements and `R` the number of rows along the reduction dimensions.
   operations such as scaling and softmax. Count each dispatch once.
 - Stable softmax costs `5N - 2R` FLOPs for max, subtraction, exponential,
   sum and division. Its gradient costs `4N - R`.
-- LayerNorm uses the statistics in [Ba et al., Eq. 3](https://arxiv.org/pdf/1607.06450#page=2).
+- LayerNorm and GroupNorm use the same per-group/per-row statistics (see
+  [Ba et al., Eq. 3](https://arxiv.org/pdf/1607.06450#page=2)).
   Reusing centered values costs `5N + 2R` FLOPs, plus `N` each for the
   optional scale and bias. Count the mean and reciprocal standard deviation
   when ATen returns them. Backward counts only the requested gradients.
 - Average pooling in one to three dimensions charges a window of `K` elements
   for `K - 1` additions and one division. Only the additions count as ACs.
+- `FlopCounter` and `MemoryAccessCounter` also cover in-place `relu_`,
+  3D max pooling, `embedding`, `silu` (`5N` forward, `9N` backward), and `gelu`
+  (`5N` / `11N` for exact `erf`; `8N` / `18N` for `approximate="tanh"`,
+  matching ELECTRA's `8N` forward convention).
 
 ## Simple runtime coverage
 
@@ -247,7 +252,8 @@ Both estimate forward inference only.
   and omits the reset term. An unclassified matrix product,
   an unsupported projection or an unknown leaf raises in strict mode and
   warns otherwise. Built-in identity, flatten, unflatten and evaluation
-  dropout are exempt. Strict mode rejects training online pairs before they
+  dropout are exempt. In strict mode, `get_report()` rejects empty or
+  interrupted contexts. Strict mode rejects training online pairs before they
   run. Non-strict mode omits their projection. Unused branches cost nothing.
   Checkpoint replay does not add a second forward cost.
 - The [Lemaire equations][lemaire-eqs] describe one sample or step. SJ sizes

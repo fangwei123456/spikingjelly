@@ -598,3 +598,11 @@ def test_spikesim_rejects_non_binary_lif_variants(make_node):
     with pytest.raises(ValueError):
         op_counter.estimate_spikesim_energy(model, x, strict=True)
     assert op_counter.estimate_spikesim_energy(model, x, strict=False).warnings
+
+
+def test_spikesim_profiler_rejects_reentry():
+    profiler = op_counter.SpikeSimEnergyProfiler()
+    with profiler:
+        with pytest.raises(RuntimeError, match="already active"):
+            with profiler:
+                pass
