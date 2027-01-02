@@ -180,7 +180,13 @@ def _flop_gelu_backward(args, kwargs, out):
 
 
 def _flop_embedding_backward(args, kwargs, out):
-    return args[0].numel()
+    grad_output, indices, _, padding_idx, scale_grad_by_freq = args
+    active = (
+        int(indices.ne(padding_idx).sum().item()) * grad_output.shape[-1]
+        if padding_idx >= 0
+        else grad_output.numel()
+    )
+    return active * (2 if scale_grad_by_freq else 1)
 
 
 def _norm_backward_flops(n, param_size, weight, mask):

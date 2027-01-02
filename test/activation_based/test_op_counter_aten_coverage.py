@@ -802,3 +802,15 @@ def test_roofline_counters_cover_common_activations_3d_pool_embedding_and_group_
             loss.backward()
         assert fwd.get_total() == fwd_factor * x.numel()
         assert bwd.get_total() == bwd_factor * x.numel()
+
+    emb = nn.Embedding(8, 4, padding_idx=0, scale_grad_by_freq=True)
+    for idx, expected in [
+        (torch.zeros(2, 3, dtype=torch.long), 0),
+        (torch.tensor([[0, 1, 2]]), 16),
+    ]:
+        emb.zero_grad(set_to_none=True)
+        bwd = op_counter.FlopCounter()
+        loss = emb(idx).sum()
+        with op_counter.DispatchCounterMode([bwd], strict=True):
+            loss.backward()
+        assert bwd.get_total() == expected
