@@ -1432,16 +1432,6 @@ def test_simple_energy_delegating_functional_forward_counts_state():
     assert r_del.counts["neuron_state_read_bytes"] == x.nbytes
 
 
-def _has_cupy() -> bool:
-    if not torch.cuda.is_available():
-        return False
-    try:
-        import cupy  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 def _make_sew_resnet() -> nn.Module:
     net = SEWResNet(
         SEWBlock, [1, 1, 1, 1], num_classes=5, cnf="ADD", spiking_neuron=neuron.IFNode
@@ -1517,41 +1507,33 @@ def test_real_model_families_match_inference_mode(make_net, shape, spikesim_stri
     assert k_act.energy_total_pj == pytest.approx(k_ref.energy_total_pj)
 
 
-@pytest.mark.skipif(not _has_cupy(), reason="CUDA or CuPy is unavailable")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
 @pytest.mark.parametrize("node_cls", [neuron.IFNode, neuron.LIFNode])
-def test_cupy_backend_matches_torch_across_estimators(node_cls):
+def test_cuda_multistep_neurons_match_cpu_across_estimators(node_cls):
     torch.manual_seed(0)
-    torch_net = (
-        nn.Sequential(
-            layer.Conv2d(2, 4, 3, padding=1, step_mode="m"),
-            node_cls(step_mode="m", backend="torch"),
-        )
-        .cuda()
-        .eval()
-    )
-    cupy_net = (
-        nn.Sequential(
-            layer.Conv2d(2, 4, 3, padding=1, step_mode="m"),
-            node_cls(step_mode="m", backend="cupy"),
-        )
-        .cuda()
-        .eval()
-    )
-    cupy_net.load_state_dict(torch_net.state_dict())
-    x = (torch.rand(4, 2, 2, 6, 6, device="cuda") > 0.4).float()
+    cpu_net = nn.Sequential(
+        layer.Conv2d(2, 4, 3, padding=1, step_mode="m"),
+        node_cls(step_mode="m"),
+    ).eval()
+    cuda_net = copy.deepcopy(cpu_net).cuda()
+    x_cpu = (torch.rand(4, 2, 2, 6, 6) > 0.4).float()
+    x_cuda = x_cpu.cuda()
 
     s_cfg = op_counter.SimpleEnergyConfig(strict=True)
     for fn, attr in [
         (
-            lambda m: op_counter.estimate_simple_energy(m, x, config=s_cfg),
+            lambda m, x: op_counter.estimate_simple_energy(m, x, config=s_cfg),
             "energy_total_pj",
         ),
-        (lambda m: op_counter.estimate_lemaire_energy(m, x), "total_pj"),
-        (lambda m: op_counter.estimate_neuromc_runtime_energy(m, x), "energy_total_pj"),
+        (lambda m, x: op_counter.estimate_lemaire_energy(m, x), "total_pj"),
+        (
+            lambda m, x: op_counter.estimate_neuromc_runtime_energy(m, x),
+            "energy_total_pj",
+        ),
     ]:
-        functional.reset_net(torch_net)
-        functional.reset_net(cupy_net)
-        ref, act = fn(torch_net), fn(cupy_net)
+        functional.reset_net(cpu_net)
+        functional.reset_net(cuda_net)
+        ref, act = fn(cpu_net, x_cpu), fn(cuda_net, x_cuda)
         assert getattr(act, attr) == pytest.approx(getattr(ref, attr))
         if hasattr(ref, "counts"):
             assert act.counts == ref.counts
