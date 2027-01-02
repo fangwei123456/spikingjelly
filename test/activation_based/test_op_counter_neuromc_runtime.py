@@ -1854,3 +1854,42 @@ def test_neuromc_accepts_repeat_input():
         RepeatConv().eval(), torch.ones(1, 2, 4, 4)
     )
     assert report.energy_total_pj > 0
+
+
+def test_neuromc_rejects_partial_report_and_preserves_optimizer_state():
+    broken = nn.Sequential(nn.Conv2d(1, 1, 1), nn.ConvTranspose2d(1, 1, 1))
+    x_conv = torch.ones(1, 1, 2, 2)
+    profiler = op_counter.NeuroMCEnergyProfiler()
+    profiler.bind_model(broken)
+    with pytest.raises(ValueError, match="non-transposed"):
+        with profiler:
+            broken(x_conv)
+    with pytest.raises(ValueError, match="incomplete"):
+        profiler.get_report()
+
+    linear = nn.Linear(2, 3)
+    sgd = torch.optim.SGD([linear.weight], lr=0.1, momentum=0.9)
+    linear.bias.grad = torch.full_like(linear.bias, 100.0)
+    op_counter.estimate_neuromc_runtime_energy(
+        linear,
+        torch.ones(2, 2),
+        target=torch.tensor(0),
+        loss_fn=lambda y, _: y.sum(),
+        optimizer=sgd,
+    )
+    assert torch.allclose(linear.bias.grad, torch.full_like(linear.bias, 2.0))
+    assert len(sgd.state) == 0
+
+    class BroadcastMatmul(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = nn.Parameter(torch.full((4, 3, 5), 2.0))
+
+        def forward(self, x):
+            return torch.matmul(x, self.w)
+
+    with torch.inference_mode():
+        bm_report = op_counter.estimate_neuromc_runtime_energy(
+            BroadcastMatmul().eval(), torch.full((1, 2, 3), 2.0)
+        )
+    assert bm_report.primitive_counts["totals"]["mac"] == 120

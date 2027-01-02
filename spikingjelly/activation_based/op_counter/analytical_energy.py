@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from math import ceil, isfinite, prod
 from numbers import Real
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import torch
 import torch.nn as nn
@@ -41,6 +42,7 @@ from .base import (
     EnergyModelInfo,
     DispatchCounterMode,
     _binary_if_lif_error,
+    _collect_tensors,
     _exclude_dispatch,
     call_model,
     is_binary_tensor,
@@ -331,6 +333,7 @@ class _ProjectionCall:
     input_capacity: int
     params_capacity: int
     output_capacity: int
+    consumed_by_neuron: bool = False
 
 
 class _LemaireCounts(BaseCounter[dict[str, int]]):
@@ -361,6 +364,9 @@ class _LemaireMode(DispatchCounterMode):
         self._layers: list[_LayerCall] = []
         self._neurons: list[_LayerCall] = []
         self._projections: list[_ProjectionCall] = []
+        self._dense_outputs: WeakKeyDictionary[
+            torch.UntypedStorage, list[_ProjectionCall]
+        ] = WeakKeyDictionary()
         self.seen_execution = False
         self.interrupted = False
         self.fifo_capacity_elements = config.snn_fifo_capacity_elements
@@ -400,7 +406,7 @@ class _LemaireMode(DispatchCounterMode):
 
         for projection in self._projections:
             counts = projection.counts
-            if self._neurons and "write_out_bytes" in counts:
+            if projection.consumed_by_neuron and "write_out_bytes" in counts:
                 counts = dict(counts, write_out_bytes=0)
             counter._add_metrics("Global", projection.op, counts)
             charge("inout", projection.input_capacity, counts["read_in_bytes"])
@@ -440,7 +446,7 @@ class _LemaireMode(DispatchCounterMode):
         return counter.get_total(), buffers, energy
 
     def _enter_layer(self, module, args, kwargs):
-        if self.module_tracker.is_bw:
+        if not self.module_tracker._on_profile_thread() or self.module_tracker.is_bw:
             return
         call = _LayerCall(module)
         if getattr(module, "step_mode", "s") == "m":
@@ -457,9 +463,13 @@ class _LemaireMode(DispatchCounterMode):
         elif isinstance(module, _NEURON_BASES):
             if err := _binary_if_lif_error(module, "Lemaire", allow_online_pairs=True):
                 self._warn_or_raise_unsupported(module, f"{err} Its energy is omitted.")
+            elif self._dense_outputs:
+                for t in _collect_tensors((args, kwargs)):
+                    for proj in self._dense_outputs.pop(t.untyped_storage(), ()):
+                        proj.consumed_by_neuron = True
 
     def _exit_layer(self, module, args, out):
-        if self.module_tracker.is_bw:
+        if not self.module_tracker._on_profile_thread() or self.module_tracker.is_bw:
             return
         if not self._layers or self._layers[-1].module is not module:
             return
@@ -508,12 +518,23 @@ class _LemaireMode(DispatchCounterMode):
         return seq[0] if x.shape[:2] == seq[:2] else 1
 
     def _record_counts(self, func, args, kwargs, out):
+        if self.module_tracker.is_bw:
+            return
         if (
             func in _SIGNAL_OPS
             or func in _LEMAIRE_IGNORED_OPS
             or _is_identity(func, args, out)
-            or self.module_tracker.is_bw
         ):
+            if self._dense_outputs and torch.is_tensor(out):
+                projs = list(
+                    {
+                        id(proj): proj
+                        for t in _collect_tensors(args)
+                        for proj in self._dense_outputs.get(t.untyped_storage(), ())
+                    }.values()
+                )
+                if projs:
+                    self._dense_outputs[out.untyped_storage()] = projs
             return
         if self._modules.isdisjoint(self.module_tracker.active_modules):
             return
@@ -576,6 +597,11 @@ class _LemaireMode(DispatchCounterMode):
             projection.counts["ac"] += out.numel()
             projection.counts["read_params_bytes"] += out.numel() * word
             projection.params_capacity += split_bias.numel() * word
+            if (
+                "write_out_bytes" in projection.counts
+                and not projection.consumed_by_neuron
+            ):
+                self._dense_outputs[out.untyped_storage()] = [projection]
             return
         else:
             if not neuron:
@@ -609,15 +635,17 @@ class _LemaireMode(DispatchCounterMode):
         counts["read_in_bytes"] = input_reads * word
         counts["read_params_bytes"] = (weight_uses + bias_uses) * word
         params = weight_size + (bias.numel() if bias is not None else 0)
-        self._projections.append(
-            _ProjectionCall(
-                func,
-                counts,
-                capacity,
-                params * word,
-                out_bytes // steps,
-            )
+        projection = _ProjectionCall(
+            func,
+            counts,
+            capacity,
+            params * word,
+            out_bytes // steps,
+            consumed_by_neuron=neuron,
         )
+        self._projections.append(projection)
+        if "write_out_bytes" in counts and not neuron:
+            self._dense_outputs[out.untyped_storage()] = [projection]
 
     def _unsupported_op(self, func):
         module = max(
@@ -640,7 +668,7 @@ class _LemaireMode(DispatchCounterMode):
         self.module_tracker._get_mod_name(model)
 
         def observe_neuron(module, inputs):
-            if module not in neurons:
+            if not self.module_tracker._on_profile_thread() or module not in neurons:
                 return None
             if self._layers and self._layers[-1].module is module:
                 return None
@@ -653,7 +681,10 @@ class _LemaireMode(DispatchCounterMode):
             return finish
 
         def mark_root_execution(module, args, out):
-            if self.module_tracker.is_bw:
+            if (
+                not self.module_tracker._on_profile_thread()
+                or self.module_tracker.is_bw
+            ):
                 return
             if out is None and sys.exception() is not None:
                 self.interrupted = True
@@ -687,7 +718,10 @@ class _LemaireMode(DispatchCounterMode):
                 )
             if neurons:
                 stack.enter_context(_observe_functional_forward(observe_neuron))
-            yield self
+            try:
+                yield self
+            finally:
+                self._dense_outputs.clear()
 
 
 class LemaireEnergyProfiler:

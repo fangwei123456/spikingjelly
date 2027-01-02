@@ -211,6 +211,9 @@ Changes since `2.0.0.dev0`. For older releases, see
 - `LemaireEnergyProfiler` rejects empty or interrupted contexts in strict mode and ignores `repeat` and scalar reads.
 - `SpikeSimEnergyProfiler` rejects re-entrant contexts, and `NeuroMCEnergyProfiler` keeps its bound model across contexts while ignoring `repeat`.
 - `FlopCounter` and `MemoryAccessCounter` cover `relu_`, `silu_`, 3D max pooling, `silu`, `gelu`, `embedding` and `GroupNorm` forward and backward.
+- `op_counter` handles `aten.matmul.default` in inference mode, recognizes `ActivationAwareIFNode` state updates, and excludes explicit `functional_forward` calls from `NeuronStateCounter`.
+- `DispatchCounterMode`, `FunctionCounterMode` and `ActiveModuleTracker` reject re-entry, energy profiler hooks ignore other threads, and Lemaire keeps `write_out_bytes` for dense projections not feeding a neuron.
+- Binary convolutions and NeuroMC `Linear` backward work on Apple MPS, `MemoryAccessCounter` includes BatchNorm eval running statistics, and NeuroMC rejects partial reports after errors and supports `Adam`/`AdamW` subclasses.
 
 #### spikingjelly.activation_based.neuron
 

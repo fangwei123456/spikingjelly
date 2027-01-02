@@ -21,7 +21,7 @@ from ..base import MemoryModule, _observe_functional_forward
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..neuron.base_node import BaseNode, SimpleBaseNode
 from ..neuron.ilif import ILIFNode
-from ..neuron.integrate_and_fire import IFNode, SimpleIFNode
+from ..neuron.integrate_and_fire import ActivationAwareIFNode, IFNode, SimpleIFNode
 from ..neuron.lif import LIFNode, SimpleLIFNode
 from ..neuron.lif_variants import LIAFNode
 from ._aten import (
@@ -33,7 +33,7 @@ from ._aten import (
 )
 
 _arrow = chr(0x2937)
-_NEURON_BASES = (BaseNode, SimpleBaseNode)
+_NEURON_BASES = (BaseNode, SimpleBaseNode, ActivationAwareIFNode)
 _BINARY_IF_LIF = (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)
 _NON_BINARY_LIF_SUBCLASSES = (ILIFNode, LIAFNode)
 
@@ -255,7 +255,9 @@ class ActiveModuleTracker(ModuleTracker):
         context removes the hooks and clears the scope records.
         """
         super().__init__()
+        self._active = False
         self._calls = []
+        self._functional_modules: dict[nn.Module, int] = {}
         self._owners = {}
         self._grad_scopes = {}
         self._post_hooks = {}
@@ -297,6 +299,9 @@ class ActiveModuleTracker(ModuleTracker):
         self._root_names = names
 
     def __enter__(self):
+        if self._active:
+            raise RuntimeError("ActiveModuleTracker is already active.")
+        self._active = True
         self._thread_id = get_ident()
         self._fw_pre_handle = register_module_forward_pre_hook(self._fw_pre_hook)
         self._ff_observer = _observe_functional_forward(self._functional_pre_hook)
@@ -308,17 +313,21 @@ class ActiveModuleTracker(ModuleTracker):
         return get_ident() == self._thread_id
 
     def __exit__(self, *args):
-        self._ff_observer.__exit__(*args)
-        self._fw_pre_handle.remove()
-        for handle in self._post_hooks.values():
-            handle.remove()
-        self._post_hooks.clear()
-        for handle in self._hooks:
-            handle.remove()
-        self._hooks.clear()
-        self._calls.clear()
-        self._owners.clear()
-        self._grad_scopes.clear()
+        try:
+            self._ff_observer.__exit__(*args)
+            self._fw_pre_handle.remove()
+            for handle in self._post_hooks.values():
+                handle.remove()
+            self._post_hooks.clear()
+            for handle in self._hooks:
+                handle.remove()
+            self._hooks.clear()
+            self._calls.clear()
+            self._functional_modules.clear()
+            self._owners.clear()
+            self._grad_scopes.clear()
+        finally:
+            self._active = False
 
     def _functional_pre_hook(self, mod, inputs):
         if not self._on_profile_thread():
@@ -328,8 +337,14 @@ class ActiveModuleTracker(ModuleTracker):
             return None
         scope = self._scope() | {mod: self._get_mod_name(mod)}
         self._calls.append((scope, torch.autograd._get_sequence_nr(), []))
+        self._functional_modules[mod] = self._functional_modules.get(mod, 0) + 1
 
         def finish(result):
+            count = self._functional_modules.get(mod, 0)
+            if count <= 1:
+                self._functional_modules.pop(mod, None)
+            else:
+                self._functional_modules[mod] = count - 1
             self._fw_post_hook(mod, inputs, result)
 
         return finish
@@ -448,6 +463,7 @@ def _is_neuron_update(active_modules, func, args, linear):
 class BaseCounter(Generic[_Count]):
     _inplace_rule = None
     _input_count = None
+    _ignore_functional_forward: ClassVar[bool] = False
     metric_names: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self) -> None:
@@ -955,8 +971,11 @@ class _CounterMode:
         self.strict = strict
         self._unsupported: dict[BaseCounter, dict[str, int]] = {}
         self._linear = None
+        self._contexts = None
 
     def __enter__(self):
+        if self._contexts is not None:
+            raise RuntimeError(f"{type(self).__name__} is already active.")
         self._unsupported = {counter: {} for counter in self.counters}
         with ExitStack() as stack:
             stack.enter_context(self.module_tracker)
@@ -972,7 +991,10 @@ class _CounterMode:
             return super().__exit__(*args)
         finally:
             self._linear = None
-            self._contexts.__exit__(*args)
+            contexts = self._contexts
+            self._contexts = None
+            if contexts is not None:
+                contexts.__exit__(*args)
 
     def get_unsupported(self, counter: BaseCounter) -> dict[str, int]:
         r"""
@@ -1073,14 +1095,20 @@ class _CounterMode:
             ):
                 linear.product = out
         for counter in self.counters if counters is None else counters:
-            if self._should_skip(counter, func, args, active_modules):
+            modules = (
+                active_modules - self.module_tracker._functional_modules.keys()
+                if counter._ignore_functional_forward
+                and self.module_tracker._functional_modules
+                else active_modules
+            )
+            if self._should_skip(counter, func, args, modules):
                 continue
             value = counter.count(
                 func,
                 args,
                 kwargs,
                 out,
-                active_modules=active_modules,
+                active_modules=modules,
                 parent_names=parent_names,
             )
             logger.debug("{} + {} [{}]", _arrow, value, counter.__class__.__name__)

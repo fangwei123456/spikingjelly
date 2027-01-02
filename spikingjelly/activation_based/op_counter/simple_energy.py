@@ -192,7 +192,7 @@ class _SimpleDispatchMode(_MemoryMode):
         self.profiler._issues[(scope, str(op), reason)] += 1
 
     def _mark_execution(self, module, args, out):
-        if self.module_tracker.is_bw:
+        if not self.module_tracker._on_profile_thread() or self.module_tracker.is_bw:
             return
         if out is None and sys.exception() is not None:
             self._missing(type(module).__name__, "interrupted model call")

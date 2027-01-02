@@ -1546,3 +1546,52 @@ def test_cuda_multistep_neurons_match_cpu_across_estimators(node_cls):
         ref, act = fn(cpu_net, x_cpu), fn(cuda_net, x_cuda)
         assert getattr(act, attr) == pytest.approx(getattr(ref, attr))
         assert get_counts(act) == get_counts(ref)
+
+
+def test_counter_mode_rejects_reentry():
+    for ctx in (
+        op_counter.DispatchCounterMode([op_counter.MACCounter()]),
+        op_counter.ActiveModuleTracker(),
+    ):
+        with ctx:
+            with pytest.raises(RuntimeError, match="already active"):
+                with ctx:
+                    pass
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS is unavailable")
+def test_mps_binary_conv_and_neuromc_linear_backward():
+    conv = nn.Conv2d(1, 2, 3, bias=False, device="mps").eval()
+    conv.weight.data.fill_(1.0)
+    x = torch.ones(1, 1, 4, 4, device="mps")
+    assert (
+        op_counter.estimate_simple_energy(
+            conv, x, config=op_counter.SimpleEnergyConfig(strict=True)
+        ).counts["synop"]
+        == 72
+    )
+    assert (
+        op_counter.estimate_spikesim_energy(
+            conv,
+            x,
+            config=op_counter.SpikeSimEnergyConfig(activity_mode="event"),
+            strict=True,
+        ).energy_total_pj
+        > 0
+    )
+
+    m_cpu = nn.Linear(3, 2)
+    m_mps = copy.deepcopy(m_cpu).to("mps")
+    r_cpu = op_counter.estimate_neuromc_runtime_energy(
+        m_cpu,
+        torch.full((2, 3), 2.0, requires_grad=True),
+        target=torch.tensor(0),
+        loss_fn=lambda y, _: y.sum(),
+    )
+    r_mps = op_counter.estimate_neuromc_runtime_energy(
+        m_mps,
+        torch.full((2, 3), 2.0, device="mps", requires_grad=True),
+        target=torch.tensor(0),
+        loss_fn=lambda y, _: y.sum(),
+    )
+    assert r_mps.energy_total_pj == pytest.approx(r_cpu.energy_total_pj)

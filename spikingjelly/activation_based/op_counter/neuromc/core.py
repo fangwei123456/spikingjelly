@@ -10,7 +10,10 @@ from typing import Any, Callable, ContextManager, Optional
 import torch
 import torch.nn as nn
 from torch.overrides import resolve_name
-from torch.utils._python_dispatch import TorchDispatchMode
+from torch.utils._python_dispatch import (
+    TorchDispatchMode,
+    _get_current_dispatch_mode_stack,
+)
 from torch.utils.hooks import RemovableHandle
 
 from ...base import _observe_functional_forward
@@ -346,7 +349,6 @@ def _tensor_numel(x: Any) -> int:
 def _clear_existing_grads(model: nn.Module, optimizer: torch.optim.Optimizer | None):
     if optimizer is not None:
         optimizer.zero_grad(set_to_none=True)
-        return
     for p in model.parameters():
         p.grad = None
 
@@ -435,6 +437,7 @@ class NeuroMCEnergyProfiler:
         self._incomplete: str | None = None
         self._pending_backwards: dict[int, str | None] = {}
         self._contexts: ExitStack | None = None
+        self._trace_mode: _TraceMode | None = None
         self._pending_forward: tuple[torch.Tensor, _Fragment] | None = None
         self._forwards: dict[int, tuple[dict, _Fragment]] = {}
         self._loss_nodes: dict[int, dict] = {}
@@ -486,7 +489,7 @@ class NeuroMCEnergyProfiler:
         neurons = set()
 
         def observe_soma(module, inputs):
-            if module not in neurons:
+            if not self._on_profile_thread() or module not in neurons:
                 return
             # A forward override can delegate its update to functional_forward.
             if not self._somas or self._somas[-1][0] is not module:
@@ -540,21 +543,37 @@ class NeuroMCEnergyProfiler:
                     )
             if neurons:
                 stack.enter_context(_observe_functional_forward(observe_soma))
-            stack.enter_context(_TraceMode(self))
+            self._trace_mode = _TraceMode(self)
+            stack.enter_context(self._trace_mode)
             self._contexts = stack.pop_all()
         return self
+
+    def _on_profile_thread(self) -> bool:
+        return (
+            self._trace_mode is not None
+            and self._trace_mode in _get_current_dispatch_mode_stack()
+        )
+
+    def _fail(self, message: str) -> None:
+        self._incomplete = message
+        raise ValueError(message)
 
     def __exit__(self, exc_type, exc, tb):
         try:
             return self._contexts.__exit__(exc_type, exc, tb)
         finally:
             self._contexts = None
+            self._trace_mode = None
             self._somas.clear()
             self._pending_forward = None
             self._forwards.clear()
             self._loss_nodes.clear()
+            if exc_type is not None and self._incomplete is None:
+                self._incomplete = f"profiling interrupted by {exc_type.__name__}"
 
     def _enter_bn(self, module, args, kwargs):
+        if not self._on_profile_thread():
+            return
         # Multi-step BatchNorm folds time into batch before ATen sees its input.
         x = args[0] if args else kwargs.get("x", kwargs.get("x_seq"))
         batch = self._bn_batches[-1][1] if self._bn_batches else None
@@ -570,6 +589,8 @@ class NeuroMCEnergyProfiler:
         self._bn_batches.append((module, batch))
 
     def _exit_bn(self, module, args, out):
+        if not self._on_profile_thread():
+            return
         # An earlier pre-hook can raise before our own pre-hook runs.
         if self._bn_batches and self._bn_batches[-1][0] is module:
             self._bn_batches.pop()
@@ -620,6 +641,8 @@ class NeuroMCEnergyProfiler:
         except Exception:
             if phase == "backward":
                 self._incomplete = "interrupted backward"
+            elif self._incomplete is None:
+                self._incomplete = f"interrupted {phase}"
             raise
         finally:
             self._stage_stack.pop()
@@ -692,17 +715,20 @@ class NeuroMCEnergyProfiler:
         return "--" if include_bn else "without_bp_bn"
 
     def _enter_soma(self, module, args):
+        if not self._on_profile_thread():
+            return
         phase = self._stage_phase()
         if self._capture == "model" and (
             phase == "forward" or (phase == "backward" and torch.is_grad_enabled())
         ):
             if err := _binary_if_lif_error(module, "NeuroMC"):
-                raise ValueError(err)
+                self._fail(err)
             self._somas.append((module, None))
 
     def _exit_soma(self, module, args, kwargs, out, states=None):
         if (
-            not self._somas
+            not self._on_profile_thread()
+            or not self._somas
             or self._somas[-1][0] is not module
             or self._capture != "model"
         ):
@@ -889,11 +915,12 @@ class NeuroMCEnergyProfiler:
             "aten.addmm.default",
             "aten.bmm.default",
             "aten.linear.default",
+            "aten.matmul.default",
         }:
             # Inference mode can dispatch linear and conv1d/2d without decomposing.
             x, w, _ = _matrix_args(func, args)
             if w.ndim < 2:
-                raise ValueError("NeuroMC requires matrix weights for Linear.")
+                self._fail("NeuroMC requires matrix weights for Linear.")
             if phase == "backward":
                 node = torch._C._current_autograd_node()
                 forward = self._matching_forward(node)
@@ -906,7 +933,7 @@ class NeuroMCEnergyProfiler:
                 # Replay enables grad temporarily. create_graph keeps it on at completion.
                 self._pending_backwards[task] = op
             dims = self._make_loop_dims(
-                batch_size=prod(x.shape[:-1]),
+                batch_size=prod(out.shape[:-1]),
                 channels_in=x.shape[-1],
                 channels_out=out.shape[-1],
                 oy=1,
@@ -916,6 +943,13 @@ class NeuroMCEnergyProfiler:
             )
             forward = self._mac_fragment(op, x, w, out, dims)
             self._record_forward(forward, out, recomputing)
+        elif op == "aten.linear_backward.default":
+            forward = self._matching_forward(torch._C._current_autograd_node())
+            if forward is None or forward.process_key != "with_nothing":
+                self._incomplete = f"{op} backward without a matching forward"
+                return
+            mask = args[3]
+            self._record_gradients(op, forward, mask[0], mask[1])
         elif op in {
             "aten.native_batch_norm.default",
             "aten.batch_norm.default",
@@ -928,7 +962,7 @@ class NeuroMCEnergyProfiler:
                 return
             x = args[0]
             if x.ndim > 4:
-                raise ValueError(
+                self._fail(
                     "NeuroMC runtime does not support multi-step or 3D "
                     "BatchNorm trace fallback yet."
                 )
@@ -951,9 +985,7 @@ class NeuroMCEnergyProfiler:
                 x, w, y = conv.x, conv.weight, out
                 transposed, groups = conv.transposed, conv.groups
             if transposed or w.ndim not in (3, 4):
-                raise ValueError(
-                    "NeuroMC only supports non-transposed Conv1d and Conv2d."
-                )
+                self._fail("NeuroMC only supports non-transposed Conv1d and Conv2d.")
             ndim = w.ndim - 2
             spatial = y.shape[-ndim:]
             if backward:
@@ -1324,10 +1356,13 @@ class NeuroMCEnergyProfiler:
                         kt += int(p.numel())
                     else:
                         fyfxkc += int(p.numel())
+            op_name = (
+                "adamw" if isinstance(self._optimizer, torch.optim.AdamW) else "adam"
+            )
             return [
                 self._make_optimizer_fragment(
                     stage=stage,
-                    op_name=type(self._optimizer).__name__.lower(),
+                    op_name=op_name,
                     kt=kt,
                     fyfxkc=fyfxkc,
                 )
@@ -1343,7 +1378,8 @@ class NeuroMCEnergyProfiler:
                         continue
                     bucket_name = "kt" if p.ndim <= 1 else "fyfxkc"
                     has_momentum_buffer = (
-                        has_momentum and "momentum_buffer" in self._optimizer.state[p]
+                        has_momentum
+                        and "momentum_buffer" in self._optimizer.state.get(p, {})
                     )
                     buckets[
                         (

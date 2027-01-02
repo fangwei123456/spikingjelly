@@ -792,3 +792,37 @@ def test_lemaire_ignores_repeat_and_scalar_read():
     )
     assert identity_report.total_pj == 0.0
     assert not identity_report.warnings
+
+
+def test_lemaire_keeps_unrelated_dense_write_out_bytes():
+    chain = nn.Sequential(
+        nn.Linear(2, 3, bias=False),
+        nn.Linear(3, 3, bias=False),
+        neuron.IFNode(),
+    ).eval()
+    nn.init.zeros_(chain[1].weight)
+    assert (
+        op_counter.estimate_lemaire_energy(chain, torch.full((1, 2), 0.5)).counts[
+            "write_out_bytes"
+        ]
+        == 12
+    )
+    direct_3d = nn.Sequential(nn.Linear(2, 3, bias=False), neuron.IFNode()).eval()
+    nn.init.zeros_(direct_3d[0].weight)
+    assert (
+        op_counter.estimate_lemaire_energy(
+            direct_3d, torch.full((2, 2, 2), 0.5)
+        ).counts["write_out_bytes"]
+        == 0
+    )
+    stacked = nn.Sequential(
+        layer.MultiStepContainer(nn.Linear(2, 3, bias=False)),
+        neuron.IFNode(step_mode="m"),
+    ).eval()
+    nn.init.zeros_(stacked[0][0].weight)
+    assert (
+        op_counter.estimate_lemaire_energy(stacked, torch.full((2, 1, 2), 0.5)).counts[
+            "write_out_bytes"
+        ]
+        == 0
+    )
