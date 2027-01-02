@@ -544,6 +544,10 @@ def test_cuda_simple_and_lemaire_match_cpu_counts():
     assert simple_cuda.energy_total_pj == pytest.approx(simple_cpu.energy_total_pj)
     assert lemaire_cuda.counts == lemaire_cpu.counts
     assert lemaire_cuda.total_pj == pytest.approx(lemaire_cpu.total_pj)
+    assert (
+        neuromc_cuda.primitive_counts["totals"]
+        == neuromc_cpu.primitive_counts["totals"]
+    )
     assert neuromc_cuda.energy_total_pj == pytest.approx(neuromc_cpu.energy_total_pj)
 
 
@@ -1520,20 +1524,25 @@ def test_cuda_multistep_neurons_match_cpu_across_estimators(node_cls):
     x_cuda = x_cpu.cuda()
 
     s_cfg = op_counter.SimpleEnergyConfig(strict=True)
-    for fn, attr in [
+    for fn, attr, get_counts in [
         (
             lambda m, x: op_counter.estimate_simple_energy(m, x, config=s_cfg),
             "energy_total_pj",
+            lambda r: r.counts,
         ),
-        (lambda m, x: op_counter.estimate_lemaire_energy(m, x), "total_pj"),
+        (
+            lambda m, x: op_counter.estimate_lemaire_energy(m, x),
+            "total_pj",
+            lambda r: r.counts,
+        ),
         (
             lambda m, x: op_counter.estimate_neuromc_runtime_energy(m, x),
             "energy_total_pj",
+            lambda r: r.primitive_counts["totals"],
         ),
     ]:
         functional.reset_net(cpu_net)
         functional.reset_net(cuda_net)
         ref, act = fn(cpu_net, x_cpu), fn(cuda_net, x_cuda)
         assert getattr(act, attr) == pytest.approx(getattr(ref, attr))
-        if hasattr(ref, "counts"):
-            assert act.counts == ref.counts
+        assert get_counts(act) == get_counts(ref)
