@@ -11,6 +11,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ..base import _observe_functional_forward
 from ..layer.container import (
     MultiStepContainer,
     SeqToANNContainer,
@@ -21,9 +22,7 @@ from ..layer.container import (
 from ..layer.dropout import Dropout, Dropout2d
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..layer.stateless_wrapper import Flatten
-from ..neuron.base_node import BaseNode
-from ..neuron.integrate_and_fire import IFNode
-from ..neuron.lif import LIFNode
+from ..neuron.lif import LIFNode, SimpleLIFNode
 from ._aten import (
     _CONVOLUTION_OPS,
     _MATRIX_OPS,
@@ -36,9 +35,11 @@ from ._aten import (
 )
 from ._sparse_memory import active_element_count
 from .base import (
+    _NEURON_BASES,
     BaseCounter,
     EnergyModelInfo,
     DispatchCounterMode,
+    _binary_if_lif_error,
     _exclude_dispatch,
     call_model,
     is_binary_tensor,
@@ -69,8 +70,7 @@ _LEMAIRE_MODEL_INFO = EnergyModelInfo(
     ),
 )
 
-_LEMAIRE_LIF_NEURONS = (LIFNode, OTTTProjLIF, DPETProjLIF)
-_SUPPORTED_LEMAIRE_NEURONS = (IFNode, *_LEMAIRE_LIF_NEURONS)
+_LEMAIRE_LIF_NEURONS = (LIFNode, SimpleLIFNode, OTTTProjLIF, DPETProjLIF)
 # Leaves without arithmetic: they add no Lemaire energy and need no warning.
 # Exact types only, so a user subclass that adds arithmetic still fails validation.
 _ZERO_COST_LEMAIRE_MODULES = (
@@ -445,10 +445,9 @@ class _LemaireMode(DispatchCounterMode):
                 f"Lemaire requires {type(module).__name__} in eval mode. "
                 "Training projection energy is omitted. Call model.eval() before profiling.",
             )
-        elif isinstance(module, BaseNode) and not isinstance(
-            module, _SUPPORTED_LEMAIRE_NEURONS
-        ):
-            self._warn_or_raise_unsupported(module)
+        elif isinstance(module, _NEURON_BASES):
+            if err := _binary_if_lif_error(module, "Lemaire", allow_online_pairs=True):
+                self._warn_or_raise_unsupported(module, f"{err} Its energy is omitted.")
 
     def _exit_layer(self, module, args, out):
         if self.module_tracker.is_bw:
@@ -459,9 +458,12 @@ class _LemaireMode(DispatchCounterMode):
         if out is None:
             return
         if call.op is None:
-            if isinstance(module, BaseNode) or not any(module.children()):
+            if isinstance(module, _NEURON_BASES) or not any(module.children()):
                 self._warn_or_raise_unsupported(module)
-        elif isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
+        elif (
+            isinstance(module, _NEURON_BASES)
+            and _binary_if_lif_error(module, "Lemaire", allow_online_pairs=True) is None
+        ):
             # Only the neuron boundary exposes the final spike output.
             output = out[0] if isinstance(out, (tuple, list)) else out
             call.elements = output.numel()
@@ -511,8 +513,11 @@ class _LemaireMode(DispatchCounterMode):
         if self._layers:
             call = self._layers[-1]
             module = call.module
-            if isinstance(module, BaseNode):
-                if not isinstance(module, _SUPPORTED_LEMAIRE_NEURONS):
+            if isinstance(module, _NEURON_BASES):
+                if (
+                    _binary_if_lif_error(module, "Lemaire", allow_online_pairs=True)
+                    is not None
+                ):
                     return
                 if call.op is None:
                     self._neurons.append(call)
@@ -617,14 +622,25 @@ class _LemaireMode(DispatchCounterMode):
     @contextmanager
     def profile(self, model):
         self._modules = set(model.modules())
+        neurons = {node for node in self._modules if isinstance(node, _NEURON_BASES)}
         neuron_children = {
-            child
-            for node in self._modules
-            if isinstance(node, BaseNode)
-            for child in node.modules()
-            if child is not node
+            child for node in neurons for child in node.modules() if child is not node
         }
         self.module_tracker._get_mod_name(model)
+
+        def observe_neuron(module, inputs):
+            if module not in neurons:
+                return None
+            if self._layers and self._layers[-1].module is module:
+                return None
+            self._enter_layer(module, inputs, {})
+
+            def finish(result):
+                outputs = result[0] if result is not None else None
+                self._exit_layer(module, inputs, outputs)
+
+            return finish
+
         with self, self.linear, ExitStack() as stack:
             for module in self._modules:
                 typ = type(module)
@@ -632,7 +648,7 @@ class _LemaireMode(DispatchCounterMode):
                     typ in _EVAL_IDENTITY_LEMAIRE_MODULES and not module.training
                 ):
                     continue
-                if not isinstance(module, BaseNode):
+                if not isinstance(module, _NEURON_BASES):
                     if module in neuron_children:
                         continue
                     if getattr(module, "step_mode", "s") != "m" and any(
@@ -647,6 +663,8 @@ class _LemaireMode(DispatchCounterMode):
                 stack.enter_context(
                     module.register_forward_hook(self._exit_layer, always_call=True)
                 )
+            if neurons:
+                stack.enter_context(_observe_functional_forward(observe_neuron))
             yield self
 
 

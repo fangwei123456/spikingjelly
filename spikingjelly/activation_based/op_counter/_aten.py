@@ -311,6 +311,34 @@ def _matrix_args(op, args):
     return x, w, bias
 
 
+def _transposed_conv_uses(x, out, weight, stride, padding, dilation):
+    dims = weight.ndim - 2
+    stride, padding, dilation = (
+        _spatial(stride, dims),
+        _spatial(padding, dims),
+        _spatial(dilation, dims),
+    )
+    spatial = 1
+    for n_in, n_out, k, s, p, d in zip(
+        x.shape[-dims:],
+        out.shape[-dims:],
+        weight.shape[2:],
+        stride,
+        padding,
+        dilation,
+        strict=True,
+    ):
+        spatial *= sum(
+            max(
+                0,
+                min(n_in, (n_out + p - ki * d - 1) // s + 1)
+                - max(0, -((ki * d - p) // s)),
+            )
+            for ki in range(k)
+        )
+    return prod(x.shape[:-dims]) * weight.shape[1] * spatial
+
+
 class _ConvArgs(NamedTuple):
     x: torch.Tensor
     weight: torch.Tensor
@@ -323,8 +351,23 @@ class _ConvArgs(NamedTuple):
     groups: int
 
     def dense_uses(self, out):
-        sites = self.x if self.transposed else out
-        return sites.numel() * prod(self.weight.shape[1:])
+        if self.transposed:
+            return _transposed_conv_uses(
+                self.x, out, self.weight, self.stride, self.padding, self.dilation
+            )
+        return out.numel() * prod(self.weight.shape[1:])
+
+    def weight_uses(self, out):
+        if self.transposed and any(self.padding):
+            hits = self.apply_without_bias(
+                torch.ones_like(self.x, dtype=torch.float64, device="cpu"),
+                self.weight.ne(0).cpu().double(),
+            )
+            return int(hits.sum().item())
+        ref = self.x if self.transposed else out
+        channel = ref.ndim - self.weight.ndim + 1
+        sites = prod(ref.shape[:channel]) * prod(ref.shape[channel + 1 :])
+        return int(self.weight.count_nonzero().item()) * sites
 
     def spike_uses(self):
         # A single occupancy map per group counts hits at borders and padded sites.

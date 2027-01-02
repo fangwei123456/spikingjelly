@@ -5,7 +5,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from spikingjelly.activation_based import layer, neuron, op_counter
+from spikingjelly.activation_based import layer, neuron, op_counter, surrogate
 from spikingjelly.activation_based.op_counter.spikesim.formulas import (
     compute_spikesim_event_energy_breakdown,
 )
@@ -582,3 +582,19 @@ def test_spikesim_separates_same_kernel_with_different_geometry():
     assert sorted(m["total_calls"] for m in stages) == [1, 1, 1, 2]
     assert report.counts["dense_pe_cycle_count"] == 8**2 + 2 * 4**2 + 8**2 + 6**2
     assert not report.warnings
+
+
+@pytest.mark.parametrize(
+    "make_node",
+    [
+        lambda: neuron.LIAFNode(torch.relu, False),
+        lambda: neuron.ILIFNode(),
+        lambda: neuron.LIFNode(surrogate_function=surrogate.Sigmoid(spiking=False)),
+    ],
+)
+def test_spikesim_rejects_non_binary_lif_variants(make_node):
+    model = nn.Sequential(nn.Conv2d(2, 4, 3, padding=1), make_node()).eval()
+    x = torch.ones(1, 2, 4, 4)
+    with pytest.raises(ValueError):
+        op_counter.estimate_spikesim_energy(model, x, strict=True)
+    assert op_counter.estimate_spikesim_energy(model, x, strict=False).warnings

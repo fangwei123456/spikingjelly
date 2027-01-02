@@ -273,6 +273,8 @@ class NeuronStateCounter(BaseCounter[dict[str, int | float]]):
         :return: Metric increments for this operation, empty if it touches no state.
         :rtype: dict[str, int | float]
         """
+        if torch._C._current_autograd_node() is not None:
+            return {}
         neurons = [m for m in active_modules or () if isinstance(m, _NEURON_BASES)]
         if not neurons:
             return {}

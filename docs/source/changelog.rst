@@ -236,6 +236,11 @@ spikingjelly.activation_based.op_counter
 - NeuroMC v3 counts binary IF/LIF and their Simple variants through module calls and ``functional_forward``, including voltage gradients, and rejects unsupported neurons.
 - NeuroMC v3 corrects register transfers, strided convolution gradients, packed BatchNorm and Adam/AdamW costs. Recompute affected estimates before comparing them with older reports.
 - NeuroMC rejects transposed convolutions and pairs each BatchNorm gradient with its own forward, including repeated calls and selective backward.
+- ``ActiveModuleTracker``, Simple Energy, logical memory and Lemaire now observe ``node.functional_forward(...)`` for neuron scopes and state traffic.
+- Lemaire and SpikeSim reject ``LIAFNode``, ``ILIFNode`` and ``spiking=False`` surrogates; Lemaire now supports ``SimpleIFNode`` and ``SimpleLIFNode``.
+- ``estimate_neuromc_runtime_energy`` exempts loss-owned backward nodes (such as ``CrossEntropyLoss`` and ``L1Loss``) and preserves multi-step dimensions for ``tdBN`` and ``TEBN``.
+- ``NeuroMC``, ``MACCounter``, ``ACCounter`` and Simple Energy now handle CUDA ``aten.cudnn_batch_norm``.
+- ``ConvTranspose`` counts exclude clipped padding taps, ``NeuronStateCounter`` ignores backward ops, and scaled binary ``addmm`` reports zero SynOps.
 
 spikingjelly.activation_based.neuron
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

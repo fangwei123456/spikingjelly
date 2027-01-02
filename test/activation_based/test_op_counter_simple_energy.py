@@ -1368,3 +1368,50 @@ def test_lemaire_rejects_scaled_fused_linear(scale):
             model, x, config=op_counter.LemaireEnergyConfig(strict=False)
         )
     assert partial.warnings and partial.total_pj == 0
+
+
+@pytest.mark.parametrize("step_mode, shape", [("s", (2, 3)), ("m", (4, 2, 3))])
+def test_functional_forward_matches_module_call(step_mode, shape):
+    class Net(nn.Module):
+        def __init__(self, functional_neuron: bool):
+            super().__init__()
+            self.fc = layer.Linear(3, 3, step_mode=step_mode)
+            self.sn = neuron.LIFNode(step_mode=step_mode)
+            self.functional_neuron = functional_neuron
+
+        def forward(self, x):
+            h = self.fc(x)
+            if self.functional_neuron:
+                (s,), _ = self.sn.functional_forward((h,), (0.0,))
+                return s
+            return self.sn(h)
+
+    mod_net, ff_net = Net(False).eval(), Net(True).eval()
+    ff_net.load_state_dict(mod_net.state_dict())
+    x = (torch.rand(shape) > 0.4).float()
+    cfg = op_counter.SimpleEnergyConfig(strict=True)
+    s_ref = op_counter.estimate_simple_energy(mod_net, x, config=cfg)
+    s_act = op_counter.estimate_simple_energy(ff_net, x, config=cfg)
+    assert s_act.counts == s_ref.counts
+    assert s_act.counts["ac"] == s_act.counts["synop"]
+    assert s_act.counts["neuron_state_read_bytes"] > 0
+
+    mod_net.sn.reset()
+    l_ref = op_counter.estimate_lemaire_energy(mod_net, x)
+    l_act = op_counter.estimate_lemaire_energy(ff_net, x)
+    assert l_act.counts == l_ref.counts
+    assert l_act.total_pj == pytest.approx(l_ref.total_pj)
+
+
+def test_simple_energy_delegating_functional_forward_counts_state():
+    class DelegatingNode(neuron.IFNode):
+        def forward(self, x):
+            (s,), _ = self.functional_forward((x,), (0.0,))
+            return s
+
+    x = torch.ones(2, 3)
+    cfg = op_counter.SimpleEnergyConfig(strict=True)
+    r_del = op_counter.estimate_simple_energy(DelegatingNode().eval(), x, config=cfg)
+    r_plain = op_counter.estimate_simple_energy(neuron.IFNode().eval(), x, config=cfg)
+    assert r_del.counts == r_plain.counts
+    assert r_del.counts["neuron_state_read_bytes"] == x.nbytes

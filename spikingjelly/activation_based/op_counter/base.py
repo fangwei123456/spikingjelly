@@ -17,9 +17,13 @@ from torch.utils.module_tracker import ModuleTracker
 
 from spikingjelly.logger import logger
 
-from ..base import MemoryModule
+from ..base import MemoryModule, _observe_functional_forward
 from ..layer.online_learning import DPETProjLIF, OTTTProjLIF
 from ..neuron.base_node import BaseNode, SimpleBaseNode
+from ..neuron.ilif import ILIFNode
+from ..neuron.integrate_and_fire import IFNode, SimpleIFNode
+from ..neuron.lif import LIFNode, SimpleLIFNode
+from ..neuron.lif_variants import LIAFNode
 from ._aten import (
     _BIAS_ADD_OPS,
     _INPLACE_ADD_SUB,
@@ -30,6 +34,34 @@ from ._aten import (
 
 _arrow = chr(0x2937)
 _NEURON_BASES = (BaseNode, SimpleBaseNode)
+_BINARY_IF_LIF = (IFNode, LIFNode, SimpleIFNode, SimpleLIFNode)
+_NON_BINARY_LIF_SUBCLASSES = (ILIFNode, LIAFNode)
+
+
+def _binary_if_lif_error(
+    module: nn.Module,
+    owner: str,
+    *,
+    allow_online_pairs: bool = False,
+    name: Optional[str] = None,
+) -> Optional[str]:
+    allowed = (
+        (*_BINARY_IF_LIF, OTTTProjLIF, DPETProjLIF)
+        if allow_online_pairs
+        else _BINARY_IF_LIF
+    )
+    label = f"{name} ({type(module).__name__})" if name else type(module).__name__
+    if not isinstance(module, allowed) or isinstance(
+        module, _NON_BINARY_LIF_SUBCLASSES
+    ):
+        return f"{owner}: Unsupported neuron modules: {label}."
+    if not getattr(module.surrogate_function, "spiking", True):
+        return (
+            f"{owner} requires binary spikes from {label}, "
+            "but its surrogate has spiking=False."
+        )
+    return None
+
 
 __all__ = [
     "ActiveModuleTracker",
@@ -267,6 +299,8 @@ class ActiveModuleTracker(ModuleTracker):
     def __enter__(self):
         self._thread_id = get_ident()
         self._fw_pre_handle = register_module_forward_pre_hook(self._fw_pre_hook)
+        self._ff_observer = _observe_functional_forward(self._functional_pre_hook)
+        self._ff_observer.__enter__()
         return self
 
     def _on_profile_thread(self):
@@ -274,6 +308,7 @@ class ActiveModuleTracker(ModuleTracker):
         return get_ident() == self._thread_id
 
     def __exit__(self, *args):
+        self._ff_observer.__exit__(*args)
         self._fw_pre_handle.remove()
         for handle in self._post_hooks.values():
             handle.remove()
@@ -284,6 +319,20 @@ class ActiveModuleTracker(ModuleTracker):
         self._calls.clear()
         self._owners.clear()
         self._grad_scopes.clear()
+
+    def _functional_pre_hook(self, mod, inputs):
+        if not self._on_profile_thread():
+            return None
+        # A module's forward() can delegate to its own functional_forward().
+        if self._calls and mod in self._calls[-1][0]:
+            return None
+        scope = self._scope() | {mod: self._get_mod_name(mod)}
+        self._calls.append((scope, torch.autograd._get_sequence_nr(), []))
+
+        def finish(result):
+            self._fw_post_hook(mod, inputs, result)
+
+        return finish
 
     def _fw_pre_hook(self, mod, args) -> None:
         if not self._on_profile_thread():

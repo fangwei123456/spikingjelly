@@ -5,7 +5,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from spikingjelly.activation_based import functional, layer, neuron, op_counter
+from spikingjelly.activation_based import (
+    functional,
+    layer,
+    neuron,
+    op_counter,
+    surrogate,
+)
 
 
 @pytest.mark.parametrize("pair", [layer.OTTTProjLIF, layer.DPETProjLIF])
@@ -677,3 +683,41 @@ def test_time_last_linear_counts_the_bias_once():
         model, time_last, config=op_counter.SimpleEnergyConfig(strict=True)
     )
     assert simple.counts["bias_read_bytes"] == 3 * 2 * 5 * 4
+
+
+@pytest.mark.parametrize(
+    "make_node",
+    [
+        lambda: neuron.LIAFNode(torch.relu, False),
+        lambda: neuron.ILIFNode(),
+        lambda: neuron.LIFNode(surrogate_function=surrogate.Sigmoid(spiking=False)),
+    ],
+)
+def test_lemaire_rejects_non_binary_lif_variants(make_node):
+    model = nn.Sequential(nn.Conv2d(2, 4, 3, padding=1), make_node()).eval()
+    x = torch.ones(1, 2, 4, 4)
+    with pytest.raises(ValueError):
+        op_counter.estimate_lemaire_energy(model, x)
+    with pytest.warns(RuntimeWarning):
+        report = op_counter.estimate_lemaire_energy(
+            model, x, config=op_counter.LemaireEnergyConfig(strict=False)
+        )
+    assert report.warnings
+
+
+@pytest.mark.parametrize(
+    "node, reference",
+    [
+        (neuron.SimpleIFNode(), neuron.IFNode()),
+        (neuron.SimpleLIFNode(2.0, True), neuron.LIFNode(tau=2.0, decay_input=True)),
+    ],
+)
+def test_lemaire_supports_simple_if_and_lif_nodes(node, reference):
+    conv = nn.Conv2d(2, 4, 3, padding=1)
+    x = torch.ones(1, 2, 4, 4)
+    expected = op_counter.estimate_lemaire_energy(
+        nn.Sequential(conv, reference).eval(), x
+    )
+    actual = op_counter.estimate_lemaire_energy(nn.Sequential(conv, node).eval(), x)
+    assert actual.counts == expected.counts
+    assert actual.total_pj == pytest.approx(expected.total_pj)

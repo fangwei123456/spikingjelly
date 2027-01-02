@@ -10,10 +10,13 @@ import torch.nn as nn
 from torch.nn.modules.module import register_module_forward_pre_hook
 
 from ...base import _observe_functional_forward
-from ...layer.online_learning import DPETProjLIF, OTTTProjLIF
-from ...neuron.integrate_and_fire import IFNode, SimpleIFNode
-from ...neuron.lif import LIFNode, SimpleLIFNode
-from ..base import _NEURON_BASES, DispatchCounterMode, EnergyModelInfo, call_model
+from ..base import (
+    _NEURON_BASES,
+    DispatchCounterMode,
+    EnergyModelInfo,
+    _binary_if_lif_error,
+    call_model,
+)
 from .config import SpikeSimEnergyConfig
 from .counter import SpikeSimCounter
 from .formulas import (
@@ -29,15 +32,6 @@ __all__ = [
     "estimate_spikesim_energy",
 ]
 
-
-_SUPPORTED_SPIKESIM_NEURONS = (
-    IFNode,
-    LIFNode,
-    SimpleIFNode,
-    SimpleLIFNode,
-    OTTTProjLIF,
-    DPETProjLIF,
-)
 
 _SPIKESIM_SOURCE = (
     "https://doi.org/10.1109/TCAD.2023.3274918",
@@ -193,18 +187,19 @@ class SpikeSimEnergyProfiler:
         self._dispatch_mode = DispatchCounterMode([self.counter])
 
     def _check_neuron(self, module, args):
-        if not isinstance(module, _NEURON_BASES) or isinstance(
-            module, _SUPPORTED_SPIKESIM_NEURONS
-        ):
+        if not isinstance(module, _NEURON_BASES):
             return
         tracker = self._dispatch_mode.module_tracker
         if not tracker._on_profile_thread():
             return
-        name = tracker._get_mod_name(module)
-        message = (
-            f"SpikeSim assumes IF/LIF. Unsupported neuron modules: "
-            f"{name} ({type(module).__name__})."
+        message = _binary_if_lif_error(
+            module,
+            "SpikeSim",
+            allow_online_pairs=True,
+            name=tracker._get_mod_name(module),
         )
+        if message is None:
+            return
         if self.strict:
             raise ValueError(message)
         if message not in self.counter.warnings:

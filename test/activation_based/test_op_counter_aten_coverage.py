@@ -708,3 +708,57 @@ def test_inference_reshape_and_cast_charge_only_materialized_tensors():
             flops, traffic, out = _count_flops_and_memory(transform, source)
             assert flops == 0
             assert traffic == (_bytes(source, out) if copies else 0)
+
+
+@pytest.mark.parametrize(
+    "conv_cls, ndim",
+    [(nn.ConvTranspose1d, 1), (nn.ConvTranspose2d, 2), (nn.ConvTranspose3d, 3)],
+)
+def test_conv_transpose_counts_exclude_clipped_padding(conv_cls, ndim):
+    conv = conv_cls(
+        4, 8, kernel_size=3, stride=2, padding=1, output_padding=1, bias=False
+    )
+    shape = (1, 4, *(5,) * ndim)
+    x_dense = torch.full(shape, 2.0, requires_grad=True)
+    mac, flops, synop = (
+        op_counter.MACCounter(),
+        op_counter.FlopCounter(),
+        op_counter.SynOpCounter(),
+    )
+    with op_counter.DispatchCounterMode([mac, flops]):
+        y = conv(x_dense)
+    with op_counter.DispatchCounterMode([synop]):
+        conv(torch.ones(shape))
+    assert mac.get_total() == synop.get_total()
+    assert flops.get_total() == 2 * synop.get_total()
+
+    loss = y.sum()
+    bw_flops = op_counter.FlopCounter()
+    with op_counter.DispatchCounterMode([bw_flops]):
+        loss.backward()
+    assert bw_flops.get_total() == 2 * flops.get_total()
+
+    torch.manual_seed(0)
+    conv.weight.data.bernoulli_(0.6)
+    syn_w = op_counter.SynOpCounter()
+    with op_counter.DispatchCounterMode([syn_w]):
+        conv(x_dense)
+    expected_w = int(conv(torch.ones(shape)).sum().item())
+    assert syn_w.get_total() == expected_w
+
+
+def test_scaled_addmm_and_cudnn_bn_rules():
+    synop = op_counter.SynOpCounter()
+    with op_counter.DispatchCounterMode([synop]):
+        torch.addmm(torch.zeros(2, 4), torch.ones(2, 3), torch.ones(3, 4), alpha=2.0)
+    assert synop.get_total() == 0
+
+    aten = torch.ops.aten
+    x = torch.randn(2, 4, 3, 3)
+    w, b, rm, rv = torch.ones(4), torch.zeros(4), torch.zeros(4), torch.ones(4)
+    args = (x, w, b, rm, rv, True, 0.1, 1e-5)
+    for cls in (op_counter.MACCounter, op_counter.ACCounter):
+        counter = cls()
+        assert counter.count(
+            aten.cudnn_batch_norm.default, args, {}, (x, rm, rv, x)
+        ) == counter.count(aten.native_batch_norm.default, args, {}, (x, rm, rv))

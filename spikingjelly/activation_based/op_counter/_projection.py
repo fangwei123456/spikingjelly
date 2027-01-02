@@ -45,17 +45,16 @@ class _Projection:
     @cached_property
     def weight_uses(self):
         if self.conv:
-            ref = self.x if self.conv.transposed else self.out
-            channel = ref.ndim - self.w.ndim + 1
-            sites = prod(ref.shape[:channel]) * prod(ref.shape[channel + 1 :])
-        else:
-            sites = self.x.shape[-2] if self.w.ndim == 3 else prod(self.x.shape[:-1])
+            return self.conv.weight_uses(self.out)
+        sites = self.x.shape[-2] if self.w.ndim == 3 else prod(self.x.shape[:-1])
         return active_element_count(self.w) * sites
 
     def macs(self):
         return 0 if self.binary_x or self.binary_weight else self.dense_uses
 
     def synops(self):
+        if self.kwargs.get("alpha", 1) != 1:
+            return 0
         if self.binary_x and self.binary_weight:
             if self.conv:
                 with torch.no_grad():
@@ -70,8 +69,6 @@ class _Projection:
             rows = left.count_nonzero(dim=-2) if left.ndim > 1 else left.long()
             cols = right.count_nonzero(dim=-1) if right.ndim > 1 else right.long()
             return int((rows * cols).sum().item())
-        if self.kwargs.get("alpha", 1) != 1:
-            return 0
         if self.binary_x:
             return self.input_uses
         if self.binary_weight:

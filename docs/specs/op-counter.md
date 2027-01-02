@@ -114,12 +114,14 @@ mask even if the backend returns extra tensors. The memory counter reads
 
 ### Neuron updates
 
-The first eligible dispatch inside a neuron call establishes one logical
-update in the scopes active on entry. Hooks supply the final output or
-state sizes. Match nested calls in stack order. Direct functional transitions
-outside a module lack this metadata.
+The first eligible dispatch inside a neuron call (`node(x)` or
+`node.functional_forward(...)`) establishes one logical update in the scopes
+active on entry. Hooks and functional-forward observers supply the final output
+or state sizes. Match nested calls in stack order.
 
-`NeuronStateCounter` tracks tensor state in `BaseNode` and `SimpleBaseNode`.
+`NeuronStateCounter` tracks forward tensor state during `node(x)` calls and
+ignores backward operations; it does not track explicit-state
+`node.functional_forward(...)` calls.
 Several primitive operations can access the same voltage within a step.
 The counter recognizes `full_like` as voltage initialization. Custom neurons
 that also allocate scratch tensors this way can supply `extra_state_rules`.
@@ -235,9 +237,11 @@ gradient before it starts the backward graph.
 Both estimate forward inference only.
 
 - Lemaire uses 32-bit words, the paper's fanout at borders, grouped
-  addressing, per-layer FIFO sizes and per-step potential capacity. A supported
-  IF/LIF call adds one reset AC per output spike and one leakage MAC
-  per LIF element per step, following [Eq. (1)][lemaire-eqs]. For a fully
+  addressing, per-layer FIFO sizes and per-step potential capacity. Supported
+  binary IF and LIF neurons (including `SimpleIFNode`, `SimpleLIFNode` and
+  `node.functional_forward(...)`) add one reset AC per output spike and one
+  leakage MAC per LIF element per step, following [Eq. (1)][lemaire-eqs].
+  Lemaire rejects `LIAFNode`, `ILIFNode` and `spiking=False` surrogates. For a fully
   connected layer SJ counts `theta_in * N_out` synaptic additions and applies
   the same reset rule. The printed Eq. (2) in v1 has an extra `N_in` factor
   and omits the reset term. An unclassified matrix product,
@@ -274,8 +278,8 @@ Both estimate forward inference only.
   and spatial input size. Repeated calls with the same geometry accumulate.
   A shape change in a named Conv2d stage still triggers a diagnostic.
 - With `require_if_lif_neurons`, SpikeSim checks `node(x)` and
-  `node.functional_forward(...)` on the profiling thread. The latter skips
-  module hooks, so the profiler observes the explicit call at entry.
+  `node.functional_forward(...)` on the profiling thread, rejecting unsupported
+  families (`LIAFNode`, `ILIFNode`) and non-spiking surrogates (`spiking=False`).
   Neither check adds energy.
 
 ## NeuroMC runtime counting
@@ -303,9 +307,11 @@ Both estimate forward inference only.
 - ATen also owns BatchNorm costs. Multi-step module hooks supply the time and
   batch dimensions before flattening. A backward node reuses its own recorded
   forward, so different backward orders and retained graphs preserve precision.
-  `SeqToANNContainer` and stateless `StepModeContainer` supply the same
-  dimensions. Unfused evaluation BN uses the training formula because the
-  simulator has no separate inference formula.
+  `SeqToANNContainer`, stateless `StepModeContainer`,
+  `ThresholdDependentBatchNorm*` and `TemporalEffectiveBatchNorm*` supply the
+  same dimensions. Unfused evaluation BN uses the training formula because the
+  simulator has no separate inference formula. Both `native_batch_norm` and
+  CUDA `cudnn_batch_norm` forward/backward dispatches are supported.
 - The first eligible dispatch inside `node(x)` or `node.functional_forward(...)`
   opens one `soma.forward` event. Both paths use the returned spike layout.
   Binary IF, LIF and their Simple variants share the simulator's [fixed LIF
@@ -333,9 +339,10 @@ Both estimate forward inference only.
   Follow [the simulator's bank assignments][mc-banks] for exceptions.
   It records three passes over `fp_bn_xi` with no additional energy and
   reports zero traffic for `bp_smask_l_pre` in the pinned BE trace.
-- The convenience estimator excludes loss construction from forward cost while
-  capturing matrix and BatchNorm metadata needed by backward. Explicitly
-  suspended operations supply no such metadata.
+- The convenience estimator excludes loss construction from forward cost and
+  exempts loss-owned backward nodes from unsupported-op checks, while keeping
+  matrix and BatchNorm metadata needed by backward. Explicitly suspended
+  operations supply no such metadata.
 
 ## Energy-model fidelity
 

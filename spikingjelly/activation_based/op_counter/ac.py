@@ -88,6 +88,7 @@ _SYNOP_RULES[aten.linear_backward.default] = _synop_linear_backward
 _AC_RULES = {
     aten.batch_norm.default: _ac_native_batch_norm,
     aten.native_batch_norm.default: _ac_native_batch_norm,
+    aten.cudnn_batch_norm.default: _ac_native_batch_norm,
     **dict.fromkeys(_ADAPTIVE_AVG_POOL_OPS, _ac_adaptive_avg_pool),
     **{op: partial(_ac_avg_pool, dim) for op, dim in _AVG_POOL_DIMS.items()},
     aten.sum.default: _ac_reduction,

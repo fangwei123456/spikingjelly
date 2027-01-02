@@ -25,6 +25,7 @@ from ._aten import (
     _matrix_args,
     _projection_rules,
     _spatial,
+    _transposed_conv_uses,
 )
 from .base import BaseCounter
 
@@ -55,11 +56,13 @@ def _flop_convolution(op, args, kwargs, out):
 
 
 def _flop_convolution_backward(args, kwargs, out):
-    grad_out, x, w, bias = args[:4]
+    grad_out, x, w, bias, stride, padding, dilation = args[:7]
     transposed, _, _, output_mask = args[7:]
     # Each requested input/weight gradient traverses the forward connections once.
-    sites = x if transposed else grad_out
-    products = sites.numel() * prod(w.shape[1:])
+    if transposed:
+        products = _transposed_conv_uses(x, grad_out, w, stride, padding, dilation)
+    else:
+        products = grad_out.numel() * prod(w.shape[1:])
     flops = 2 * products * (int(output_mask[0]) + int(output_mask[1]))
     if output_mask[2] and bias is not None:
         flops += max(0, grad_out.numel() - grad_out.shape[1])
